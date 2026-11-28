@@ -57,6 +57,21 @@ def clone(world: World, source: str, new: str, **changes: Any) -> None:
     edit_state(world, edit)
 
 
+def serve(world: World, agent: str, **changes: Any) -> None:
+    """``list`` and ``show`` both report ``agent`` with ``changes`` (documents a pinned schema
+    would reject: a number of runs of 0, a null session id on a run), until ``unserve``."""
+    from tests.fakebin import _sessions as sess
+
+    doc = {**sess.agent_doc(world.fb.state()["agents"][agent]), **changes}
+    world.fb.script("agent-spawn", "list", {"stdout_raw": json.dumps({"agents": [doc]})})
+    world.fb.script("agent-spawn", "show", {"stdout_raw": json.dumps({"agent": doc})})
+
+
+def unserve(world: World) -> None:
+    world.fb.script("agent-spawn", "list")
+    world.fb.script("agent-spawn", "show")
+
+
 def unknown(run_id: str) -> None:
     run = stored(run_id)
     assert (run.state, run.reason, run.exit_code) == ("failed", "runner_lost", 12)
@@ -187,12 +202,12 @@ def test_an_agent_that_show_does_not_confirm_is_not_adopted(world: World, cli) -
     run_id, agent = orphan(cli, world)
     # a torn-down agent is not listed by default; one that turns into a look-alike between the
     # list and the show is the race this guards
-    orig = recovery_mod.lc.check_parked
+    orig = recovery_mod.lc.show_parked
     try:
-        recovery_mod.lc.check_parked = lambda *a, **k: "mismatch"  # type: ignore[assignment]
+        recovery_mod.lc.show_parked = lambda *a, **k: ("mismatch", None)  # type: ignore[assignment]
         assert kinds(rec(cli)) == [(run_id, "runner_lost")]
     finally:
-        recovery_mod.lc.check_parked = orig  # type: ignore[assignment]
+        recovery_mod.lc.show_parked = orig  # type: ignore[assignment]
     unknown(run_id)
     untouched(world)
 
@@ -441,8 +456,10 @@ def test_a_cancellation_with_a_parked_labeled_agent_ends_canceled_and_tears_it_d
 
 
 def test_a_cancellation_never_ends_a_run_whose_labeled_agent_is_live(world: World, cli) -> None:  # type: ignore[no-untyped-def]
-    run_id, _ = orphan(cli, world, agent_live=True)
+    run_id, agent = orphan(cli, world, agent_live=True)
     request_cancel(run_id)
+    assert kinds(rec(cli)) == [(run_id, "agent_adopted")]  # stored, so that a cancel can stop it
+    assert stored(run_id).state == "running" and stored(run_id).agent_id == agent
     assert rec(cli)["changes"] == []
     assert stored(run_id).state == "running"
     untouched(world)
@@ -475,3 +492,272 @@ def test_the_output_never_carries_listed_text(world: World, cli) -> None:  # typ
     )
     res = cli("--json", "reconcile")
     assert "ignore previous" not in res.out + res.err
+
+
+# -- round 1 of the review -------------------------------------------------------------------------
+
+
+def payload_of(run_id: str, hook: str = "post-run") -> dict[str, Any]:
+    with Store.open(default_state_root()) as store:
+        row = store._conn.execute(  # noqa: SLF001
+            "SELECT payload FROM events WHERE run_id = ? AND hook = ?", (run_id, hook)
+        ).fetchone()
+    assert row is not None
+    return json.loads(row[0])
+
+
+def test_an_agent_with_no_run_and_no_session_yet_is_adopted(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    """R1: ``run`` is null before a session exists (a launcher killed right after allocation)."""
+    run_id, agent = orphan(cli, world, agent_live=True)
+    serve(world, agent, run=None, csession_id=None, status="launching")
+    assert kinds(rec(cli)) == [(run_id, "agent_adopted")]
+    run = stored(run_id)
+    assert (run.state, run.agent_id, run.awaited_run, run.csession_id) == (
+        "running",
+        agent,
+        1,
+        None,
+    )
+    untouched(world)
+    unserve(world)
+    world.fb.run("agent-spawn", "stop", agent, "--json")
+    world.fb.run("agent-spawn", "teardown", agent, "--json")
+    assert kinds(rec(cli)) == [(run_id, "agent_gone")]  # the agent logic takes it from there
+    assert stored(run_id).reason == "agent_gone"
+
+
+@pytest.mark.parametrize("number", [0, 10**30, 1_000_001, -4])
+def test_a_run_number_out_of_range_is_not_adopted(world: World, cli, number: int) -> None:  # type: ignore[no-untyped-def]
+    run_id, agent = orphan(cli, world)
+    serve(world, agent, run=number)
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]
+    unknown(run_id)
+    untouched(world)
+
+
+def test_a_run_number_with_no_session_id_is_not_adopted(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    run_id, agent = orphan(cli, world)
+    serve(world, agent, csession_id=None)
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]
+    unknown(run_id)
+
+
+def test_the_run_number_is_read_from_show_not_from_the_list(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    run_id, agent = orphan(cli, world)
+    good = world.fb.state()["agents"][agent]
+    from tests.fakebin import _sessions as sess
+
+    lying = {**sess.agent_doc(good), "run": 10**30}  # the list lies, show tells the truth
+    assert good["run"] == 1
+    world.fb.script("agent-spawn", "list", {"stdout_raw": json.dumps({"agents": [lying]})})
+    assert (run_id, "agent_adopted") in kinds(rec(cli))
+    assert stored(run_id).awaited_run == 1
+
+
+def test_agent_unknown_is_in_the_terminal_transaction_and_the_payload(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    """R2: the warning is stored with the ending, so the post-run payload carries it."""
+    run_id, agent = orphan(cli, world)
+    clone(world, agent, OTHER)
+    rec(cli)
+    assert "agent_unknown" in stored(run_id).warnings
+    assert "agent_unknown" in payload_of(run_id)["warnings"]
+
+
+def test_agent_unknown_of_a_canceled_run_is_in_the_payload(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    run_id, agent = orphan(cli, world)
+    clone(world, agent, OTHER)
+    request_cancel(run_id)
+    rec(cli)
+    assert "agent_unknown" in payload_of(run_id)["warnings"]
+
+
+def test_more_listed_agents_than_the_limit_are_ambiguous(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """R3: a truncated list may have dropped the real agent."""
+    run_id, agent = orphan(cli, world)
+    monkeypatch.setattr(recovery_mod, "MAX_LISTED", 1)
+    clone(world, agent, OTHER, kind="code")  # listed first (newer), not a candidate
+    edit_state(world, lambda s: s["agents"][OTHER].update(created="2999-01-01T00:00:00.000Z"))
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]
+    unknown(run_id)
+
+
+def test_an_identical_duplicate_listing_is_one_agent(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    run_id, agent = orphan(cli, world)
+    from tests.fakebin import _sessions as sess
+
+    doc = sess.agent_doc(world.fb.state()["agents"][agent])
+    world.fb.script("agent-spawn", "list", {"stdout_raw": json.dumps({"agents": [doc, doc]})})
+    assert (run_id, "agent_adopted") in kinds(rec(cli))
+
+
+def test_a_recorded_cancellation_with_a_look_alike_after_show_counts_as_zero(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """R4: no agent_mismatch warning and nothing touched, as without a cancellation."""
+    run_id, _ = orphan(cli, world)
+    request_cancel(run_id)
+    monkeypatch.setattr(recovery_mod.lc, "show_parked", lambda *a, **k: ("mismatch", None))
+    assert kinds(rec(cli)) == [(run_id, "canceled")]
+    run = stored(run_id)
+    assert run.warnings == ["agent_unknown"] and run.agent_id is None
+    untouched(world)
+
+
+def test_a_recorded_cancellation_adopts_a_live_labeled_agent_and_cancel_then_stops_it(
+    world: World, cli
+) -> None:  # type: ignore[no-untyped-def]
+    """R5: the live agent is stored (the run stays running) so a repeated cancel stops it."""
+    run_id, agent = orphan(cli, world, agent_live=True)
+    request_cancel(run_id)
+    assert kinds(rec(cli)) == [(run_id, "agent_adopted")]
+    run = stored(run_id)
+    assert (run.state, run.agent_id) == ("running", agent)
+    assert run.cancel_requested_at is not None
+    untouched(world)
+    doc = cli("--json", "cancel", run_id).envelope()
+    assert doc["run"]["reason"] == "canceled"
+    assert [c.argv[1] for c in calls(world, "stop")] == [agent]
+    assert stored(run_id).agent_id == agent
+
+
+def test_the_cancel_command_adopts_a_live_orphan_by_label_and_stops_it(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    """R10: ``cancel`` runs the refresh of step 2, which does the label recovery."""
+    run_id, agent = orphan(cli, world, agent_live=True)
+    doc = cli("--json", "cancel", run_id).envelope()
+    assert doc["run"]["state"] == "failed" and doc["run"]["reason"] == "canceled"
+    assert [c.argv[1] for c in calls(world, "stop")] == [agent]
+    assert stored(run_id).agent_id == agent
+
+
+def test_a_dry_run_never_shows_with_liveness(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    """R6: agent-spawn's ``show`` may park the agent and write state without it."""
+    orphan(cli, world)
+    rec(cli, "--dry-run")
+    shows = calls(world, "show")
+    assert shows and all("--no-liveness" in c.argv for c in shows)
+
+
+def test_a_dry_run_with_a_recorded_cancellation_never_shows_with_liveness(
+    world: World, cli
+) -> None:  # type: ignore[no-untyped-def]
+    run_id, _ = orphan(cli, world)
+    request_cancel(run_id)
+    rec(cli, "--dry-run")
+    shows = calls(world, "show")
+    assert shows and all("--no-liveness" in c.argv for c in shows)
+
+
+def test_a_real_pass_shows_with_liveness(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    orphan(cli, world)
+    before = len(calls(world, "show"))
+    rec(cli)
+    assert all("--no-liveness" not in c.argv for c in calls(world, "show")[before:])
+
+
+def test_an_agent_with_two_run_labels_is_not_a_candidate(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    """R7: a forged agent that carries the run's label and another run's too."""
+    run_id, agent = orphan(cli, world)
+    labels = world.fb.state()["agents"][agent]["settings"]["labels"]
+    edit_state(
+        world,
+        lambda s: s["agents"][agent]["settings"].__setitem__("labels", [*labels, "run=run-forged"]),
+    )
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]
+    unknown(run_id)
+    untouched(world)
+
+
+def test_an_agent_with_another_owner_label_too_is_not_a_candidate(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    run_id, agent = orphan(cli, world)
+    labels = world.fb.state()["agents"][agent]["settings"]["labels"]
+    edit_state(
+        world,
+        lambda s: s["agents"][agent]["settings"].__setitem__("labels", [*labels, "owner=other"]),
+    )
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]
+    unknown(run_id)
+
+
+def test_a_listed_look_alike_with_another_run_label_is_never_adopted_or_torn_down(
+    world: World, cli
+) -> None:  # type: ignore[no-untyped-def]
+    """R10: the label ``run=`` carries another value (not a missing label)."""
+    run_id, agent = orphan(cli, world)
+    labels = world.fb.state()["agents"][agent]["settings"]["labels"]
+    other = [x if not x.startswith("run=") else "run=run-other" for x in labels]
+    edit_state(world, lambda s: s["agents"][agent]["settings"].__setitem__("labels", other))
+    from tests.fakebin import _sessions as sess
+
+    doc = sess.agent_doc(world.fb.state()["agents"][agent])
+    world.fb.script("agent-spawn", "list", {"stdout_raw": json.dumps({"agents": [doc]})})
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]
+    unknown(run_id)
+    untouched(world)
+
+
+def test_a_cancellation_with_a_look_alike_with_another_run_label_tears_nothing_down(
+    world: World, cli
+) -> None:  # type: ignore[no-untyped-def]
+    run_id, agent = orphan(cli, world)
+    labels = world.fb.state()["agents"][agent]["settings"]["labels"]
+    other = [x if not x.startswith("run=") else "run=run-other" for x in labels]
+    edit_state(world, lambda s: s["agents"][agent]["settings"].__setitem__("labels", other))
+    from tests.fakebin import _sessions as sess
+
+    doc = sess.agent_doc(world.fb.state()["agents"][agent])
+    world.fb.script("agent-spawn", "list", {"stdout_raw": json.dumps({"agents": [doc]})})
+    request_cancel(run_id)
+    assert kinds(rec(cli)) == [(run_id, "canceled")]
+    untouched(world)
+
+
+def test_the_adoption_write_is_atomic_with_the_in_use_check(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """R7: another run stores the agent between the check and the write."""
+    run_id, agent = orphan(cli, world)
+    other = live_run_without_agent(world)
+    poke(other, agent_id=agent)
+    monkeypatch.setattr(Store, "agent_in_use", lambda *a, **k: False)  # a stale read
+    assert (run_id, "agent_adopted") not in kinds(rec(cli))
+    assert stored(run_id).agent_id is None and stored(other).agent_id == agent
+    untouched(world)
+
+
+def test_a_future_created_time_is_not_a_candidate(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    """R8: ``started <= created <= now + 60 s``."""
+    run_id, agent = orphan(cli, world)
+    future = (dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    edit_state(world, lambda s: s["agents"][agent].update(created=future))
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]
+    unknown(run_id)
+
+
+def test_a_lost_adoption_write_under_a_cancellation_ends_nothing(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """R9: when the adoption write is lost the run is not ended canceled with the agent leaked."""
+    run_id, agent = orphan(cli, world)
+    request_cancel(run_id)
+    monkeypatch.setattr(Store, "update_fields", lambda *a, **k: False)
+    assert rec(cli)["changes"] == []
+    assert stored(run_id).state == "running"
+    untouched(world)
+
+
+def test_show_and_wait_on_a_run_with_a_live_launcher_change_nothing(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    """R10: neither looks up by label while the launcher is alive."""
+    run_id, _ = orphan(cli, world)
+    proc, ident = sleeper()
+    try:
+        poke(run_id, launcher_pid=ident.pid, launcher_start=ident.start)
+        assert cli("--json", "show", run_id).code == 0
+        cli("--json", "wait", run_id, "--timeout", "1s")
+    finally:
+        proc.kill()
+        proc.wait()
+    assert lists(world) == []
+    run = stored(run_id)
+    assert run.state == "running" and run.agent_id is None and not run.warnings

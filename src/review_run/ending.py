@@ -180,13 +180,15 @@ class Ender:
         tools_checked: bool | None = None,
         tools_unexpected: int | None = None,
         expect_key: Expect | None = None,
+        warning: str | None = None,
     ) -> tuple[Run, bool]:
         """The terminal (or ``escalated``) transaction: state, the closing audit record and the
         outbox event in one compare-and-set, then the prompt files go. A recorded cancellation
         turns any ending into ``failed`` ``canceled`` with the stored exit code (default 143) and
         no ``failure``; ``teardown_on_cancel`` marks the teardown ``pending`` then (the run has
         an agent). Returns the stored row and whether this call moved it: when another process
-        already moved the row, it owns the teardown, warnings and delivery."""
+        already moved the row, it owns the teardown, warnings and delivery. A closed ``warning`` is
+        stored in the same transaction and is in the payload."""
         self.check_lease()
         run = self.row()
         extra = dict(fields or {})
@@ -206,6 +208,8 @@ class Ender:
         record = self._record(run, state, reason, exit_code, event_id)
         agent_id = valid_agent_id(extra.get("agent_id", run.agent_id))  # hook payloads only
         warnings = list(run.warnings)
+        if warning is not None and warning not in warnings:
+            warnings.append(warning)
         if state == "escalated":
             payload = hooks.post_escalate_payload(
                 run_id=self.run_id,
@@ -257,6 +261,7 @@ class Ender:
                 exit_code=exit_code,
                 fields=extra,
                 events=[NewEvent(event_id, hook, payload, (record,))],
+                warning=warning,
             )
             try:
                 remove_prompt_files(self.run_dir)
@@ -265,6 +270,8 @@ class Ender:
             if moved:
                 self.moved = True
                 self.note("state_change", f"run ended {state} ({reason})", state=state)
+                if warning is not None:
+                    self.note("warning", f"run warning {warning}", level="warn", code=warning)
             return self.row(), moved
 
     def deliver(self) -> None:
@@ -337,8 +344,15 @@ class Ender:
 
     # -- the endings
 
-    def end_failed(self, reason: str, exit_code: int, failure: dict[str, Any] | None = None) -> Run:
-        run, moved = self.end("failed", reason, exit_code, failure=failure)
+    def end_failed(
+        self,
+        reason: str,
+        exit_code: int,
+        failure: dict[str, Any] | None = None,
+        *,
+        warning: str | None = None,
+    ) -> Run:
+        run, moved = self.end("failed", reason, exit_code, failure=failure, warning=warning)
         if moved:
             self.deliver()
         return run
@@ -361,6 +375,7 @@ class Ender:
         *,
         verdict: str | None = None,
         fields: Mapping[str, Any] | None = None,
+        warning: str | None = None,
     ) -> Run:
         """End the run ``failed``. An agent the run knows (the result's, the envelope's or the
         stored one) is checked for ownership first (``verdict`` when the caller already has it):
@@ -407,6 +422,7 @@ class Ender:
             failure=failure,
             fields=out,
             teardown_on_cancel=agent_id is not None and verdict != "mismatch",
+            warning=warning,
         )
         if not moved:
             return run  # another process ended the run: it owns the teardown and the delivery

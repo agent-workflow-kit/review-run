@@ -655,6 +655,7 @@ class Store:
         *,
         lease: Lease | None = None,
         no_cancel: bool = False,
+        exclusive_agent: bool = False,
         **fields: Any,
     ) -> bool:
         """Set ``FREE_COLUMNS`` on a run whose key still equals ``expect`` (one compare-and-set).
@@ -665,17 +666,32 @@ class Store:
         itself refuses other rows. With ``lease`` the run's lease is checked in the same
         transaction (``LeaseLostError`` when it is no longer held). With ``no_cancel`` the update
         also needs ``cancel_requested_at`` to be null, so a recorded cancellation makes it
-        return ``False`` and the caller ends the run ``canceled`` instead.
+        return ``False`` and the caller ends the run ``canceled`` instead. With
+        ``exclusive_agent`` (needs ``agent_id`` among the fields) the update also needs that no
+        other run stores the same agent, checked in the same statement: of two runs that race for
+        one agent only one wins.
         """
         if expect.state not in _LIVE_STATES:
             raise ValueError("a terminal run cannot change")
+        if exclusive_agent and not isinstance(fields.get("agent_id"), str):
+            raise ValueError("exclusive_agent needs an agent_id")
         if not fields:
             raise ValueError("no fields to set")
         _check_columns(fields, FREE_COLUMNS)
         with self.transaction() as conn:
             if lease is not None:
                 _require_lease(conn, lease, run_id)
-            return _cas(conn, run_id, expect, fields, no_cancel=no_cancel) == 1
+            return (
+                _cas(
+                    conn,
+                    run_id,
+                    expect,
+                    fields,
+                    no_cancel=no_cancel,
+                    exclusive_agent=exclusive_agent,
+                )
+                == 1
+            )
 
     def advance_phase(
         self,
@@ -838,6 +854,7 @@ class Store:
         exit_code: int | None,
         fields: Mapping[str, Any] | None = None,
         events: Sequence[NewEvent] = (),
+        warning: str | None = None,
     ) -> bool:
         """The terminal (or ``escalated``) compare-and-set, with its outbox events, in one
         transaction. The caller must hold the run's lease. ``done`` and ``escalated`` are
@@ -847,7 +864,8 @@ class Store:
 
         ``done`` takes ``reason=None, exit_code=0``; ``failed`` and ``escalated`` take a
         non-empty ``reason`` and an integer ``exit_code``. Which reason goes with which state is
-        the caller's mapping (#9 and #11 own it); the store checks only the shape.
+        the caller's mapping (#9 and #11 own it); the store checks only the shape. A ``warning``
+        (a closed code) is appended to the run's warnings in the same transaction.
         """
         if state not in ("done", "failed", "escalated"):
             raise ValueError("end_run ends a run as done, failed or escalated")
@@ -883,6 +901,8 @@ class Store:
             _require_lease(conn, lease, run_id)
             if _cas(conn, run_id, expect, sets, no_cancel=(state != "failed")) != 1:
                 return False
+            if warning is not None:
+                _append_warning(conn, run_id, warning)
             for event in events:
                 conn.execute(
                     "INSERT INTO events (event_id, run_id, hook, payload, audit, created_at)"
@@ -904,15 +924,7 @@ class Store:
         with self.transaction() as conn:
             if lease is not None:
                 _require_lease(conn, lease, run_id)
-            row = conn.execute("SELECT warnings FROM runs WHERE run_id = ?", (run_id,)).fetchone()
-            if row is None:
-                return
-            current = json.loads(row[0])
-            if code not in current:
-                conn.execute(
-                    "UPDATE runs SET warnings = ? WHERE run_id = ?",
-                    (json.dumps(current + [code]), run_id),
-                )
+            _append_warning(conn, run_id, code)
 
     def set_teardown(self, run_id: str, status: str, *, lease: Lease) -> bool:
         """Record the state of the agent teardown (``done``, ``pending`` or ``failed``). Teardown
@@ -1174,9 +1186,11 @@ def _cas(
     sets: Mapping[str, Any],
     *,
     no_cancel: bool = False,
+    exclusive_agent: bool = False,
 ) -> int:
     """``UPDATE runs SET <sets> WHERE <key>``; column names are checked by the callers against
-    closed sets or are the fixed transition columns below."""
+    closed sets or are the fixed transition columns below. ``exclusive_agent``: no other run
+    stores the ``agent_id`` being set."""
     allowed = FREE_COLUMNS | {
         "state",
         "phase",
@@ -1194,10 +1208,30 @@ def _cas(
         f"UPDATE runs SET {assignments} WHERE run_id = ? AND state = ? AND phase IS ?"
         " AND awaited_run IS ? AND state IN ('running', 'escalated')"
         + (" AND cancel_requested_at IS NULL" if no_cancel else "")
+        + (
+            " AND NOT EXISTS (SELECT 1 FROM runs AS other"
+            " WHERE other.agent_id = ? AND other.run_id <> ?)"
+            if exclusive_agent
+            else ""
+        )
     )
     params = [_encode(c, v) for c, v in sets.items()]
     params += [run_id, expect.state, expect.phase, expect.awaited_run]
+    if exclusive_agent:
+        params += [sets["agent_id"], run_id]
     return conn.execute(sql, params).rowcount
+
+
+def _append_warning(conn: sqlite3.Connection, run_id: str, code: str) -> None:
+    """Append a closed warning code once, inside the caller's transaction."""
+    row = conn.execute("SELECT warnings FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+    if row is None:
+        return
+    current = json.loads(row[0])
+    if code not in current:
+        conn.execute(
+            "UPDATE runs SET warnings = ? WHERE run_id = ?", (json.dumps(current + [code]), run_id)
+        )
 
 
 def _enable_wal(conn: sqlite3.Connection) -> None:

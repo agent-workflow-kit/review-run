@@ -76,7 +76,9 @@ from .settings import RunSettings, load_run_settings
 from .store import LEASE_RENEW_SECONDS, Lease, Run, Store, is_run_id, lease_name
 
 LAUNCH_WINDOW: Final = dt.timedelta(seconds=120)
-MAX_LISTED: Final = 1000  # agents of one lookup that are read; more is hostile
+MAX_LISTED: Final = 1000  # agents of one lookup that are read; more is hostile (ambiguous)
+MAX_RUN_NUMBER: Final = 1_000_000  # an agent's number of runs above this is not believed
+CREATED_SLACK: Final = dt.timedelta(seconds=60)  # how far past now an agent may claim it began
 _REASON_KIND: Final = {
     "runner_lost": "runner_lost",
     "agent_gone": "agent_gone",
@@ -157,7 +159,8 @@ class _Found:
 
     agent_id: str
     csession_id: str | None
-    run_number: int
+    run_number: int = 0  # known once ``show`` confirmed the agent (1 when it has no run yet)
+    verdict: str = ""  # ``owned`` (parked) or ``live``, from ``show``
 
 
 @dataclass
@@ -182,6 +185,32 @@ def closed(value: object, allowed: Sequence[str] | Mapping[str, Any]) -> str | N
     if value is None:
         return None
     return value if isinstance(value, str) and value in allowed else "unknown"
+
+
+def _well_formed_csession(value: object) -> bool:
+    return isinstance(value, str) and SCHEMA_PATTERNS["csession_id"].fullmatch(value) is not None
+
+
+def _confirmed(one: _Found, verdict: str, doc: Mapping[str, Any]) -> _Found | None:
+    """``one`` with what the ``show`` document says: ``run`` is null before the agent has a
+    session (the launcher died right after the agent was allocated: awaited run 1), else an
+    integer of 1 to ``MAX_RUN_NUMBER`` with a well formed session id. ``None`` when it is
+    neither."""
+    agent = doc.get("agent")
+    if not isinstance(agent, dict):
+        return None
+    agent = cast("dict[str, Any]", agent)
+    number = agent.get("run")
+    csession = agent.get("csession_id")
+    if csession is not None and not _well_formed_csession(csession):
+        return None
+    if number is None:
+        return _Found(one.agent_id, csession, 1, verdict)
+    if type(number) is not int or not 1 <= number <= MAX_RUN_NUMBER:  # noqa: E721
+        return None
+    if csession is None:
+        return None  # a run needs its session
+    return _Found(one.agent_id, csession, number, verdict)
 
 
 def _ended(row: Run) -> Repair:
@@ -380,7 +409,7 @@ class _Recovery:
         reason: str | None = None
         if gone:
             kind, reason = "agent_gone", "agent_gone"
-        elif code == 0 and run.csession_id is not None:
+        elif code == 0:
             verdict = lc.parked_verdict(
                 doc, run_id=run.run_id, pr=run.pr, repo=run.repo, csession_id=run.csession_id
             )
@@ -460,10 +489,13 @@ class _Recovery:
         agents = doc.get("agents") if isinstance(doc, dict) else None
         if not isinstance(agents, list):
             return None
+        items = cast("list[object]", agents)
+        if len(items) > MAX_LISTED:
+            return []  # the real agent may be beyond the limit: no way to tell
         found: list[_Found] = []
-        for item in cast("list[object]", agents)[:MAX_LISTED]:
+        for item in items:
             candidate = self._candidate(run, started, item)
-            if candidate is not None:
+            if candidate is not None and candidate not in found:  # one agent, listed twice
                 found.append(candidate)
         return found
 
@@ -478,43 +510,47 @@ class _Recovery:
             {"agent": agent}, run_id=run.run_id, pr=run.pr, repo=run.repo, csession_id=None
         ):
             return None
+        labels = [x for x in cast("list[object]", agent.get("labels")) if isinstance(x, str)]
+        if sum(x.startswith("run=") for x in labels) != 1:
+            return None  # a forged agent that names other runs too
+        if sum(x.startswith("owner=") for x in labels) != 1:
+            return None
         created = parse_time(agent.get("created"))
-        if created is None or created < started:
+        if created is None or created < started or created > self.opts.now() + CREATED_SLACK:
             return None
         csession = agent.get("csession_id")
-        if csession is not None and not (
-            isinstance(csession, str) and SCHEMA_PATTERNS["csession_id"].fullmatch(csession)
-        ):
-            return None
-        number = agent.get("run")
-        if type(number) is not int or number < 1:  # noqa: E721
+        if csession is not None and not _well_formed_csession(csession):
             return None
         if self.store.agent_in_use(agent_id, besides=run.run_id):
             return None
-        return _Found(agent_id, csession, number)
+        return _Found(agent_id, csession)
 
-    def _recover_by_label(self, run: Run, *, verify: bool) -> list[_Found] | None:
+    def _recover_by_label(self, run: Run) -> list[_Found] | None:
         """The agent this run may own, from its labels: ``[]`` or several when there is none or
-        no way to tell (the run's agent is unknown), one when ``list`` names exactly one agent
-        (confirmed by ``show`` when ``verify``: parked or live and the run's own); ``None`` when a
-        read failed (changes nothing, tried again)."""
+        no way to tell (the run's agent is unknown), one when ``list`` names exactly one agent and
+        ``show`` confirms it as the run's own (parked or live, a usable number of runs and
+        session id); ``None`` when a read failed (changes nothing, tried again)."""
         started = _parse(run.launch_started_at)
         if started is None:
             return None  # a start time that cannot be read: never concluded from
         found = self._listed(run, started)
-        if found is None or len(found) != 1 or not verify:
+        if found is None or len(found) != 1:
             return found
         one = found[0]
-        verdict = lc.check_parked(
+        verdict, doc = lc.show_parked(
             one.agent_id,
             run_id=run.run_id,
             pr=run.pr,
             repo=run.repo,
             csession_id=one.csession_id,
+            no_liveness=self.dry,  # a dry run records nothing, in agent-spawn either
         )
         if verdict == "failed":
             return None
-        return found if verdict in ("owned", "live") else []
+        if verdict not in ("owned", "live") or doc is None:
+            return []
+        confirmed = _confirmed(one, verdict, doc)
+        return [] if confirmed is None else [confirmed]
 
     def _plan_label(self, run: Run) -> _Plan | None:
         unknown = _Plan(
@@ -523,7 +559,7 @@ class _Recovery:
         )
         if not self._lookup_allowed():
             return unknown  # decided again under the lease before anything is read or done
-        found = self._recover_by_label(run, verify=True)
+        found = self._recover_by_label(run)
         if found is None:
             return None
         if len(found) != 1:
@@ -534,6 +570,7 @@ class _Recovery:
             "adopt": one.agent_id,
             "csession": one.csession_id,
             "awaited": run.awaited_run or one.run_number,
+            "exclusive": True,
         }
         return _Plan(adopted, data)
 
@@ -579,6 +616,7 @@ class _Recovery:
                 agent_id=data["adopt"],
                 csession_id=data["csession"],
                 awaited_run=data["awaited"],
+                exclusive_agent=bool(data.get("exclusive")),
             )
             return [plan.repair] if stored else []
         ender = self.ender(run, held, "runner_lost" if "end" in data else "finalized")
@@ -596,9 +634,9 @@ class _Recovery:
         elif "disposition" in data:
             after = ender.apply_failure(data["disposition"])
         else:
-            after = ender.end_failed("runner_lost", 12)
-            if ender.moved and data.get("unknown"):
-                ender.warn("agent_unknown")
+            after = ender.end_failed(
+                "runner_lost", 12, warning="agent_unknown" if data.get("unknown") else None
+            )
         return self.finish(run, after, moved=ender.moved)
 
     # -- a recorded cancellation
@@ -610,7 +648,9 @@ class _Recovery:
 
     def _decide_canceled(self, run: Run, *, no_agent: bool = False) -> _Plan | None:
         """End ``canceled`` once nothing of the run is live: no runner or launcher (checked by
-        the caller for a ``running`` run) and an agent that is not live."""
+        the caller for a ``running`` run) and an agent that is not live. An agent found by its
+        labels is stored first; a live one keeps the run ``running`` (a repeated ``cancel`` then
+        stops it)."""
         if run.cancel_requested_at is None:
             return None
         if run.state == "running" and (
@@ -631,19 +671,13 @@ class _Recovery:
                     return plan
                 if not self._lookup_allowed():
                     return plan  # decided again under the lease
-                labeled = self._recover_by_label(run, verify=False)
-                if labeled is None:
-                    return None  # a failed read is tried again
-                if len(labeled) != 1:
-                    return _Plan(plan.repair, {"adopt": None, "look_alike": None, "unknown": True})
-                agent, csession = labeled[0].agent_id, labeled[0].csession_id
-            else:
-                agent = valid_agent_id(
-                    found.agent_id or (found.envelope.agent_id if found.envelope else None)
-                )
-                if agent is None:
-                    return plan
-                csession = found.csession_id if found.envelope is None else None
+                return self._decide_canceled_by_label(run, plan)
+            agent = valid_agent_id(
+                found.agent_id or (found.envelope.agent_id if found.envelope else None)
+            )
+            if agent is None:
+                return plan
+            csession = found.csession_id if found.envelope is None else None
             adopt = (agent, csession)
         verdict = lc.check_parked(
             agent, run_id=run.run_id, pr=run.pr, repo=run.repo, csession_id=csession
@@ -656,13 +690,46 @@ class _Recovery:
             adopt = None
         return _Plan(plan.repair, {"adopt": adopt, "look_alike": look_alike})
 
+    def _decide_canceled_by_label(self, run: Run, ended: _Plan) -> _Plan | None:
+        labeled = self._recover_by_label(run)
+        if labeled is None:
+            return None  # a failed read is tried again
+        if len(labeled) != 1:
+            return _Plan(ended.repair, {"adopt": None, "look_alike": None, "unknown": True})
+        one = labeled[0]
+        if one.verdict == "live":
+            adopted = Repair("agent_adopted", run.run_id, {"agent_id": one.agent_id})
+            awaited = run.awaited_run or one.run_number
+            return _Plan(adopted, {"adopt_live": (one.agent_id, one.csession_id, awaited)})
+        data = {"adopt": (one.agent_id, one.csession_id), "look_alike": None, "exclusive": True}
+        return _Plan(ended.repair, data)
+
     def _end_canceled(self, run: Run, plan: _Plan, held: _Held) -> list[Repair]:
         assert held.lease is not None
+        live = plan.data.get("adopt_live")
+        if live is not None:  # the run stays running: only a later ``cancel`` stops the agent
+            stored = self.store.update_fields(
+                run.run_id,
+                run.key,
+                lease=held.lease,
+                exclusive_agent=True,
+                agent_id=live[0],
+                csession_id=live[1],
+                awaited_run=live[2],
+            )
+            return [plan.repair] if stored else []
         adopt = plan.data.get("adopt")
         if adopt is not None:  # stored first, so that the agent is torn down like a stored one
-            self.store.update_fields(
-                run.run_id, run.key, lease=held.lease, agent_id=adopt[0], csession_id=adopt[1]
+            stored = self.store.update_fields(
+                run.run_id,
+                run.key,
+                lease=held.lease,
+                exclusive_agent=bool(plan.data.get("exclusive")),
+                agent_id=adopt[0],
+                csession_id=adopt[1],
             )
+            if not stored:
+                return []  # never ended with the agent unstored: the next pass tries again
         ender = self.ender(run, held, "canceled")
         look_alike = plan.data.get("look_alike")
         after = ender.apply_failure(
@@ -670,9 +737,8 @@ class _Recovery:
                 "fail", "canceled", run.cancel_exit_code or 143, teardown_agent=look_alike
             ),
             verdict="mismatch" if look_alike is not None else None,
+            warning="agent_unknown" if plan.data.get("unknown") else None,
         )
-        if ender.moved and plan.data.get("unknown"):
-            ender.warn("agent_unknown")
         return self.finish(run, after, moved=ender.moved)
 
     # -- a resume that died

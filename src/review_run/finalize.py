@@ -680,11 +680,12 @@ def _finalizing(finalize: Callable[[], Run | None]) -> Run | None:
 
 
 def _finalizable(run: Run, escalated: bool = False) -> bool:
+    # no ``csession_id`` needed: label recovery adopts an agent that had no session yet, and the
+    # ownership check then rests on its labels alone (``owns_agent``)
     live = run.state == "running" and run.phase in ("session", "finalize")
     return (
         (live or (escalated and run.state == "escalated"))
         and run.agent_id is not None
-        and run.csession_id is not None
         and run.awaited_run is not None
     )
 
