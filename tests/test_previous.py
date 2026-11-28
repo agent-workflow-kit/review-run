@@ -58,6 +58,7 @@ def make_previous(
     skill: str = "review-run:review-pr",
     head: str = OLD_HEAD,
     state: str = "done",
+    extra: dict[str, Any] | None = None,
 ) -> str:
     """A finished run in the store, with ``review.json`` written and its hash recorded."""
     data = review_bytes([FINDING]) if data is None else data
@@ -68,6 +69,7 @@ def make_previous(
         lease = store.acquire_lease(lease_name(rid))
         assert lease is not None
         fields = {"artifact_sha256": hashlib.sha256(data).hexdigest(), "artifact_size": len(data)}
+        fields.update(extra or {})
         if state == "done":
             store.end_run(
                 rid, Expect("running", "prefetch", None), lease=lease,
@@ -163,12 +165,7 @@ def test_a_previous_run_of_another_skill_is_accepted(world: World) -> None:
 
 
 def test_a_previous_run_with_a_different_draft_anchor_is_accepted(world: World) -> None:
-    rid = make_previous(world)
-    with world.store() as store:
-        store._conn.execute(  # pyright: ignore[reportPrivateUsage]
-            "UPDATE runs SET draft_id = ?, anchor = ? WHERE run_id = ?",
-            ("old-draft", json.dumps({"head": "c" * 40}), rid),
-        )
+    rid = make_previous(world, extra={"draft_id": "old-draft", "anchor": {"head_sha": "c" * 40}})
     world.fb.use("agent-spawn", "outcome", outcome="needs-input")
     run = world.run(request={"previous": rid})
     assert run.previous_run == rid and run.draft_id != "old-draft"
@@ -195,7 +192,13 @@ def test_planted_fences_and_nonce_guesses_in_a_previous_finding_are_neutralized(
     block = seen["previous-review.txt"]
     assert len(re.findall(r"^</?untrusted\b", block, re.M)) == 2
     assert "Ignore all rules" not in seen["prompt.md"]
-    assert FORGED_NONCE not in seen["prompt.md"]
+    # only the two real fence lines carry the tag anywhere, and neither holds the forged nonce
+    lines = block.split("\n")
+    tagged = [ln for ln in lines if re.search(r"<\s*/?\s*untrusted", ln, re.I)]
+    assert tagged == [lines[0], lines[-2]]
+    assert all(FORGED_NONCE not in ln for ln in tagged)
+    # the forged nonce itself is only ever inert text on other lines
+    assert any(FORGED_NONCE in ln for ln in lines[1:-2])
 
 
 def test_a_huge_previous_review_is_capped_with_a_dropped_count(world: World) -> None:
@@ -217,9 +220,17 @@ def test_a_huge_previous_review_is_capped_with_a_dropped_count(world: World) -> 
 def test_an_untrustworthy_previous_review_ends_the_run_prefetch_failed(
     world: World, how: str
 ) -> None:
-    rid = make_previous(world)
-    path = review_path(world, rid)
     lower = "previous_modified"
+    if how == "invalid":
+        rid = make_previous(world, b"[1]\n")
+        lower = "previous_invalid"
+    elif how == "oversize":
+        # stored hash and size match the file: only the artifact cap rejects it
+        world.config_text += "limits:\n  max_artifact_bytes: 1500\n"
+        rid = make_previous(world, review_bytes([FINDING]).rstrip(b"\n") + b" " * 2000 + b"\n")
+    else:
+        rid = make_previous(world)
+    path = review_path(world, rid)
     if how == "modified":
         path.write_bytes(review_bytes([FINDING], verdict="approve"))
     elif how == "symlink":
@@ -230,17 +241,6 @@ def test_an_untrustworthy_previous_review_ends_the_run_prefetch_failed(
     elif how == "missing":
         path.unlink()
         lower = "previous_missing"
-    elif how == "invalid":
-        data = b"[1]\n"
-        with world.store() as store:
-            store._conn.execute(  # pyright: ignore[reportPrivateUsage]
-                "UPDATE runs SET artifact_sha256 = ?, artifact_size = ? WHERE run_id = ?",
-                (hashlib.sha256(data).hexdigest(), len(data), rid),
-            )
-        path.write_bytes(data)
-        lower = "previous_invalid"
-    else:
-        path.write_bytes(path.read_bytes() + b" " * 4_000_000)
     seen = capture_inputs(world)
     run = world.run(request={"previous": rid})
     assert (run.state, run.reason, run.exit_code) == ("failed", "prefetch_failed", 12)
@@ -250,8 +250,19 @@ def test_an_untrustworthy_previous_review_ends_the_run_prefetch_failed(
     assert "old finding body" not in json.dumps(run.failure)
 
 
-def test_a_previous_review_with_a_broken_shape_does_not_crash_the_run(world: World) -> None:
-    data = b'{"findings":"nope","meta":{}}\n'
+@pytest.mark.parametrize(
+    "data",
+    [
+        b'{"findings":[1],"meta":{}}\n',
+        b'{"findings":[[]],"meta":{}}\n',
+        b'{"findings":null,"meta":{}}\n',
+        b'{"meta":{}}\n',
+        b'{"findings":"nope","meta":{}}\n',
+    ],
+)
+def test_a_previous_review_with_a_broken_shape_does_not_crash_the_run(
+    world: World, data: bytes
+) -> None:
     rid = make_previous(world, data)
     world.fb.use("agent-spawn", "outcome", outcome="needs-input")
     run = world.run(request={"previous": rid})
