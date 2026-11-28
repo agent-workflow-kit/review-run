@@ -990,6 +990,16 @@ class Store:
             ).fetchall()
         return [str(r[0]) for r in rows]
 
+    def agent_in_use(self, agent_id: str, *, besides: str) -> bool:
+        """Whether a run other than ``besides`` stores ``agent_id`` (label recovery never adopts
+        an agent another run already owns)."""
+        with self._lenient():
+            row = self._conn.execute(
+                "SELECT 1 FROM runs WHERE agent_id = ? AND run_id <> ? LIMIT 1",
+                (agent_id, besides),
+            ).fetchone()
+        return row is not None
+
     def teardown_run_ids(self, limit: int) -> list[str]:
         """Terminal runs whose agent teardown is ``pending`` or ``failed``, oldest first; a run
         with the warning ``agent_mismatch`` (a look-alike agent, never retried) is left out, so it

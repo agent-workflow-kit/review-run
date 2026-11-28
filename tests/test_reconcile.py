@@ -241,18 +241,20 @@ def test_a_launcher_within_its_window_keeps_the_run_then_the_window_ends(world: 
     assert rec(cli)["changes"] == []  # a PID with no start: unknown for 120 s
     later = ReconcileOptions(now=lambda: now + dt.timedelta(seconds=200))
     result = reconcile(default_state_root(), later)
-    # the window is over, but a launch began and no launch.json is usable: label recovery is #30
-    assert result.changes == [] and stored(run_id).state == "running"
+    # the window is over; a launch began and no launch.json is usable: label recovery (#30) finds
+    # no agent, so the run ends runner_lost
+    assert [c.kind for c in result.changes] == ["runner_lost"]
+    assert stored(run_id).reason == "runner_lost"
 
 
-def test_a_launch_that_began_with_no_trace_is_left_for_label_recovery(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+def test_a_launch_that_began_with_no_trace_and_no_agent_ends_runner_lost(world: World, cli) -> None:  # type: ignore[no-untyped-def]
     run_id = live_run_without_agent(world)
     with Store.open(default_state_root()) as store:
         row = store.get_run(run_id)
         assert row is not None
         store.advance_phase(run_id, row.key, "session", launch_started_at=old(1))
-    assert rec(cli)["changes"] == []  # TODO(#30)
-    assert stored(run_id).state == "running"
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]  # label recovery (#30): no agent
+    assert "agent_unknown" in stored(run_id).warnings
 
 
 def test_a_launch_json_with_an_agent_is_adopted_and_finalized(world: World, cli) -> None:  # type: ignore[no-untyped-def]

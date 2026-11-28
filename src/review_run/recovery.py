@@ -25,9 +25,18 @@ it would change.
 
 Seams, each with its owner:
 
-* TODO(#30): label recovery. A run in phase ``session`` that began its launch (``launch_started_at``
-  set), has no agent and no usable ``launch.json`` may own an agent nobody stored; it is left
-  ``running`` (never ended ``runner_lost``) until the label lookup exists.
+Label recovery (issue #30). A run that began its launch (``launch_started_at`` set) and has no
+agent and no usable ``launch.json`` may own an agent nobody stored. Under the run's lease (never
+before it), with the runner and the launcher verifiably gone and the 120 s window over, one
+``agent-spawn list --label owner=review-run --label run=<id> --json`` is read. A listed agent is a
+candidate only when its id and session id are well formed, its kind is ``review``, it carries the
+four labels of the run, it was created at or after ``launch_started_at``, its number of runs is a
+positive integer and no other run stores it. Exactly one candidate that ``show`` confirms as the
+run's (parked or live) is adopted; zero or several end the run ``runner_lost`` with the warning
+``agent_unknown`` (a recorded cancellation: ``canceled`` with that warning). A failed ``list`` or
+``show`` changes nothing and is tried again by the next pass. The lookup never stops or tears down
+an agent that is not the one adopted.
+
 * TODO(#32): the removal of a throwaway of a run that ended ``runner_lost`` in ``prefetch`` or
   ``code_run``.
 """
@@ -60,12 +69,14 @@ from .liveness import (
     runner_state,
     stored_agent,
 )
+from .prefetch import LowerFailure, call_json
 from .prompt import remove_prompt_files
-from .runs import REASONS, STATES, TEARDOWNS, run_object
+from .runs import REASONS, SCHEMA_PATTERNS, STATES, TEARDOWNS, run_object
 from .settings import RunSettings, load_run_settings
 from .store import LEASE_RENEW_SECONDS, Lease, Run, Store, is_run_id, lease_name
 
 LAUNCH_WINDOW: Final = dt.timedelta(seconds=120)
+MAX_LISTED: Final = 1000  # agents of one lookup that are read; more is hostile
 _REASON_KIND: Final = {
     "runner_lost": "runner_lost",
     "agent_gone": "agent_gone",
@@ -140,6 +151,15 @@ class _Plan:
     data: dict[str, Any] = field(default_factory=dict[str, Any])
 
 
+@dataclass(frozen=True)
+class _Found:
+    """A listed agent that passed every check of the label lookup."""
+
+    agent_id: str
+    csession_id: str | None
+    run_number: int
+
+
 @dataclass
 class _Held:
     lease: Lease | None
@@ -182,6 +202,9 @@ class _Recovery:
         self.root, self.store, self.opts = root, store, opts
         self.dry = opts.dry_run
         self.audit, self.log = AuditWriter(root), LogWriter(root)
+        # set while ``guarded`` decides under the run's lease: the label lookup runs only then
+        # (or in a dry run, which takes no lease)
+        self.leased = False
 
     # -- reading
 
@@ -241,7 +264,11 @@ class _Recovery:
             fresh = self.row(run.run_id)
             if fresh is None or fresh.key != run.key:
                 return []
-            plan = decide(fresh)
+            self.leased = True
+            try:
+                plan = decide(fresh)
+            finally:
+                self.leased = False
             if plan is None:
                 return []
             return self.uninterrupted(lambda: act(fresh, plan, held))
@@ -402,11 +429,113 @@ class _Recovery:
         if found is not None:
             return self._plan_launch_file(run, found)
         if run.launch_started_at is not None:
-            return None  # TODO(#30): an agent may exist; label recovery is not implemented yet
+            return self._plan_label(run)
         return _Plan(
             Repair("runner_lost", run.run_id, {"state": "failed", "reason": "runner_lost"}),
             {"end": "runner_lost"},
         )
+
+    # -- label recovery
+
+    def _lookup_allowed(self) -> bool:
+        return self.dry or self.leased
+
+    def _listed(self, run: Run, started: dt.datetime) -> list[_Found] | None:
+        """The candidates of the one ``agent-spawn list`` lookup; ``None`` when it failed."""
+        argv = ["list", "--label", "owner=review-run", "--label", f"run={run.run_id}", "--json"]
+        if self.dry:
+            argv.append("--no-liveness")  # a dry run records nothing, in agent-spawn either
+        try:
+            doc = call_json("agent-spawn", argv)
+        except LowerFailure as exc:
+            if exc.code == "tool_missing":
+                raise ReviewRunError(
+                    "failed",
+                    "agent-spawn is not installed",
+                    reason="tool_missing",
+                    tool="agent-spawn",
+                    lower_code="tool_missing",
+                ) from None
+            return None
+        agents = doc.get("agents") if isinstance(doc, dict) else None
+        if not isinstance(agents, list):
+            return None
+        found: list[_Found] = []
+        for item in cast("list[object]", agents)[:MAX_LISTED]:
+            candidate = self._candidate(run, started, item)
+            if candidate is not None:
+                found.append(candidate)
+        return found
+
+    def _candidate(self, run: Run, started: dt.datetime, item: object) -> _Found | None:
+        if not isinstance(item, dict):
+            return None
+        agent = cast("dict[str, Any]", item)
+        agent_id = agent.get("agent_id")
+        if not isinstance(agent_id, str) or not SCHEMA_PATTERNS["agent_id"].fullmatch(agent_id):
+            return None
+        if not lc.owns_agent(
+            {"agent": agent}, run_id=run.run_id, pr=run.pr, repo=run.repo, csession_id=None
+        ):
+            return None
+        created = parse_time(agent.get("created"))
+        if created is None or created < started:
+            return None
+        csession = agent.get("csession_id")
+        if csession is not None and not (
+            isinstance(csession, str) and SCHEMA_PATTERNS["csession_id"].fullmatch(csession)
+        ):
+            return None
+        number = agent.get("run")
+        if type(number) is not int or number < 1:  # noqa: E721
+            return None
+        if self.store.agent_in_use(agent_id, besides=run.run_id):
+            return None
+        return _Found(agent_id, csession, number)
+
+    def _recover_by_label(self, run: Run, *, verify: bool) -> list[_Found] | None:
+        """The agent this run may own, from its labels: ``[]`` or several when there is none or
+        no way to tell (the run's agent is unknown), one when ``list`` names exactly one agent
+        (confirmed by ``show`` when ``verify``: parked or live and the run's own); ``None`` when a
+        read failed (changes nothing, tried again)."""
+        started = _parse(run.launch_started_at)
+        if started is None:
+            return None  # a start time that cannot be read: never concluded from
+        found = self._listed(run, started)
+        if found is None or len(found) != 1 or not verify:
+            return found
+        one = found[0]
+        verdict = lc.check_parked(
+            one.agent_id,
+            run_id=run.run_id,
+            pr=run.pr,
+            repo=run.repo,
+            csession_id=one.csession_id,
+        )
+        if verdict == "failed":
+            return None
+        return found if verdict in ("owned", "live") else []
+
+    def _plan_label(self, run: Run) -> _Plan | None:
+        unknown = _Plan(
+            Repair("runner_lost", run.run_id, {"state": "failed", "reason": "runner_lost"}),
+            {"end": "runner_lost", "unknown": True},
+        )
+        if not self._lookup_allowed():
+            return unknown  # decided again under the lease before anything is read or done
+        found = self._recover_by_label(run, verify=True)
+        if found is None:
+            return None
+        if len(found) != 1:
+            return unknown
+        one = found[0]
+        adopted = Repair("agent_adopted", run.run_id, {"agent_id": one.agent_id})
+        data = {
+            "adopt": one.agent_id,
+            "csession": one.csession_id,
+            "awaited": run.awaited_run or one.run_number,
+        }
+        return _Plan(adopted, data)
 
     def _plan_launch_file(self, run: Run, found: lc.SpawnResult) -> _Plan | None:
         agent_id = valid_agent_id(
@@ -468,6 +597,8 @@ class _Recovery:
             after = ender.apply_failure(data["disposition"])
         else:
             after = ender.end_failed("runner_lost", 12)
+            if ender.moved and data.get("unknown"):
+                ender.warn("agent_unknown")
         return self.finish(run, after, moved=ender.moved)
 
     # -- a recorded cancellation
@@ -496,15 +627,23 @@ class _Recovery:
         if agent is None:
             found = lc.interpret_file(self.launch_path(run.run_id))
             if found is None:
-                if run.launch_started_at is not None and run.state == "running":
-                    return None  # TODO(#30): an agent may exist
-                return plan
-            agent = valid_agent_id(
-                found.agent_id or (found.envelope.agent_id if found.envelope else None)
-            )
-            if agent is None:
-                return plan
-            csession = found.csession_id if found.envelope is None else None
+                if run.launch_started_at is None or run.state != "running":
+                    return plan
+                if not self._lookup_allowed():
+                    return plan  # decided again under the lease
+                labeled = self._recover_by_label(run, verify=False)
+                if labeled is None:
+                    return None  # a failed read is tried again
+                if len(labeled) != 1:
+                    return _Plan(plan.repair, {"adopt": None, "look_alike": None, "unknown": True})
+                agent, csession = labeled[0].agent_id, labeled[0].csession_id
+            else:
+                agent = valid_agent_id(
+                    found.agent_id or (found.envelope.agent_id if found.envelope else None)
+                )
+                if agent is None:
+                    return plan
+                csession = found.csession_id if found.envelope is None else None
             adopt = (agent, csession)
         verdict = lc.check_parked(
             agent, run_id=run.run_id, pr=run.pr, repo=run.repo, csession_id=csession
@@ -532,6 +671,8 @@ class _Recovery:
             ),
             verdict="mismatch" if look_alike is not None else None,
         )
+        if ender.moved and plan.data.get("unknown"):
+            ender.warn("agent_unknown")
         return self.finish(run, after, moved=ender.moved)
 
     # -- a resume that died
