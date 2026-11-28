@@ -777,6 +777,9 @@ def load_previous(store: Store, run_id: str, *, max_bytes: int) -> PreviousRevie
         raise _previous_failure("previous_invalid") from None
     if not isinstance(review, dict):
         raise _previous_failure("previous_invalid")
+    findings = review.get("findings")  # the shape the prompt block needs (prompt.py checks too)
+    if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
+        raise _previous_failure("previous_invalid")
     return PreviousReview(run_id, run.artifact_sha256, review)
 
 
