@@ -376,8 +376,10 @@ class Ender:
         verdict: str | None = None,
         fields: Mapping[str, Any] | None = None,
         warning: str | None = None,
+        teardown: bool = False,
     ) -> Run:
-        """End the run ``failed``. An agent the run knows (the result's, the envelope's or the
+        """End the run ``failed`` (``teardown``: tear the agent down although the reason is not
+        one of ``TEARDOWN_REASONS``). An agent the run knows (the result's, the envelope's or the
         stored one) is checked for ownership first (``verdict`` when the caller already has it):
         a look-alike is never stored, stopped or torn down and the run ends ``agent_gone`` with
         the warning ``agent_mismatch``."""
@@ -393,7 +395,9 @@ class Ender:
             # never store or tear down an id other than the stored one
             agent_id, csession = stored_agent, (stored.csession_id if stored_agent else None)
         out: dict[str, Any] = dict(fields or {})
-        if agent_id is not None and (reason in lc.TEARDOWN_REASONS or verdict == "mismatch"):
+        if agent_id is not None and (
+            reason in lc.TEARDOWN_REASONS or verdict == "mismatch" or teardown
+        ):
             if verdict is None:
                 verdict = lc.check_parked(
                     agent_id,

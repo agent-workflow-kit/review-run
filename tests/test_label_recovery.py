@@ -761,3 +761,48 @@ def test_show_and_wait_on_a_run_with_a_live_launcher_change_nothing(world: World
     assert lists(world) == []
     run = stored(run_id)
     assert run.state == "running" and run.agent_id is None and not run.warnings
+
+
+# -- a parked agent that never started a session ---------------------------------------------------
+
+
+def test_a_parked_agent_with_no_run_ends_the_run_runner_lost_and_is_torn_down(
+    world: World, cli
+) -> None:  # type: ignore[no-untyped-def]
+    """S1: no run to finalize, so the run must not stay ``running`` with the agent adopted."""
+    run_id, agent = orphan(cli, world)
+    serve(world, agent, run=None, csession_id=None, status="parked")
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]
+    run = stored(run_id)
+    assert (run.state, run.reason, run.exit_code) == ("failed", "runner_lost", 12)
+    assert run.agent_id == agent and "agent_unknown" not in run.warnings
+    assert [c.argv[1] for c in calls(world, "teardown")] == [agent]
+    assert calls(world, "stop") == []
+    assert rec(cli)["changes"] == []
+    assert len(calls(world, "teardown")) == 1
+
+
+def test_a_cancellation_with_a_parked_agent_with_no_run_tears_it_down_once(
+    world: World, cli
+) -> None:  # type: ignore[no-untyped-def]
+    run_id, agent = orphan(cli, world)
+    serve(world, agent, run=None, csession_id=None, status="parked")
+    request_cancel(run_id)
+    assert kinds(rec(cli)) == [(run_id, "canceled")]
+    run = stored(run_id)
+    assert (run.state, run.reason, run.agent_id) == ("failed", "canceled", agent)
+    assert [c.argv[1] for c in calls(world, "teardown")] == [agent]
+    assert rec(cli)["changes"] == []
+    assert len(calls(world, "teardown")) == 1
+
+
+def test_a_dry_run_cancellation_with_a_launch_file_agent_checks_without_liveness(
+    world: World, cli
+) -> None:  # type: ignore[no-untyped-def]
+    run_id = started(cli, world)
+    poke(run_id, agent_id=None, csession_id=None, awaited_run=None, launch_started_at=old(1))
+    request_cancel(run_id)
+    before = len(calls(world, "show"))
+    rec(cli, "--dry-run")
+    shows = calls(world, "show")[before:]
+    assert shows and all("--no-liveness" in c.argv for c in shows)

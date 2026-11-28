@@ -161,6 +161,7 @@ class _Found:
     csession_id: str | None
     run_number: int = 0  # known once ``show`` confirmed the agent (1 when it has no run yet)
     verdict: str = ""  # ``owned`` (parked) or ``live``, from ``show``
+    sessionless: bool = False  # ``show`` reports no run yet (the agent never started a session)
 
 
 @dataclass
@@ -205,7 +206,7 @@ def _confirmed(one: _Found, verdict: str, doc: Mapping[str, Any]) -> _Found | No
     if csession is not None and not _well_formed_csession(csession):
         return None
     if number is None:
-        return _Found(one.agent_id, csession, 1, verdict)
+        return _Found(one.agent_id, csession, 1, verdict, sessionless=True)
     if type(number) is not int or not 1 <= number <= MAX_RUN_NUMBER:  # noqa: E721
         return None
     if csession is None:
@@ -565,6 +566,11 @@ class _Recovery:
         if len(found) != 1:
             return unknown
         one = found[0]
+        if one.sessionless and one.verdict == "owned":
+            # a parked agent that never started a session has no run to finalize: stored (so that
+            # the teardown is the stored agent's), then the run ends and the agent is torn down
+            lost = Repair("runner_lost", run.run_id, {"state": "failed", "reason": "runner_lost"})
+            return _Plan(lost, {"end": "runner_lost", "park": (one.agent_id, one.csession_id)})
         adopted = Repair("agent_adopted", run.run_id, {"agent_id": one.agent_id})
         data = {
             "adopt": one.agent_id,
@@ -620,7 +626,23 @@ class _Recovery:
             )
             return [plan.repair] if stored else []
         ender = self.ender(run, held, "runner_lost" if "end" in data else "finalized")
-        if "gone" in data:
+        if "park" in data:
+            assert held.lease is not None
+            agent_id, csession = data["park"]
+            if not self.store.update_fields(
+                run.run_id,
+                run.key,
+                lease=held.lease,
+                no_cancel=True,
+                exclusive_agent=True,
+                agent_id=agent_id,
+                csession_id=csession,
+            ):
+                return []  # never ended with the agent unstored: the next pass tries again
+            after = ender.apply_failure(
+                lc.Disposition("fail", "runner_lost", 12, teardown_agent=agent_id), teardown=True
+            )
+        elif "gone" in data:
             ender.cause = "agent_gone"
             disposition = lc.Disposition(
                 "fail",
@@ -680,7 +702,12 @@ class _Recovery:
             csession = found.csession_id if found.envelope is None else None
             adopt = (agent, csession)
         verdict = lc.check_parked(
-            agent, run_id=run.run_id, pr=run.pr, repo=run.repo, csession_id=csession
+            agent,
+            run_id=run.run_id,
+            pr=run.pr,
+            repo=run.repo,
+            csession_id=csession,
+            no_liveness=self.dry,  # a dry run records nothing, in agent-spawn either
         )
         if verdict in ("live", "failed"):
             return None  # never ended with a live agent; a failed read is tried again
