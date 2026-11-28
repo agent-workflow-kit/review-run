@@ -10,7 +10,6 @@ from tests.golden_harness import check_golden
 from tests.helpers import run_cli
 
 COMMANDS: list[list[str]] = [
-    ["prune"],
     ["cron", "install"],
     ["cron", "uninstall"],
 ]
@@ -95,7 +94,7 @@ def test_every_command_is_a_stub_exiting_1_with_internal_envelope(
 
 
 def test_stub_human_mode_prints_one_line_to_stderr(capsys: pytest.CaptureFixture[str]) -> None:
-    res = run_cli(capsys, "prune")
+    res = run_cli(capsys, "cron", "install")
     assert res.code == 1
     assert res.out == ""
     assert res.err.startswith("review-run: internal: ")
@@ -249,10 +248,8 @@ def test_main_sets_umask_077(capsys: pytest.CaptureFixture[str]) -> None:
         ["prune", "--older-than", "30d"],
     ],
 )
-def test_valid_durations_reach_the_stub(
-    capsys: pytest.CaptureFixture[str], argv: list[str]
-) -> None:
-    assert run_cli(capsys, "--json", *argv).code == 1
+def test_valid_durations_reach_prune(capsys: pytest.CaptureFixture[str], argv: list[str]) -> None:
+    assert run_cli(capsys, "--json", *argv).code == 0
 
 
 @pytest.mark.parametrize(
@@ -323,7 +320,7 @@ def test_valid_since_values_reach_list(capsys: pytest.CaptureFixture[str], since
 
 
 def test_internal_envelope_golden(capsys: pytest.CaptureFixture[str]) -> None:
-    res = run_cli(capsys, "--json", "prune")
+    res = run_cli(capsys, "--json", "cron", "install")
     assert res.code == 1
     check_golden("internal.json", "cli/error.json", res.envelope())
 

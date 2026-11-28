@@ -23,6 +23,8 @@ from .errors import DECISION_ID_RE, MAX_DECISION_IDS, PROG, ExitCode, ReviewRunE
 from .fsmodes import apply_umask
 from .outcome import render_cancel, render_run
 from .preflight import RunRequest, plan_run
+from .prune import PruneOptions, resolve_retention
+from .prune import prune as prune_state
 from .reconcile import ReconcileOptions
 from .reconcile import reconcile as reconcile_state
 from .resume import ResumeOptions, resume_run
@@ -213,8 +215,29 @@ def _register_reconcile(parser: argparse.ArgumentParser) -> None:
     _add_dry_run(parser)
 
 
+class _OlderThanAction(argparse.Action):
+    """``--older-than``: the timedelta in ``older_than`` and the text as given in
+    ``older_than_text`` (the text is what the output and the audit record carry)."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        text = str(values)
+        try:
+            delta = parse_duration(text)
+        except DurationError:
+            raise argparse.ArgumentError(self, "not a valid duration") from None
+        setattr(namespace, self.dest, delta)
+        namespace.older_than_text = text
+
+
 def _register_prune(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--older-than", type=_duration, metavar="DUR")
+    parser.add_argument("--older-than", action=_OlderThanAction, default=None, metavar="DUR")
+    parser.set_defaults(older_than_text=None)
     _add_dry_run(parser)
 
 
@@ -472,6 +495,25 @@ def _reconcile(args: argparse.Namespace) -> int:
     return 0
 
 
+def _prune(args: argparse.Namespace) -> int:
+    """``prune``: delete old terminal runs; exits 0 whatever the per-run results."""
+    config_path = None if args.config is None else Path(args.config)
+    if args.older_than is None:
+        older, text = resolve_retention(config_path)
+    else:
+        older, text = args.older_than, args.older_than_text
+    caller = Caller.resolve(None, stdin_tty=sys.stdin.isatty())
+    result = prune_state(
+        default_state_root(),
+        PruneOptions(older, text, dry_run=args.dry_run, caller=caller),
+    )
+    if args.json:
+        _write_stdout(runs_mod.dump(result.as_json()))
+    elif not args.quiet:
+        _write_stdout(result.human())
+    return 0
+
+
 # Each command is replaced by its owning issue's implementation.
 _HANDLERS: dict[str, Handler] = {
     # run, resume and wait run under the signal handlers (#27): from the first resolve to the
@@ -482,7 +524,7 @@ _HANDLERS: dict[str, Handler] = {
     "list": _list,
     "show": _show,
     "reconcile": _reconcile,
-    "prune": _stub("prune"),  # TODO(#37): prune
+    "prune": _prune,
     "cancel": _cancel,
     "cron": _stub("cron"),  # TODO(#38): cron install and uninstall
     "export": _export,

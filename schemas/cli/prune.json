@@ -11,6 +11,10 @@
     "dry_run": {
       "type": "boolean"
     },
+    "already_running": {
+      "type": "boolean",
+      "description": "true when another prune holds the prune lease: nothing was done and results is empty."
+    },
     "older_than": {
       "$ref": "../defs.json#/$defs/duration"
     },
@@ -39,7 +43,7 @@
                 "type": "null"
               }
             ],
-            "description": "A closed code for a failed deletion, teardown_pending for a skipped terminal run whose teardown is not done, or events_pending for a skipped terminal run with undelivered outbox events; else null."
+            "description": "For skipped: teardown_pending (teardown not done), events_pending (undelivered outbox events) or run_busy (another process holds the run lease). For failed: unsafe_path (a link, foreign owner, mount point or device change in the run directory), delete_failed, state_changed, lease_lost or row_unreadable (finished_at is not a time). Else null."
           }
         },
         "additionalProperties": false,
@@ -65,6 +69,7 @@
   "required": [
     "schema_version",
     "dry_run",
+    "already_running",
     "older_than",
     "results",
     "warnings"
