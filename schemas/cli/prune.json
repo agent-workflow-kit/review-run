@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "review-run/cli/prune.json",
   "title": "review-run prune --json",
-  "description": "Terminal runs older than the duration, by finished_at (deleted or, with --dry-run, would_delete). A running or escalated run is never touched; a terminal run whose teardown is not done is skipped (teardown_pending) so its agent id is not lost, and one with undelivered outbox events is skipped (events_pending) so no hook event or audit record is lost. Exit 0 whatever the per-run results.",
+  "description": "Terminal runs older than the duration, by finished_at (deleted or, with --dry-run, would_delete). A running or escalated run is never touched; a terminal run whose teardown is not done is skipped (teardown_pending) so its agent id is not lost, one with a throwaway recorded (throwaway_pending) so the throwaway is not orphaned, and one with undelivered outbox events is skipped (events_pending) so no hook event or audit record is lost. Exit 0 whatever the per-run results.",
   "type": "object",
   "properties": {
     "schema_version": {
@@ -43,7 +43,7 @@
                 "type": "null"
               }
             ],
-            "description": "For skipped: teardown_pending (teardown not done), events_pending (undelivered outbox events) or run_busy (another process holds the run lease). For failed: unsafe_path (a link, foreign owner, mount point or device change in the run directory), delete_failed, state_changed, lease_lost or row_unreadable (finished_at is not a time). Else null."
+            "description": "For skipped: teardown_pending (teardown not done; also a run whose agent failed the ownership check, kept until an operator resolves it), throwaway_pending (throwaway_id is set, the marker pending or an id: the throwaway removal is retried from that row), events_pending (undelivered outbox events) or run_busy (another process holds the run lease). For failed: unsafe_path (the run entry is a link, not a directory, owned by another user or on another device, or the removal met a mount point or a link race, or nesting deeper than the limit), delete_failed, state_changed, lease_lost or row_unreadable (finished_at is missing or not a time). Else null."
           }
         },
         "additionalProperties": false,

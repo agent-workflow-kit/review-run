@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "dry_run": false,
+  "already_running": false,
+  "older_than": "10d",
+  "results": [
+    {
+      "run_id": "rr-bbbbbbbb",
+      "result": "skipped",
+      "reason": "teardown_pending"
+    },
+    {
+      "run_id": "rr-aaaaaaaa",
+      "result": "deleted",
+      "reason": null
+    },
+    {
+      "run_id": "rr-cccccccc",
+      "result": "failed",
+      "reason": "unsafe_path"
+    }
+  ],
+  "warnings": [
+    "prune_failed"
+  ]
+}

@@ -511,6 +511,11 @@ def _prune(args: argparse.Namespace) -> int:
         _write_stdout(runs_mod.dump(result.as_json()))
     elif not args.quiet:
         _write_stdout(result.human())
+    if result.audit_error is not None:
+        # the runs are gone and reported above; stdout holds the one document, so the error is
+        # a line on stderr only
+        print(result.audit_error.human(), file=sys.stderr)
+        return result.audit_error.exit_code
     return 0
 
 

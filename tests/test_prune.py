@@ -22,6 +22,7 @@ from review_run.prune import (
 )
 from review_run.store import PRUNE_LEASE, NewRun, Store, format_time, lease_name
 from tests.conftest import validate_against
+from tests.golden_harness import check_golden
 from tests.helpers import run_cli
 
 NOW = dt.datetime(2026, 6, 1, 12, 0, tzinfo=dt.UTC)
@@ -50,6 +51,7 @@ def make(
     agent: str | None = None,
     files: bool = True,
     run_id: str | None = None,
+    throwaway: str | None = None,
 ) -> str:
     with Store.open(root, now=lambda: NOW) as store:
         rid = run_id or store.reserve_id()
@@ -63,7 +65,7 @@ def make(
         with store.transaction() as conn:
             conn.execute(
                 "UPDATE runs SET state = ?, phase = ?, reason = ?, exit_code = ?, finished_at = ?,"
-                " teardown = ?, agent_id = ? WHERE run_id = ?",
+                " teardown = ?, agent_id = ?, throwaway_id = ? WHERE run_id = ?",
                 (
                     state,
                     "session" if state == "running" else None,
@@ -72,6 +74,7 @@ def make(
                     stamp,
                     teardown,
                     agent,
+                    throwaway,
                     rid,
                 ),
             )
@@ -195,11 +198,26 @@ def test_skipped_runs_do_not_starve_deletions(root: Path) -> None:
     assert all(outcome(res)[k] == ("skipped", "teardown_pending") for k in kept)
 
 
-def test_a_corrupt_finished_at_is_a_failure_not_a_crash(root: Path) -> None:
-    rid = make(root, finished="0000-bad")
+@pytest.mark.parametrize("bad", [None, "0000-bad", "garbage", "5"])
+def test_an_unreadable_finished_at_is_a_failure_not_a_crash(root: Path, bad: str | None) -> None:
+    rid = make(root, finished=bad)
     res = prune(root, opts())
     assert outcome(res) == {rid: ("failed", "row_unreadable")}
     assert res.warnings() == ["prune_failed"] and exists(root, rid)
+    assert outcome(prune(root, opts(dry_run=True))) == {rid: ("failed", "row_unreadable")}
+
+
+def test_finished_at_with_an_offset_is_compared_as_a_time_not_as_text(root: Path) -> None:
+    # cutoff is 2026-05-02T12:00:00.000Z
+    older_but_sorts_after = make(root, finished="2026-05-02T12:30:00.000+05:00")  # 07:30Z
+    newer_but_sorts_before = make(root, finished="2026-05-02T11:00:00.000-05:00")  # 16:00Z
+    older_plain_offset = make(root, finished="2026-04-01T00:00:00.000+05:00")
+    res = prune(root, opts())
+    assert outcome(res) == {
+        older_but_sorts_after: ("deleted", None),
+        older_plain_offset: ("deleted", None),
+    }
+    assert exists(root, newer_but_sorts_before)
 
 
 def test_a_hostile_run_id_is_never_used_to_build_a_path(root: Path) -> None:
@@ -392,19 +410,59 @@ def test_remove_run_dir_refuses_names_that_are_not_run_ids(root: Path) -> None:
             remove_run_dir(root, bad)
 
 
-def test_an_unremovable_directory_is_a_closed_failure(root: Path) -> None:
+def test_an_unremovable_directory_is_a_closed_failure(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import review_run.prune as mod
+
     rid = make(root)
-    sub = root / "runs" / rid / "inputs"
-    sub.chmod(0o500)
-    try:
-        if os.geteuid() == 0:
-            pytest.skip("root ignores modes")
-        res = prune(root, opts())
-        assert outcome(res) == {rid: ("failed", "delete_failed")}
-        assert exists(root, rid) and res.warnings() == ["prune_failed"]
-    finally:
-        sub.chmod(0o700)
+
+    def refuse(*a: object, **k: object) -> None:
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(mod.os, "rmdir", refuse)
+    res = prune(root, opts())
+    assert outcome(res) == {rid: ("failed", "delete_failed")}
+    assert exists(root, rid) and res.warnings() == ["prune_failed"]
+    monkeypatch.undo()
     assert outcome(prune(root, opts())) == {rid: ("deleted", None)}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores modes")
+@pytest.mark.parametrize("mode", [0o000, 0o500, 0o100])
+def test_a_run_dir_owned_by_us_without_access_is_made_accessible_and_deleted(
+    root: Path, mode: int
+) -> None:
+    rid = make(root)
+    base = root / "runs" / rid
+    (base / "inputs" / "deep").chmod(mode)
+    (base / "inputs").chmod(0o500)
+    assert outcome(prune(root, opts())) == {rid: ("deleted", None)}
+    assert not base.exists() and not exists(root, rid)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores modes")
+def test_the_top_run_dir_with_mode_000_is_deleted(root: Path) -> None:
+    rid = make(root)
+    (root / "runs" / rid).chmod(0o000)
+    assert outcome(prune(root, opts())) == {rid: ("deleted", None)}
+    assert not (root / "runs" / rid).exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores modes")
+def test_a_link_to_an_unreadable_dir_is_never_chmodded(root: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "f").write_text("x")
+    outside.chmod(0o000)
+    try:
+        rid = make(root)
+        (root / "runs" / rid / "ln").symlink_to(outside, target_is_directory=True)
+        assert outcome(prune(root, opts())) == {rid: ("deleted", None)}
+        assert (outside.stat().st_mode & 0o777) == 0o000
+    finally:
+        outside.chmod(0o700)
+    assert (outside / "f").exists()
 
 
 def test_a_name_with_odd_characters_inside_is_removed(root: Path) -> None:
@@ -415,22 +473,175 @@ def test_a_name_with_odd_characters_inside_is_removed(root: Path) -> None:
     assert remove_run_dir(root, rid) is True
 
 
-def test_nesting_beyond_the_limit_is_refused_not_a_recursion_error(root: Path) -> None:
-    rid = make(root, files=False)
-    path = root / "runs" / rid
+def nest(path: Path, levels: int) -> None:
     path.mkdir(mode=0o700)
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        for _ in range(40):
+        for _ in range(levels):
             os.mkdir("d", 0o700, dir_fd=fd)
             nxt = os.open("d", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
             os.close(fd)
             fd = nxt
     finally:
         os.close(fd)
+
+
+def test_nesting_beyond_the_limit_is_refused_not_a_recursion_error(root: Path) -> None:
+    rid = make(root, files=False)
+    nest(root / "runs" / rid, 105)
     with pytest.raises(RemoveError) as err:
         remove_run_dir(root, rid)
     assert err.value.code == "unsafe_path"
+    res = prune(root, opts())
+    assert outcome(res) == {rid: ("failed", "unsafe_path")}
+
+
+def test_nesting_at_the_old_limit_is_now_removed(root: Path) -> None:
+    rid = make(root, files=False)
+    nest(root / "runs" / rid, 60)
+    assert remove_run_dir(root, rid) is True
+
+
+def test_a_low_descriptor_limit_is_a_closed_failure_not_a_crash(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import review_run.prune as mod
+
+    rid = make(root)
+    monkeypatch.setattr(mod, "_soft_nofile_limit", lambda: 100)
+    res = prune(root, opts())
+    assert outcome(res) == {rid: ("failed", "delete_failed")} and exists(root, rid)
+
+
+# ---------------------------------------------------------------- throwaway, starvation, audit failure
+
+
+@pytest.mark.parametrize("marker", ["pending", "tw-123"])
+def test_a_run_with_a_throwaway_is_kept_and_reported(root: Path, marker: str) -> None:
+    rid = make(root, throwaway=marker)
+    for dry in (True, False):
+        res = prune(root, opts(dry_run=dry))
+        assert outcome(res) == {rid: ("skipped", "throwaway_pending")}
+        assert res.warnings() == []
+    assert exists(root, rid) and (root / "runs" / rid / "review.json").exists()
+    with Store.open(root) as s:
+        assert s.get_run(rid, tolerant=True).throwaway_id == marker  # type: ignore[union-attr]
+
+
+def test_the_row_guard_refuses_a_throwaway_set_between_judge_and_delete(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import review_run.prune as mod
+
+    rid = make(root)
+    real = mod.remove_run_dir
+
+    def flip(r: Path, run_id: str) -> bool:
+        with Store.open(root) as s, s.transaction() as conn:
+            conn.execute("UPDATE runs SET throwaway_id = 'pending' WHERE run_id = ?", (run_id,))
+        return real(r, run_id)
+
+    monkeypatch.setattr(mod, "remove_run_dir", flip)
+    res = prune(root, opts())
+    assert outcome(res) == {rid: ("failed", "state_changed")}
+    assert exists(root, rid)
+
+
+def failing_run(root: Path, tmp_path: Path, days: int) -> str:
+    rid = make(root, finished=OLD - dt.timedelta(days=days), files=False)
+    target = tmp_path / f"t-{rid}"
+    target.mkdir()
+    (root / "runs").mkdir(exist_ok=True)
+    (root / "runs" / rid).symlink_to(target, target_is_directory=True)
+    return rid
+
+
+def test_persistently_failing_runs_do_not_starve_a_newer_deletable_run(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import review_run.prune as mod
+
+    monkeypatch.setattr(mod, "MAX_DELETE", 2)
+    monkeypatch.setattr(mod, "PAGE", 2)
+    bad = [failing_run(root, tmp_path, 100 + i) for i in range(5)]
+    good = make(root, finished=OLD)
+    res = prune(root, opts())
+    assert outcome(res)[good] == ("deleted", None)
+    assert all(outcome(res)[b] == ("failed", "unsafe_path") for b in bad)
+
+
+def test_the_examined_cap_bounds_the_work(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import review_run.prune as mod
+
+    monkeypatch.setattr(mod, "MAX_EXAMINED", 3)
+    monkeypatch.setattr(mod, "PAGE", 2)
+    for i in range(4):
+        failing_run(root, tmp_path, 100 + i)
+    good = make(root, finished=OLD)
+    res = prune(root, opts())
+    assert len(res.results) == 3 and exists(root, good)
+    assert any(
+        json.loads(line).get("code") == "prune_limit"
+        for line in (root / "log.jsonl").read_text().splitlines()
+    )
+
+
+def test_the_deletion_cap_counts_only_successful_deletions(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import review_run.prune as mod
+
+    monkeypatch.setattr(mod, "MAX_DELETE", 1)
+    monkeypatch.setattr(mod, "PAGE", 1)
+    bad = failing_run(root, tmp_path, 200)
+    first = make(root, finished=OLD - dt.timedelta(days=3))
+    second = make(root, finished=OLD - dt.timedelta(days=2))
+    res = prune(root, opts())
+    assert outcome(res) == {bad: ("failed", "unsafe_path"), first: ("deleted", None)}
+    assert exists(root, second)
+
+
+def break_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import review_run.prune as mod
+    from review_run.errors import ReviewRunError
+
+    def boom(*a: object, **k: object) -> str:
+        raise ReviewRunError("failed", "state path is unsafe", reason="state_unsafe")
+
+    monkeypatch.setattr(mod.AuditWriter, "record", boom)
+
+
+def test_an_audit_failure_after_deletions_keeps_the_results(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = make(root)
+    break_audit(monkeypatch)
+    res = prune(root, opts())
+    assert outcome(res) == {rid: ("deleted", None)} and not exists(root, rid)
+    assert res.audit_error is not None and res.audit_error.exit_code == 12
+
+
+def test_an_audit_failure_prints_the_results_then_exits_12(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    from review_run.store import default_state_root
+
+    state = default_state_root()
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.mkdir(mode=0o700, exist_ok=True)
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("retention: 10d\n")
+    rid = make(state, finished=dt.datetime.now(dt.UTC) - dt.timedelta(days=400))
+    break_audit(monkeypatch)
+    res = run_cli(capsys, "--config", str(cfg), "--json", "prune")
+    assert res.code == 12
+    doc = json.loads(res.out)  # one document on stdout: the results, no envelope
+    validate_against("cli/prune.json", doc)
+    assert doc["results"] == [{"run_id": rid, "result": "deleted", "reason": None}]
+    assert "failed" in res.err and not exists(state, rid)
 
 
 # ---------------------------------------------------------------- CLI
@@ -489,3 +700,66 @@ def test_cli_human_output_and_quiet(cli) -> None:  # type: ignore[no-untyped-def
 def test_cli_rejects_a_bad_duration(cli) -> None:  # type: ignore[no-untyped-def]
     for bad in ("soon", "-1d", "1.5d", "10"):
         assert cli("prune", "--older-than", bad).code == 2
+
+
+# ---------------------------------------------------------------- goldens, ids, reconcile
+
+
+GOLD_A, GOLD_B, GOLD_C = "rr-aaaaaaaa", "rr-bbbbbbbb", "rr-cccccccc"
+LONG_AGO = "2020-01-01T00:00:00.000Z"
+
+
+def golden_state(cli: Any, tmp_path: Path) -> None:
+    state: Path = cli.state
+    make(state, finished=LONG_AGO, run_id=GOLD_A)
+    make(state, finished=LONG_AGO, teardown="pending", agent="ag-aaaaaaaa", run_id=GOLD_B)
+    make(state, finished=LONG_AGO, files=False, run_id=GOLD_C)
+    target = tmp_path / "gold-target"
+    target.mkdir()
+    (state / "runs").mkdir(exist_ok=True)
+    (state / "runs" / GOLD_C).symlink_to(target, target_is_directory=True)
+
+
+def test_golden_mixed_results(cli, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    golden_state(cli, tmp_path)
+    res = cli("--json", "prune")
+    assert res.code == 0, res.err
+    check_golden("prune-mixed.json", "cli/prune.json", res.envelope())
+
+
+def test_golden_dry_run(cli, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    golden_state(cli, tmp_path)
+    res = cli("--json", "prune", "--dry-run")
+    check_golden("prune-dry-run.json", "cli/prune.json", res.envelope())
+
+
+def test_golden_already_running(cli) -> None:  # type: ignore[no-untyped-def]
+    with Store.open(cli.state) as s:
+        assert s.acquire_lease(PRUNE_LEASE) is not None
+        res = cli("--json", "prune")
+    assert res.code == 0
+    check_golden("prune-already-running.json", "cli/prune.json", res.envelope())
+
+
+def test_a_pruned_run_id_is_never_allocated_again(root: Path) -> None:
+    rid = make(root)
+    assert outcome(prune(root, opts())) == {rid: ("deleted", None)}
+    fresh = "rr-bbbbbbbb"
+    seq = iter([rid, fresh])
+    with Store.open(root, id_generator=lambda: next(seq)) as s:
+        assert s.reserve_id() == fresh
+
+
+def test_reconcile_reports_a_stuck_teardown_for_a_run_prune_skipped(
+    root: Path, tmp_path: Path
+) -> None:
+    from review_run.reconcile import ReconcileOptions, reconcile
+
+    rid = make(root, teardown="failed", agent="ag-aaaaaaaa")
+    with Store.open(root) as s, s.transaction() as conn:
+        conn.execute("INSERT INTO repair_attempts VALUES ('teardown', ?, 5)", (rid,))
+    assert outcome(prune(root, opts())) == {rid: ("skipped", "teardown_pending")}
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("retention: 30d\n")
+    out = reconcile(root, ReconcileOptions(config_path=cfg, dry_run=True, now=lambda: NOW))
+    assert out.stuck_teardowns == 1 and out.warnings == ["teardown_stuck"]

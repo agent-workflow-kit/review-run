@@ -7,11 +7,14 @@ A run is deleted only when ALL of these hold, checked again under the run's own 
 without waiting; a run another process holds is skipped, ``run_busy``):
 
 * its state is ``done`` or ``failed`` (a ``running`` or ``escalated`` run is never even listed);
-* ``finished_at`` is a valid time strictly before ``now - older_than`` (a future-dated row, or a
-  clock that went backwards, never makes a run old; an unreadable time is ``failed``,
-  ``row_unreadable``);
+* ``finished_at`` is a valid time strictly before ``now - older_than`` (compared as times, not as
+  text; a future-dated row, or a clock that went backwards, never makes a run old; an unreadable
+  or missing time is ``failed``, ``row_unreadable``);
 * its agent teardown is done (``teardown_pending`` otherwise; a run that never had an agent or
-  session has nothing to tear down);
+  session has nothing to tear down; a run that ended with an agent that failed the ownership
+  check has no teardown and stays ``teardown_pending`` until an operator resolves it);
+* it holds no throwaway (``throwaway_id`` NULL; ``throwaway_pending`` otherwise: ``reconcile``
+  retries the removal of the throwaway from that row, so deleting it would orphan the throwaway);
 * its outbox holds no undelivered hook event and no pending audit record (``events_pending``).
 
 Deleting a run, in this order (decided for crash safety):
@@ -30,9 +33,6 @@ Run ids are used to build a path only after the id grammar check. Names read fro
 that do not match it are never used (counted in the log as ``bad_run_id``). Nothing in the output
 or the log is stored text: closed codes, ids and counts. ``--dry-run`` takes no lease and writes
 nothing.
-
-Seam: TODO(#32): a terminal run with a leaked throwaway (``throwaway_id`` set) is deleted like any
-other for now; #32 decides whether its row must outlive the removal of the throwaway.
 """
 
 from __future__ import annotations
@@ -40,8 +40,9 @@ from __future__ import annotations
 import datetime as dt
 import errno
 import os
+import resource
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -65,9 +66,12 @@ from .store import (
 
 SCHEMA_VERSION: Final = 1
 DEFAULT_RETENTION: Final = "30d"
-MAX_DELETE: Final = 500  # runs deleted per invocation, oldest first
+MAX_DELETE: Final = 500  # runs deleted per invocation, oldest first (failures do not count)
 MAX_SKIPPED: Final = 100  # skipped runs reported per invocation, oldest first
-MAX_DEPTH: Final = 32  # directory nesting inside a run directory
+MAX_EXAMINED: Final = 5000  # runs looked at per invocation: bounds the work past failing runs
+PAGE: Final = 100  # candidates read per query
+MAX_DEPTH: Final = 100  # directory nesting inside a run directory (one descriptor per level)
+MIN_NOFILE: Final = MAX_DEPTH + 50  # soft descriptor limit needed to remove a deep tree
 
 _DIR_FLAGS: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _ID_GLOB: Final = "rr-" + "[a-z2-7]" * 8
@@ -77,12 +81,17 @@ _PENDING_EVENTS: Final = (
     "EXISTS (SELECT 1 FROM events e WHERE e.run_id = runs.run_id"
     " AND (e.delivered = 0 OR e.audit_pending = 1))"
 )
+_THROWAWAY: Final = "throwaway_id IS NOT NULL"
 _TEARDOWN_OPEN: Final = (
     "(COALESCE(teardown, '') IN ('pending', 'failed')"
     " OR (teardown IS NULL AND (agent_id IS NOT NULL OR csession_id IS NOT NULL)))"
 )
+# Compared as times (offsets, other forms); a NULL or unparseable time is listed so ``_judge``
+# can report it ``row_unreadable``.
+_OLD_TIME: Final = "(julianday(finished_at) IS NULL OR julianday(finished_at) < julianday(?))"
+_SORT_KEY: Final = "COALESCE(julianday(finished_at), -1.0)"
 _OLD_TERMINAL: Final = (
-    "state IN ('done', 'failed') AND finished_at < ? AND length(run_id) = 11"
+    f"state IN ('done', 'failed') AND {_OLD_TIME} AND length(run_id) = 11"
     f" AND run_id GLOB '{_ID_GLOB}'"
 )
 
@@ -105,6 +114,28 @@ def _unsafe_or_failed(exc: OSError) -> RemoveError:
     return RemoveError("delete_failed")
 
 
+def _soft_nofile_limit() -> int:
+    return resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+
+
+def _open_removable(parent_fd: int, name: str, info: os.stat_result) -> int:
+    """Open the directory ``name`` (already ``lstat``-ed as ``info``) for removal. A real directory
+    of this user that lacks owner access (EACCES) gets ``0700`` and one retry; nothing else is
+    ever chmodded (never a link, never another owner's entry, never another device)."""
+    try:
+        return os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+    except PermissionError:
+        again = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if (
+            not stat.S_ISDIR(again.st_mode)
+            or (again.st_dev, again.st_ino) != (info.st_dev, info.st_ino)
+            or again.st_uid != os.geteuid()
+        ):
+            raise
+        os.chmod(name, 0o700, dir_fd=parent_fd)
+        return os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+
+
 def _remove_entry(parent_fd: int, name: str, dev: int, depth: int) -> None:
     """Remove ``name`` below ``parent_fd``: a directory is emptied and removed (only through a
     descriptor opened with ``O_NOFOLLOW`` and compared with the ``lstat``), anything else
@@ -122,13 +153,15 @@ def _remove_entry(parent_fd: int, name: str, dev: int, depth: int) -> None:
     if info.st_dev != dev or depth > MAX_DEPTH:
         raise RemoveError("unsafe_path")  # a mount point, or nesting no run produces
     try:
-        fd = os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+        fd = _open_removable(parent_fd, name, info)
     except FileNotFoundError:
         return
     try:
         opened = os.fstat(fd)
         if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
             raise RemoveError("unsafe_path")  # replaced between the lstat and the open
+        if opened.st_uid == os.geteuid() and (opened.st_mode & 0o700) != 0o700:
+            os.fchmod(fd, 0o700)  # a read-only directory cannot lose its entries
         for child in os.listdir(fd):
             _remove_entry(fd, child, dev, depth + 1)
     finally:
@@ -148,6 +181,8 @@ def remove_run_dir(root: Path | str, run_id: str) -> bool:
     device, never matches by pattern."""
     if not is_run_id(run_id):
         raise ValueError("not a run id")
+    if _soft_nofile_limit() < MIN_NOFILE:
+        raise RemoveError("delete_failed")  # too few descriptors to walk a deep tree
     try:
         root_fd = os.open(root, _DIR_FLAGS)
     except FileNotFoundError:
@@ -211,6 +246,9 @@ class PruneResult:
     dry_run: bool = False
     already_running: bool = False
     results: list[PruneResult1] = field(default_factory=list[PruneResult1])
+    # the audit record of an invocation that deleted runs could not be written: the deletions
+    # stand and are reported; the command prints them and then exits with this error
+    audit_error: ReviewRunError | None = None
 
     @property
     def deleted(self) -> int:
@@ -269,6 +307,8 @@ def _judge(store: Store, run_id: str, cutoff: dt.datetime) -> tuple[str, str | N
         run.teardown is None and (run.agent_id is not None or run.csession_id is not None)
     ):
         return ("skipped", "teardown_pending")
+    if run.throwaway_id is not None:
+        return ("skipped", "throwaway_pending")
     with store.transaction() as conn:
         pending = conn.execute(
             "SELECT 1 FROM events WHERE run_id = ? AND (delivered = 0 OR audit_pending = 1)"
@@ -299,7 +339,9 @@ def _delete_rows(store: Store, run_id: str, lease: Lease) -> None:
         conn.execute("DELETE FROM events WHERE run_id = ?", (run_id,))
         conn.execute("DELETE FROM labels WHERE run_id = ?", (run_id,))
         cur = conn.execute(
-            "DELETE FROM runs WHERE run_id = ? AND state IN ('done', 'failed')", (run_id,)
+            "DELETE FROM runs WHERE run_id = ? AND state IN ('done', 'failed')"
+            " AND throwaway_id IS NULL",
+            (run_id,),
         )
         if cur.rowcount != 1:
             raise RemoveError("state_changed")
@@ -312,6 +354,8 @@ class _Pass:
         self.root, self.store, self.opts, self.lost = root, store, opts, lost
         self.log = LogWriter(root)
         self.cutoff = opts.now() - opts.older_than
+        self.examined = 0  # runs handed out by ``candidates``
+        self.done = 0  # runs deleted (or, in a dry run, that would be)
 
     def note(self, message: str, code: str, count: int | None = None) -> None:
         if self.opts.dry_run:
@@ -321,39 +365,64 @@ class _Pass:
         except (OSError, ReviewRunError, ValueError):
             pass
 
-    def candidates(self) -> list[str]:
-        """Old terminal run ids, oldest first: the ones that look deletable (``MAX_DELETE``) and
-        the ones that must be kept (``MAX_SKIPPED``), so skipped runs never starve the rest."""
+    def candidates(self) -> Iterator[str]:
+        """Old terminal run ids to look at. First the ones that must be kept (at most
+        ``MAX_SKIPPED`` are reported), then the ones that look deletable, oldest first, in pages
+        keyed on the last one examined, so runs that keep failing or being skipped never starve
+        newer ones. Stops after ``MAX_DELETE`` deletions or ``MAX_EXAMINED`` runs examined."""
         cut = format_time(self.cutoff)
+        kept_open = f"({_TEARDOWN_OPEN} OR {_THROWAWAY} OR {_PENDING_EVENTS})"
         with self.store.transaction() as conn:
-            deletable = conn.execute(
-                f"SELECT run_id, finished_at FROM runs WHERE {_OLD_TERMINAL}"  # noqa: S608
-                f" AND NOT {_TEARDOWN_OPEN} AND NOT {_PENDING_EVENTS}"
-                " ORDER BY finished_at, run_id LIMIT ?",
-                (cut, MAX_DELETE + 1),
-            ).fetchall()
             kept = conn.execute(
-                f"SELECT run_id, finished_at FROM runs WHERE {_OLD_TERMINAL}"  # noqa: S608
-                f" AND ({_TEARDOWN_OPEN} OR {_PENDING_EVENTS})"
-                " ORDER BY finished_at, run_id LIMIT ?",
+                f"SELECT run_id FROM runs WHERE {_OLD_TERMINAL} AND {kept_open}"  # noqa: S608
+                f" ORDER BY {_SORT_KEY}, run_id LIMIT ?",
                 (cut, MAX_SKIPPED + 1),
             ).fetchall()
             bad = conn.execute(
-                "SELECT COUNT(*) FROM runs WHERE state IN ('done', 'failed') AND finished_at < ?"
-                f" AND NOT (length(run_id) = 11 AND run_id GLOB '{_ID_GLOB}')",  # noqa: S608
+                "SELECT COUNT(*) FROM runs WHERE state IN ('done', 'failed')"
+                f" AND {_OLD_TIME} AND NOT (length(run_id) = 11 AND run_id GLOB '{_ID_GLOB}')",  # noqa: S608
                 (cut,),
             ).fetchone()
-        if len(deletable) > MAX_DELETE:
-            self.note("prune limit reached: deletions", "prune_limit", MAX_DELETE)
-            deletable = deletable[:MAX_DELETE]
         if len(kept) > MAX_SKIPPED:
             self.note("prune limit reached: skipped runs", "prune_limit", MAX_SKIPPED)
             kept = kept[:MAX_SKIPPED]
         if bad is not None and int(bad[0]) > 0:
             self.note("runs with an invalid id were left alone", "bad_run_id", int(bad[0]))
-        merged = sorted([(str(f), str(r)) for r, f in [*deletable, *kept]])
-        ids = [r for _, r in merged if is_run_id(r)]
-        return list(dict.fromkeys(ids))
+        seen: set[str] = set()
+        for (run_id,) in kept:
+            if is_run_id(str(run_id)) and run_id not in seen:
+                seen.add(str(run_id))
+                self.examined += 1
+                yield str(run_id)
+        after: tuple[float, str] | None = None
+        while True:
+            if self.done >= MAX_DELETE:
+                self.note("prune limit reached: deletions", "prune_limit", MAX_DELETE)
+                return
+            if self.examined >= MAX_EXAMINED:
+                self.note("prune limit reached: runs examined", "prune_limit", MAX_EXAMINED)
+                return
+            where = f"{_OLD_TERMINAL} AND NOT {kept_open}"
+            args: list[object] = [cut]
+            if after is not None:
+                where += f" AND ({_SORT_KEY} > ? OR ({_SORT_KEY} = ? AND run_id > ?))"
+                args += [after[0], after[0], after[1]]
+            args.append(min(PAGE, MAX_EXAMINED - self.examined))
+            with self.store.transaction() as conn:
+                page = conn.execute(
+                    f"SELECT run_id, {_SORT_KEY} FROM runs WHERE {where}"  # noqa: S608
+                    f" ORDER BY {_SORT_KEY}, run_id LIMIT ?",
+                    args,
+                ).fetchall()
+            if not page:
+                return
+            after = (float(page[-1][1]), str(page[-1][0]))
+            for run_id, _ in page:
+                if self.done >= MAX_DELETE:
+                    break
+                if is_run_id(str(run_id)) and str(run_id) not in seen:
+                    self.examined += 1
+                    yield str(run_id)
 
     def one(self, run_id: str) -> PruneResult1 | None:
         dry = self.opts.dry_run
@@ -392,7 +461,8 @@ class _Pass:
 
 def prune(root: Path | str, opts: PruneOptions) -> PruneResult:
     """One pass (see the module docstring). Raises ``ReviewRunError`` only for a state directory
-    that cannot be opened or an audit record that cannot be written. A dry run on a state
+    that cannot be opened. An audit record that cannot be written after deletions is kept in
+    ``audit_error`` so the results are never lost. A dry run on a state
     directory that has no database reports nothing and creates nothing."""
     root = Path(root)
     out = PruneResult(opts.older_than_text, dry_run=opts.dry_run)
@@ -420,6 +490,8 @@ def prune(root: Path | str, opts: PruneOptions) -> PruneResult:
                     one = PruneResult1(run_id, "failed", "delete_failed")
                 if one is not None:
                     out.results.append(one)
+                    if one.result in ("deleted", "would_delete"):
+                        work.done += 1
         finally:
             if keeper is not None:
                 keeper.stop()
@@ -427,14 +499,19 @@ def prune(root: Path | str, opts: PruneOptions) -> PruneResult:
                 store.release_lease(lease)
     if not opts.dry_run and out.deleted > 0:
         # one record per invocation that deleted something (a daily no-op would only add noise)
-        AuditWriter(root, now=opts.now).record(
-            "prune",
-            caller=opts.caller or Caller.resolve(None, stdin_tty=False),
-            run_id=None,
-            pr=None,
-            inputs={"older_than": opts.older_than_text},
-            result={"status": "done", "deleted_runs": out.deleted},
-        )
+        try:
+            AuditWriter(root, now=opts.now).record(
+                "prune",
+                caller=opts.caller or Caller.resolve(None, stdin_tty=False),
+                run_id=None,
+                pr=None,
+                inputs={"older_than": opts.older_than_text},
+                result={"status": "done", "deleted_runs": out.deleted},
+            )
+        except ReviewRunError as exc:
+            out.audit_error = exc
+        except (OSError, ValueError):
+            out.audit_error = ReviewRunError("failed", "the audit record could not be written")
     return out
 
 
