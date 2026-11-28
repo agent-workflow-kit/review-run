@@ -13,10 +13,11 @@ Seams, each with its owner:
   is missing the default leaves the run ``running`` in phase ``session`` (its agent and
   ``awaited_run`` stored, so ``show``, ``wait`` and ``reconcile`` can finalize it later) and
   raises ``internal``.
-* The code run (phase ``code_run``, ``code-run.json``): TODO(#35). Until it lands (#35 writes
-  ``code-run.json`` in every case) a run that configures ``run_pr_code`` is not supported end to
-  end: the session still runs (a ``warning`` log record says so) but finalize finds no
-  ``code-run.json`` and ends such a run ``internal`` (todo(#35)).
+* The code run (phase ``code_run``): the throwaway lifecycle is ``coderun`` (#32); the sandbox is
+  TODO(#33), the runner TODO(#34) and its output and ``code-run.json`` for a command that ran
+  TODO(#35). Until then ``Options.code_runner`` is ``coderun.unimplemented_runner``: a repo that
+  configures ``run_pr_code`` gets a throwaway, ``skipped(sandbox_unavailable)`` in
+  ``code-run.json`` and the prompt, the throwaway's removal, and a ``warning`` log record.
 * Signals (#27, ``signals``): ``cli`` installs the handlers for ``run``; a signal raises
   ``SignalExit`` at a safe point (store transactions, the terminal transaction, a process start and
   the finalize pipeline are deferred sections). Before the run record exists the unwinding ends
@@ -47,6 +48,7 @@ from . import gateway, hooks, procid, signals
 from . import launch as lc
 from .audit import AuditWriter, Caller, LogWriter
 from .cancel import stop_agent
+from .coderun import CodeRunner, StepDeps, run_step, unimplemented_runner
 from .ending import Ender, run_inputs, valid_agent_id
 from .errors import MAX_DECISION_IDS, ReviewRunError
 from .finalize import Seams, finalize_session
@@ -57,6 +59,7 @@ from .meta import production_seams
 from .prefetch import PrefetchFailure, persist_prefetch
 from .preflight import RunPlan
 from .prompt import (
+    CodeRunInput,
     PromptFiles,
     input_paths,
     remove_prompt_files,
@@ -127,6 +130,7 @@ class Options:
     no_wait: bool = False
     finalize: FinalizeFn = default_finalize
     seams: Seams = field(default_factory=production_seams)
+    code_runner: CodeRunner = unimplemented_runner
     shell: Sequence[str] = hooks.SHELL
     sleep: Callable[[float], None] = time.sleep
     lease_interval: float = float(LEASE_RENEW_SECONDS)
@@ -421,27 +425,52 @@ class _Flow(SessionFlow):
             return self.row()  # another process moved the row: its state stands
         if (ended := self.canceled_row()) is not None:
             return ended
-        # TODO(#35): the code run (phase code_run, throwaway, sandbox, code-run.json); until then
-        # no output exists and the prompt says no code run is configured. The "in every case"
-        # step 6 (write code-run.json, whatever the outcome) is TODO(#35) too: no fake file is
-        # written here.
+        code_input: CodeRunInput | None = None
         if values.get("run_pr_code") is not None:
-            self.note(
-                "warning",
-                "run_pr_code is configured but the code run is not implemented yet",
-                level="warn",
-                code="code_run_pending",
-            )
+            ended = self.code_run_step(values["run_pr_code"])
+            if isinstance(ended, Run):
+                return ended
+            code_input = ended
         files = compose_prompt(
             self.plan,
             run_id=self.run_id,
             fetched=fetched,
             manifest=manifest,
             previous=previous,
+            code_run=code_input,
             settings=self.settings,
         )
         write_prompt_files(self.run_dir, files, manifest)
         return files, manifest
+
+    def code_run_step(self, config: dict[str, Any]) -> CodeRunInput | Run:
+        """Run order step 6 (phase ``code_run``): the throwaway and the runner (``coderun``).
+        Returns what the prompt says, or the ended run for a recorded cancellation."""
+        self.check_lease()
+        run = self.row()
+        if not self.store.advance_phase(self.run_id, run.key, "code_run", lease=self.lease):
+            return self.canceled_row() or self.row()
+        self.note("phase_change", "phase code_run", phase="code_run")
+        self.note(
+            "warning",
+            "run_pr_code is configured but the sandbox is not implemented yet",
+            level="warn",
+            code="code_run_pending",
+        )
+        deps = StepDeps(
+            self.store,
+            self.lease,
+            self.audit,
+            self.log,
+            self.opts.caller,
+            self.run_dir,
+            runner=self.opts.code_runner,
+            sleep=self.opts.sleep,
+        )
+        result = run_step(deps, self.row(), config)
+        if (ended := self.canceled_row()) is not None:
+            return ended
+        return result
 
     def launch(self, files: PromptFiles) -> lc.Disposition | Run:
         """Run order step 7, first half: the plugin hash, the argv, the launcher. Returns the

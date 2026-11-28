@@ -22,7 +22,9 @@ writes nothing and reports what it would change. It never signals a process or s
 Seams, each with its owner:
 
 * TODO(#30): label recovery of a run that died before storing its agent (``recovery``).
-* TODO(#32): removal of leaked throwaways (``throwaway_removed``, ``throwaway_leaked``).
+* Leaked throwaways (#32): after the agent teardowns, ``recovery.retry_throwaway`` removes the
+  throwaway every terminal run still records (``throwaway_removed``, else ``throwaway_leaked``
+  and the ``throwaway_leaked`` warning), through ``wtctl`` and only what carries the run's labels.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ from .recovery import (
     closed,
     recover_run,
     retry_teardown,
+    retry_throwaway,
     sweep_prompt_files,
 )
 from .store import LEASE_RENEW_SECONDS, RECONCILE_LEASE, Store, is_run_id
@@ -132,6 +135,7 @@ class _Pass:
         self.audit = AuditWriter(root)
         self.hooks = LazyHooks(opts.config_path, None, self.log)
         self.changes: list[Repair] = []
+        self.leaked = False  # a recorded throwaway remained after its retry
         self.recover = RecoverOptions(
             by="reconcile",
             config_path=opts.config_path,
@@ -191,12 +195,19 @@ class _Pass:
             )
 
     def teardowns(self) -> None:
-        # TODO(#32): retry the removal of throwaways recorded as leaked (throwaway_removed,
-        # throwaway_leaked) and remove those of a run that ended runner_lost in phase prefetch
-        # or code_run.
         ids = self.limited("pending_teardowns", self.store.teardown_run_ids(MAX_RUNS + 1), MAX_RUNS)
         for run_id in ids:
             self.isolated(run_id, lambda r=run_id: retry_teardown(self.root, r, self.recover))
+        leaked = self.store.leaked_throwaways(MAX_RUNS + 1)
+        leaked_ids = self.limited("leaked_throwaways", [r for r, _ in leaked], MAX_RUNS)
+        for run_id in leaked_ids:
+            self.isolated(run_id, lambda r=run_id: self.throwaway(r))
+
+    def throwaway(self, run_id: str) -> list[Repair]:
+        repairs = retry_throwaway(self.root, run_id, self.recover)
+        if any(r.kind == "throwaway_leaked" for r in repairs):
+            self.leaked = True
+        return repairs
 
     def leftover_ids(self, live: set[str]) -> list[str]:
         """Terminal runs whose directory still holds ``prompt.md`` or ``inputs`` (two ``lstat``
@@ -368,6 +379,8 @@ def reconcile(root: Path, opts: ReconcileOptions) -> ReconcileResult:
         warnings.append("teardown_stuck")
     if audit > 0:
         warnings.append("audit_stuck")
+    if work.leaked:
+        warnings.append("throwaway_leaked")
     return ReconcileResult(
         changes=work.changes,
         warnings=warnings,
