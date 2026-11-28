@@ -1173,8 +1173,14 @@ def test_a_launcher_pid_without_a_start_after_the_window_is_gone(  # F14
         store.update_fields(
             run_id, row.key, launcher_pid=dead_pid_identity()[0], launch_started_at=_stamp(600)
         )
-    result = cancel_mod.cancel_run(default_state_root(), run_id, _options(world, cli))
-    assert (result.run.state, result.run.reason, result.action) == ("failed", "canceled", "none")
+    sent: list[int] = []
+    result = cancel_mod.cancel_run(
+        default_state_root(), run_id, _options(world, cli, kill=_record_pid(sent))
+    )
+    # step 2 refreshes the run as ``show`` does: with the launcher gone and no agent labeled with
+    # the run (label recovery, #30) it ends ``runner_lost`` before the cancellation is recorded
+    assert (result.run.state, result.run.reason, result.action) == ("failed", "runner_lost", "none")
+    assert sent == []
 
 
 def test_the_default_kill_signals_through_a_pidfd_after_verifying_the_identity() -> None:  # F12
