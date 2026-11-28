@@ -8,7 +8,8 @@ the outcome. Only the lifecycle lives here; what runs in the throwaway is the ru
   ``sandbox_unsupported``, ``sandbox_failed``, ``ro_bind_refused``).
 * TODO(#34): the runner itself (argv-only command, environment, limits, process tree).
 * TODO(#35): the output descriptor, the sanitizer, ``code-run.txt`` and ``code-run.json`` for a
-  command that ran. This step writes ``code-run.json`` only for a skip.
+  command that ran. This step writes ``code-run.json`` for a skip; the runner of the flow writes
+  the ``not_configured`` file (``not_configured_doc``) for a repo without ``run_pr_code``.
 
 Until those land the default runner (``unimplemented_runner``) reports the step as
 ``skipped(sandbox_unavailable)`` whatever ``sandbox`` says: no command ever runs, the prompt tells
@@ -36,6 +37,7 @@ from .meta import CODE_RUN_NAME
 from .prompt import CodeRunInput
 from .store import Lease, Run, Store
 from .throwaway import (
+    ID_RE,
     LEAK_LIMIT,
     PENDING,
     CreateSkip,
@@ -80,6 +82,11 @@ def skipped_doc(reason: str) -> dict[str, Any]:
         "sandbox": None,
         "output_sha256": None,
     }
+
+
+def not_configured_doc() -> dict[str, Any]:
+    """``code-run.json`` of a run whose repo does not configure ``run_pr_code``."""
+    return {**skipped_doc("sandbox_unavailable"), "status": "not_configured", "reason": None}
 
 
 def write_code_run_file(run_dir: Path, doc: Mapping[str, Any]) -> None:
@@ -138,13 +145,14 @@ def _remove_recorded(
     deps: StepDeps, run: Run, throwaway_id: str, decision_ids: Sequence[str]
 ) -> bool:
     """Remove the throwaway this run created (ours: wtctl returned it with our labels), in a
-    section a signal cannot cut short. The row's id is cleared on success; on failure it stays and
-    the run carries the ``throwaway_leaked`` warning."""
+    section a signal cannot cut short. The row's value is cleared on success (it is this run's own:
+    the id, or the marker when storing the id did not finish); on failure it stays and the run
+    carries the ``throwaway_leaked`` warning."""
     actor = deps.caller.actor
     with signals.deferred(raise_on_exit=False):
         gone = remove(throwaway_id, actor, decision_ids, sleep=deps.sleep)
         if gone:
-            deps.store.set_throwaway(run.run_id, None, lease=deps.lease, only_if=throwaway_id)
+            deps.store.set_throwaway(run.run_id, None, lease=deps.lease)
         else:
             _leaked(deps, run)
     return gone
@@ -168,10 +176,12 @@ def _audit(
     run: Run,
     config: Mapping[str, Any],
     throwaway_id: str | None,
-    result: CodeRunInput,
+    status: str,
+    reason: str | None,
 ) -> None:
     """The audit ``code_run`` record of an attempted code run (never written for a step that was
-    skipped before it tried: ``wtctl_missing`` and ``throwaway_leaks``)."""
+    skipped before it tried: ``wtctl_missing`` and ``throwaway_leaks``). ``reason`` is a skip
+    reason, or ``canceled`` / ``internal`` for a ``failed`` step ended by a signal or an error."""
     try:
         with signals.deferred(raise_on_exit=False):
             deps.audit.record(
@@ -184,10 +194,7 @@ def _audit(
                     "argv_sha256": argv_sha256(config.get("command")),
                     "sandbox": None,
                 },
-                result={
-                    "status": result.kind if result.kind != "ran" else "ok",
-                    "reason": result.reason,
-                },
+                result={"status": status, "reason": reason},
             )
     except (OSError, ReviewRunError, ValueError):
         _note(
@@ -203,23 +210,31 @@ def _audit(
 def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInput:
     """Steps 1, 2 to 5 (through the runner) and 6 of the code run for ``run`` (phase
     ``code_run``). Never fails the run for what happens to the code or the throwaway; a signal or
-    ``ReviewRunError`` propagates after the throwaway was removed. Writes ``code-run.json`` for a
-    skip and records the audit ``code_run`` record."""
+    ``ReviewRunError`` propagates after the throwaway was removed and a ``failed`` audit record
+    (``canceled`` or ``internal``) was written. Writes ``code-run.json`` for a skip and records the
+    audit ``code_run`` record."""
     decision_ids = [d for d in run.decision_ids if isinstance(d, str)]
 
     def finish_skip(reason: str, throwaway_id: str | None, *, attempted: bool) -> CodeRunInput:
         result = CodeRunInput.skipped(reason)
         write_code_run_file(deps.run_dir, skipped_doc(reason))
         if attempted:
-            _audit(deps, run, config, throwaway_id, result)
+            _audit(deps, run, config, throwaway_id, "skipped", reason)
         return result
+
+    def failed(throwaway_id: str | None, exc: BaseException) -> None:
+        reason = "canceled" if isinstance(exc, signals.SignalExit) else "internal"
+        _audit(deps, run, config, throwaway_id, "failed", reason)
 
     if deps.store.leaked_throwaway_count() >= LEAK_LIMIT:
         return finish_skip("throwaway_leaks", None, attempted=False)
-    if not deps.store.set_throwaway(run.run_id, PENDING, lease=deps.lease):
-        raise ReviewRunError("internal", "the run vanished before its throwaway")
+    made: Throwaway | None = None
     try:
+        if not deps.store.set_throwaway(run.run_id, PENDING, lease=deps.lease):
+            raise ReviewRunError("internal", "the run vanished before its throwaway")
         made = create(run.repo, _anchor_sha(run), run.run_id, deps.caller.actor, decision_ids)
+        # The id is stored as soon as create returned.
+        deps.store.set_throwaway(run.run_id, made.id, lease=deps.lease)
     except CreateSkip as skip:
         if skip.found is not None:  # a record that is ours but unusable: remove exactly that id
             deps.store.set_throwaway(run.run_id, skip.found, lease=deps.lease)
@@ -228,21 +243,33 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
             _remove_by_label(deps, run, decision_ids)
         else:
             deps.store.set_throwaway(run.run_id, None, lease=deps.lease, only_if=PENDING)
-        return finish_skip(skip.reason, None, attempted=skip.reason != "wtctl_missing")
-    except BaseException:  # a signal, an unexpected error: the call may have left a record
-        _remove_by_label(deps, run, decision_ids)
+        return finish_skip(skip.reason, skip.found, attempted=skip.reason != "wtctl_missing")
+    except BaseException as exc:  # a signal, an unexpected error: the call may have left a record
+        if made is not None:
+            _remove_recorded(deps, run, made.id, decision_ids)
+        else:
+            _remove_by_label(deps, run, decision_ids)
+        failed(made.id if made is not None else None, exc)
         raise
-    # The id is stored as soon as create returned.
-    deps.store.set_throwaway(run.run_id, made.id, lease=deps.lease)
     try:
         result = deps.runner(RunContext(made, config, deps.run_dir, run.run_id))
         if result.kind == "skipped":
             assert result.reason is not None
             write_code_run_file(deps.run_dir, skipped_doc(result.reason))
         # TODO(#35): a runner that ran writes code-run.json and code-run.txt itself.
-    finally:
+    except BaseException as exc:
         _remove_recorded(deps, run, made.id, decision_ids)
-    _audit(deps, run, config, made.id, result)
+        failed(made.id, exc)
+        raise
+    _remove_recorded(deps, run, made.id, decision_ids)
+    _audit(
+        deps,
+        run,
+        config,
+        made.id,
+        "ok" if result.kind == "ran" else result.kind,
+        result.reason,
+    )
     return result
 
 
@@ -250,12 +277,18 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
 
 
 def retry_removal(run: Run) -> bool:
-    """The removal of the throwaway a terminal run still records, for ``reconcile`` (which holds
-    the run's lease and clears the column on ``True``). Whatever wtctl lists under this run's two
-    labels is removed, and nothing else: a stored id that wtctl does not list is gone or not ours.
-    ``False`` when something is left or wtctl could not answer."""
-    gone, _left = remove_all_ours(run.run_id, FINALIZER_ACTOR, [])
-    return gone
+    """The removal of the throwaway a terminal (or escalated) run still records, for ``reconcile``
+    (which holds the run's lease and clears the column on ``True``). A stored id of wtctl's grammar
+    came from this tool's own verified create: it is removed by that id whatever ``wtctl list``
+    says (exit 10 means it is gone). Everything wtctl lists under the run's two labels is removed
+    too (this also settles the ``pending`` marker), and nothing else. ``False`` when something is
+    left, more than ``MAX_LISTED`` records matched, or wtctl could not answer."""
+    stored = run.throwaway_id
+    by_id = True
+    if isinstance(stored, str) and ID_RE.match(stored) is not None:
+        by_id = remove(stored, FINALIZER_ACTOR, [])
+    by_label, _left = remove_all_ours(run.run_id, FINALIZER_ACTOR, [])
+    return by_id and by_label
 
 
 __all__ = [

@@ -733,8 +733,11 @@
                   "sandbox_failed",
                   "ro_bind_refused",
                   "throwaway_leaks",
+                  "canceled",
+                  "internal",
                   null
-                ]
+                ],
+                "description": "A skip reason for skipped; canceled (a signal) or internal (an error) for a failed step that ended before it finished; null otherwise."
               }
             },
             "additionalProperties": false,

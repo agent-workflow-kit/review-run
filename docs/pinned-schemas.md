@@ -27,7 +27,7 @@ files that a pinned schema references (for example `defs.json`) are copied too.
 | forgectl | 0.56.0 | `cli/show`, `cli/files`, `cli/diff`, `cli/ci`, `cli/error`, `defs` |
 | agent-spawn | 0.38.1 | `cli/launch` (launch result), `cli/wait` and `cli/show` (outcome object), `cli/resume` (resume result), `cli/list` (`list --json`), `cli/error` (error envelope), `defs`; also `cli/launch-dry-run`, `cli/stop`, `cli/teardown`, `cli/teardown-dry-run` (read only by the fake harness) |
 | claude-session | 0.45.2 | `cli/status`, `cli/outcome` (referenced by `status`), `cli/error`, `cli/forget` (read only by the fake harness) |
-| wtctl | 1.2.0 | `cli/create`, `cli/remove`, `cli/list` (`wtctl list --json`, which `list --throwaways` filters), `cli/error`, `defs` |
+| wtctl | 1.2.0 | `cli/create`, `cli/remove`, `cli/list` (`wtctl list --json`, which `list --throwaways` filters), `cli/error`, `defs`; wtctl 1.2.1 and 1.2.2 changed none of these schemas, so the pin and the fake's `--version` stay 1.2.0 |
 | pr-comment | 0.39.0 | `review-draft`, `cli/draft-new`, `cli/draft-check`, `cli/error`, `defs` |
 
 Only the outputs review-run parses are pinned. For agent-spawn that is

@@ -7,6 +7,7 @@ lifecycle around them."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import signal
@@ -51,8 +52,43 @@ def log_lines(world: World) -> list[dict[str, Any]]:
     return [json.loads(x) for x in (world.root / "log.jsonl").read_text().splitlines()]
 
 
+def audit_records(world: World) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in (world.root / "audit.jsonl").read_text().splitlines()]
+
+
+def code_run_audit(world: World) -> dict[str, Any]:
+    (record,) = [r for r in audit_records(world) if r["action"] == "code_run"]
+    return record
+
+
 def run_dir_file(world: World, run_id: str, name: str) -> Any:
     return json.loads((world.root / "runs" / run_id / name).read_text())
+
+
+def seed_leaks(store: store_mod.Store, count: int, *, state: str = "failed") -> None:
+    """``count`` terminal runs that still record a throwaway."""
+    for i in range(count):
+        run_id = store.reserve_id()
+        store.create_run(
+            store_mod.NewRun(
+                run_id=run_id,
+                pr="github.com/o/r#9",
+                repo=REPO,
+                head_sha=SHA,
+                mode="headless",
+                skill="p:s",
+            )
+        )
+        with store.transaction() as conn:
+            conn.execute(
+                "UPDATE runs SET state=?, phase=?, reason='runner_lost', exit_code=12, throwaway_id=? WHERE run_id=?",
+                (
+                    state,
+                    "code_run" if state == "running" else None,
+                    f"wt-aaaaaaa{'abcde'[i % 5]}",
+                    run_id,
+                ),
+            )
 
 
 # -- the default flow ---------------------------------------------------------------------------
@@ -140,6 +176,10 @@ def test_a_runner_that_raises_still_gets_its_throwaway_removed(code_world: World
     assert (run.state, run.reason, run.exit_code) == ("failed", "internal", 12)
     (record,) = records(world).values()
     assert record["state"] == "removed" and run.throwaway_id is None
+    audit = code_run_audit(world)  # R11: the attempt is recorded, with a closed reason only
+    assert audit["inputs"]["throwaway_id"] == record["id"]
+    assert audit["result"] == {"status": "failed", "reason": "internal"}
+    assert "boom" not in json.dumps(audit)
 
 
 def test_a_signal_during_the_runner_removes_the_throwaway_and_cancels(code_world: World) -> None:
@@ -152,6 +192,9 @@ def test_a_signal_during_the_runner_removes_the_throwaway_and_cancels(code_world
     assert (run.state, run.reason, run.exit_code) == ("failed", "canceled", 143)
     (record,) = records(world).values()
     assert record["state"] == "removed" and run.throwaway_id is None
+    audit = code_run_audit(world)  # R11
+    assert audit["inputs"]["throwaway_id"] == record["id"]
+    assert audit["result"] == {"status": "failed", "reason": "canceled"}
 
 
 def test_a_signal_during_create_removes_what_carries_the_labels(
@@ -195,15 +238,18 @@ def test_a_failed_create_is_a_closed_skip_reason(
     assert (doc["status"], doc["reason"]) == ("skipped", reason)
     assert code_run_of(doc)["reason"] == reason
     assert wt_calls(world, "remove") == [] and records(world) == {}
+    assert wt_calls(world, "list") == []  # R3: a code that leaves nothing needs no lookup
     assert run.throwaway_id is None  # the marker is cleared: nothing was created
 
 
 def test_a_missing_wtctl_at_create_time_is_wtctl_missing(code_world: World) -> None:
     world = code_world
-    plan = world.plan()
-    world.router.missing.add("wtctl")
+    world.router.missing.add("wtctl")  # absent from the first preflight call on (R6)
+    plan = world.plan()  # preflight does not fail for it: the step is skipped instead
     run = run_review(plan, world.root, world.options())
-    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "wtctl_missing"
+    assert run.state == "escalated"
+    doc = run_dir_file(world, run.run_id, "code-run.json")
+    assert (doc["status"], doc["reason"]) == ("skipped", "wtctl_missing")
     assert run.throwaway_id is None
     audit = (world.root / "audit.jsonl").read_text()
     assert '"code_run"' not in audit  # never attempted
@@ -264,6 +310,7 @@ def test_a_record_of_ours_that_fails_a_check_is_removed_by_id_and_skipped(
     assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "throwaway_failed"
     assert [c.argv[1] for c in wt_calls(world, "remove")] == [doc["record"]["id"]]
     assert run.throwaway_id is None
+    assert code_run_audit(world)["inputs"]["throwaway_id"] == doc["record"]["id"]  # R9
 
 
 def test_a_symlinked_directory_is_refused(code_world: World, tmp_path: Path) -> None:
@@ -386,7 +433,7 @@ def test_only_terminal_runs_with_a_recorded_throwaway_are_leaks(code_world: Worl
         lease = store.acquire_lease(store_mod.lease_name(run.run_id))
         assert lease is not None
         assert store.set_throwaway(run.run_id, "wt-aaaaaaaa", lease=lease)
-        assert store.leaked_throwaways(10) == []  # a live run's is its own business
+        assert store.leaked_throwaways(10) == [(run.run_id, "wt-aaaaaaaa")]  # escalated: no runner
         assert not store.set_throwaway(run.run_id, None, lease=lease, only_if="wt-bbbbbbbb")
         assert store.set_throwaway(run.run_id, None, lease=lease, only_if="wt-aaaaaaaa")
         store.release_lease(lease)
@@ -410,7 +457,7 @@ def test_reconcile_removes_a_recorded_leak(code_world: World, cli) -> None:  # t
     run_id = leaked_run(world)
     (leak,) = records(world).values()
     # wtctl's tombstone is not listed: re-create the leaked state (the fake removed nothing)
-    assert leak["state"] == "active"
+    assert leak["state"] == "partial"  # the fake leaves it as wtctl does (R8)
     doc = rec(cli)
     assert (run_id, "throwaway_removed") in kinds(doc)
     assert "throwaway_leaked" not in doc["warnings"]
@@ -431,20 +478,56 @@ def test_reconcile_reports_a_leak_that_remains_with_the_warning(code_world: Worl
         assert store.get_run(run_id).throwaway_id is not None  # type: ignore[union-attr]
 
 
-def test_reconcile_never_removes_a_record_without_the_runs_labels(code_world: World, cli) -> None:  # type: ignore[no-untyped-def]
+def test_reconcile_never_removes_by_label_a_record_without_the_runs_labels(
+    code_world: World, cli
+) -> None:  # type: ignore[no-untyped-def]
     world = code_world
     run_id = leaked_run(world)
     stranger = make_real_record(world, "rr-bbbbbbbb", "owner=review-run", "run=rr-bbbbbbbb")[
         "record"
     ]
-    poke(run_id, throwaway_id=stranger["id"])  # the row names someone else's throwaway
-    with world.store() as store:
-        row = store.get_run(run_id)
-    assert row is not None
+    poke(run_id, throwaway_id=throwaway.PENDING)  # only the label lookup is left to decide
     rec(cli)
     assert records(world)[stranger["id"]]["state"] == "active"
     removes = [c.argv[1] for c in wt_calls(world, "remove")]
     assert stranger["id"] not in removes
+
+
+def test_reconcile_removes_the_stored_id_even_when_the_list_is_empty(
+    code_world: World, cli
+) -> None:  # type: ignore[no-untyped-def]
+    """R4: the stored id came from our own verified create: an empty or incomplete list cannot
+    clear the row while that record lives."""
+    world = code_world
+    run_id = leaked_run(world)
+    (leak,) = records(world).values()
+    world.fb.script(
+        "wtctl", "list", {"json": {"records": [], "foreign": []}, "exit": 0, "schema": None}
+    )
+    doc = rec(cli)
+    assert (run_id, "throwaway_removed") in kinds(doc)
+    assert [c.argv[1] for c in wt_calls(world, "remove") if c.argv[1] == leak["id"]]
+    assert records(world)[leak["id"]]["state"] == "removed"
+
+
+def test_reconcile_treats_more_than_the_listed_maximum_as_not_gone(code_world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    world = code_world
+    run_id = leaked_run(world)
+    (leak,) = records(world).values()
+    poke(run_id, throwaway_id=throwaway.PENDING)
+    many = []
+    for i in range(throwaway.MAX_LISTED + 1):
+        item = dict(leak, id=f"wt-{'abcdefgh'[i % 8]}{'abcdefgh'[i // 8]}aaaaaa")
+        item["labels"] = ["owner=review-run", f"run={run_id}"]
+        many.append(item)
+    world.fb.script(
+        "wtctl", "list", {"json": {"records": many, "foreign": []}, "exit": 0, "schema": None}
+    )
+    doc = rec(cli)
+    assert (run_id, "throwaway_leaked") in kinds(doc)
+    with world.store() as store:
+        assert store.get_run(run_id).throwaway_id == throwaway.PENDING  # type: ignore[union-attr]
+    assert len(wt_calls(world, "remove")) <= 2 + throwaway.MAX_LISTED  # never acts on more
 
 
 def test_reconcile_finds_a_throwaway_by_label_for_the_creation_marker(
@@ -528,3 +611,266 @@ def test_the_path_must_be_one_component_below_the_base() -> None:
         ("/b/wt-aaaaaaaa\x00", "/b"),
     ]:
         assert plain(path, "wt-aaaaaaaa", base) is None
+
+
+# -- round 1 ------------------------------------------------------------------------------------
+
+
+def test_a_signal_in_the_id_store_after_create_still_removes_the_throwaway(
+    code_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R1: the stores around ``create`` sit inside the removal's ``try``."""
+    world = code_world
+    real = store_mod.Store.set_throwaway
+
+    def interrupted(self: Any, run_id: str, value: Any, **kw: Any) -> bool:
+        if isinstance(value, str) and throwaway.ID_RE.match(value):
+            raise signals.SignalExit(143, signal.SIGTERM)  # arrives while the id is stored
+        return real(self, run_id, value, **kw)
+
+    monkeypatch.setattr(store_mod.Store, "set_throwaway", interrupted)
+    run = world.run()
+    assert (run.state, run.reason) == ("failed", "canceled")
+    (record,) = records(world).values()
+    assert record["state"] == "removed" and not os.path.exists(record["path"])
+    assert run.throwaway_id in (None, throwaway.PENDING)
+    assert code_run_audit(world)["result"] == {"status": "failed", "reason": "canceled"}
+
+
+def test_a_signal_while_the_marker_is_stored_looks_by_label(
+    code_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = code_world
+    real = store_mod.Store.set_throwaway
+
+    def interrupted(self: Any, run_id: str, value: Any, **kw: Any) -> bool:
+        if value == throwaway.PENDING:
+            raise signals.SignalExit(143, signal.SIGTERM)
+        return real(self, run_id, value, **kw)
+
+    monkeypatch.setattr(store_mod.Store, "set_throwaway", interrupted)
+    run = world.run()
+    assert (run.state, run.reason) == ("failed", "canceled")
+    assert wt_calls(world, "create") == [] and wt_calls(world, "list")
+
+
+def test_an_escalated_run_with_a_recorded_throwaway_is_counted_and_retried(
+    code_world: World,
+    cli,  # type: ignore[no-untyped-def]
+) -> None:
+    """R2: an escalated run has no live runner; its leak is the normal outcome of a failed removal."""
+    world = code_world
+    world.fb.use("agent-spawn", "outcome", outcome="needs-input")  # ``cli`` set another outcome
+    world.fb.use("wtctl", "remove_partial")
+    run = world.run()
+    assert run.state == "escalated" and run.throwaway_id is not None
+    with world.store() as store:
+        assert store.leaked_throwaway_count() == 1
+        assert store.leaked_throwaways(10) == [(run.run_id, run.throwaway_id)]
+    world.fb.script("wtctl", "remove")
+    doc = rec(cli)
+    assert (run.run_id, "throwaway_removed") in kinds(doc)
+    with world.store() as store:
+        assert store.get_run(run.run_id).throwaway_id is None  # type: ignore[union-attr]
+        assert store.leaked_throwaway_count() == 0
+
+
+def test_a_running_run_is_not_a_leak(code_world: World) -> None:
+    world = code_world
+    with world.store() as store:
+        seed_leaks(store, 1, state="running")
+        assert store.leaked_throwaway_count() == 0 and store.leaked_throwaways(10) == []
+
+
+def test_escalated_leaks_count_toward_the_cap(code_world: World) -> None:
+    world = code_world
+    with world.store() as store:
+        seed_leaks(store, 5, state="escalated")
+    run = world.run()
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "throwaway_leaks"
+
+
+@pytest.mark.parametrize(
+    ("step", "listed"),
+    [
+        (_err(12, "create_failed", "boom"), True),
+        (_err(1, "internal", "boom"), True),
+        (_err(2, "usage", "bad"), False),
+        (_err(12, "fetch_failed", "x"), False),
+        (_err(12, "auth_required", "x"), False),
+    ],
+)
+def test_only_codes_known_to_leave_nothing_skip_the_label_lookup(
+    code_world: World, step: dict[str, Any], listed: bool
+) -> None:
+    """R3."""
+    world = code_world
+    world.fb.script("wtctl", "create", step)
+    run = world.run()
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "throwaway_failed"
+    assert bool(wt_calls(world, "list")) is listed
+    assert run.throwaway_id is None
+
+
+def test_a_create_that_failed_but_left_a_partial_record_has_it_removed(code_world: World) -> None:
+    world = code_world
+    world.fb.use("wtctl", "create_failed_partial")
+    run = world.run()
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "throwaway_failed"
+    (record,) = records(world).values()
+    assert record["state"] == "removed"  # found by its labels, removed by id
+    assert [c.argv[1] for c in wt_calls(world, "remove")] == [record["id"]]
+    assert run.throwaway_id is None
+
+
+def test_a_partial_record_that_cannot_be_removed_is_recorded_as_a_leak(code_world: World) -> None:
+    world = code_world
+    world.fb.use("wtctl", "create_failed_partial")
+    world.fb.use("wtctl", "remove_partial")
+    run = world.run()
+    (record,) = records(world).values()
+    assert run.throwaway_id == record["id"] and "throwaway_leaked" in run.warnings
+
+
+def test_a_not_configured_run_writes_its_code_run_file(world: World) -> None:
+    """R5: ``code-run.json`` is written in every case."""
+    world.fb.use("agent-spawn", "outcome", outcome="needs-input")
+    run = world.run()
+    doc = run_dir_file(world, run.run_id, "code-run.json")
+    assert doc["status"] == "not_configured" and doc["reason"] is None
+    assert code_run_of(doc)["status"] == "not_configured"
+    assert world.fb.calls("wtctl") == []
+
+
+def test_a_missing_wtctl_does_not_fail_the_run(code_world: World) -> None:
+    """R6: the whole run, with wtctl absent from the start, goes on and says so."""
+    world = code_world
+    world.router.missing.add("wtctl")
+    run = world.run()
+    assert run.state == "escalated"
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "wtctl_missing"
+
+
+@pytest.mark.parametrize(
+    "reason", ["sandbox_unsupported", "sandbox_failed", "ro_bind_refused", "sandbox_unavailable"]
+)
+def test_a_runner_skip_reaches_the_file_the_audit_record_and_the_prompt(
+    code_world: World, reason: str
+) -> None:
+    """R8: every runner-side skip reason, and the audit hash of the argv."""
+    world = code_world
+    seen: dict[str, str] = {}
+
+    def probe(argv: Any) -> None:
+        if argv[1:2] == ["launch"]:
+            base = Path(argv[argv.index("--prompt-file") + 1]).parent
+            seen["prompt"] = (base / "prompt.md").read_text()
+
+    world.router.on_run = probe
+    run = world.run(code_runner=lambda ctx: CodeRunInput.skipped(reason))
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == reason
+    audit = code_run_audit(world)
+    assert audit["result"] == {"status": "skipped", "reason": reason}
+    assert audit["inputs"]["argv_sha256"] == hashlib.sha256(b'["make","test"]').hexdigest()
+    assert f"No test output exists: the code run was skipped ({reason})." in seen["prompt"]
+
+
+def test_the_argv_hash_is_over_the_compact_json_of_the_command() -> None:
+    assert coderun.argv_sha256(["make", "test"]) == hashlib.sha256(b'["make","test"]').hexdigest()
+    assert (
+        coderun.argv_sha256(["a b", "\u00e9"]) == hashlib.sha256(b'["a b","\\u00e9"]').hexdigest()
+    )
+
+
+def test_removing_an_unknown_record_is_gone(code_world: World) -> None:
+    """R8: exit 10 means there is nothing left to leak."""
+    assert throwaway.remove("wt-aaaaaaaa", "human:alice", []) is True
+
+
+def test_a_failing_label_lookup_keeps_the_marker_and_records_a_leak(code_world: World) -> None:
+    world = code_world
+    world.fb.script("wtctl", "create", {"stdout_raw": "not json", "schema": None})
+    world.fb.script("wtctl", "list", _err(12, "internal", "no"))
+    run = world.run()
+    assert run.state == "escalated"
+    assert run.throwaway_id == throwaway.PENDING and "throwaway_leaked" in run.warnings
+    with world.store() as store:
+        assert store.leaked_throwaway_count() == 1  # an escalated run's marker is a leak (R2)
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "throwaway_failed"
+
+
+def test_a_create_that_hits_the_gateway_timeout_looks_by_label(
+    code_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = code_world
+    monkeypatch.setattr(throwaway, "CREATE_TIMEOUT", 1.0)
+    world.fb.use("wtctl", "hang", command="create")
+    run = world.run()
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "throwaway_failed"
+    assert wt_calls(world, "list") and run.throwaway_id is None
+
+
+def test_a_busy_removal_that_stays_busy_is_a_leak_after_one_retry(code_world: World) -> None:
+    world = code_world
+    world.fb.use("wtctl", "remove_busy_always")
+    run = world.run()
+    assert len(wt_calls(world, "remove")) == 2 and throwaway.RETRY_WAIT in world.sleeps
+    assert run.throwaway_id is not None and "throwaway_leaked" in run.warnings
+
+
+def test_an_unlinked_record_stays_a_counted_leak_retried_by_every_reconcile(
+    code_world: World,
+    cli,  # type: ignore[no-untyped-def]
+) -> None:
+    """R14: wtctl cannot remove it; only wtctl's own reconcile or forget (the operator) clears it."""
+    world = code_world
+    world.fb.use("agent-spawn", "outcome", outcome="needs-input")
+    world.fb.use("wtctl", "remove_unlinked")
+    run = world.run()
+    assert len(wt_calls(world, "remove")) == 1  # not retried inside the run
+    assert run.throwaway_id is not None and "throwaway_leaked" in run.warnings
+    for expected in (1, 2):
+        before = len(wt_calls(world, "remove"))
+        doc = rec(cli)
+        assert (run.run_id, "throwaway_leaked") in kinds(doc), expected
+        assert len(wt_calls(world, "remove")) > before  # retried again
+        with world.store() as store:
+            assert store.leaked_throwaway_count() == 1  # still recorded and counted
+
+
+def test_an_anchor_that_is_not_a_sha_never_reaches_wtctl(code_world: World) -> None:
+    """R10."""
+    for bad in ("", "main", "C" * 40, "c" * 39, "--force"):
+        with pytest.raises(throwaway.CreateSkip) as info:
+            throwaway.create(REPO, bad, "rr-aaaaaaaa", "human:alice", [])
+        assert info.value.reason == "throwaway_failed" and not info.value.orphan_possible
+    assert code_world.fb.calls("wtctl") == []
+
+
+def test_the_removal_fits_the_documented_kill_grace() -> None:
+    """R12: SIGKILL after 5 s, then the removal, within jobsctl's kill_grace of 120 s plus 5 s: one
+    removal (two attempts and the wait) and one label lookup."""
+    removal = 2 * throwaway.REMOVE_TIMEOUT + throwaway.RETRY_WAIT
+    assert 5 + throwaway.LIST_TIMEOUT + removal <= 120 + 5
+
+
+def test_a_path_below_a_symlinked_ancestor_is_refused(code_world: World, tmp_path: Path) -> None:
+    """R13: ``realpath(path)`` must equal the path."""
+    world = code_world
+    doc = make_real_record(world, "rr-aaaaaaaa", "owner=review-run", "run=rr-aaaaaaaa")
+    record = doc["record"]
+    link = tmp_path / "link"
+    link.symlink_to(Path(record["base_dir"]))
+    record["base_dir"] = str(link)
+    record["path"] = f"{link}/{record['id']}"
+    world.fb.script("wtctl", "create", {"json": doc, "exit": 0, "schema": None})
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(store_mod, "generate_run_id", lambda: "rr-aaaaaaaa")
+        run = world.run()
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "throwaway_failed"
+    assert [c.argv[1] for c in wt_calls(world, "remove")] == [record["id"]]
+
+
+def test_the_path_must_also_equal_base_dir_slash_id() -> None:
+    plain = throwaway._plain_path
+    assert plain("/b/wt-bbbbbbbb", "wt-aaaaaaaa", "/b") is None

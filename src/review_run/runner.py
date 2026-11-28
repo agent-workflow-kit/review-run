@@ -48,7 +48,14 @@ from . import gateway, hooks, procid, signals
 from . import launch as lc
 from .audit import AuditWriter, Caller, LogWriter
 from .cancel import stop_agent
-from .coderun import CodeRunner, StepDeps, run_step, unimplemented_runner
+from .coderun import (
+    CodeRunner,
+    StepDeps,
+    not_configured_doc,
+    run_step,
+    unimplemented_runner,
+    write_code_run_file,
+)
 from .ending import Ender, run_inputs, valid_agent_id
 from .errors import MAX_DECISION_IDS, ReviewRunError
 from .finalize import Seams, finalize_session
@@ -431,6 +438,8 @@ class _Flow(SessionFlow):
             if isinstance(ended, Run):
                 return ended
             code_input = ended
+        else:
+            write_code_run_file(self.run_dir, not_configured_doc())  # written in every case
         files = compose_prompt(
             self.plan,
             run_id=self.run_id,

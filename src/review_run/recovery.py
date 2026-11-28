@@ -737,7 +737,8 @@ class _Recovery:
 
     def _decide_throwaway(self, run: Run) -> _Plan | None:
         recorded = run.throwaway_id
-        if run.state not in ("done", "failed") or not isinstance(recorded, str) or not recorded:
+        states = ("done", "failed", "escalated")  # no live runner: a leak, retried
+        if run.state not in states or not isinstance(recorded, str) or not recorded:
             return None
         shown = recorded if THROWAWAY_ID.fullmatch(recorded) else None
         return _Plan(Repair("throwaway_removed", run.run_id, {"throwaway_id": shown}))

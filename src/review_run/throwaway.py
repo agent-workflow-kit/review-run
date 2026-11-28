@@ -35,15 +35,23 @@ OWNER_LABEL: Final = "owner=review-run"
 PENDING: Final = "pending"
 ID_RE: Final = re.compile(r"wt-[a-z2-7]{8}\Z")
 SHA_RE: Final = re.compile(r"[0-9a-f]{40}\Z")
-RUN_LABEL_RE: Final = re.compile(r"run=[A-Za-z0-9._:/#@+=,-]{0,256}\Z")
 CREATE_TIMEOUT: Final = 300.0  # a fetch (wtctl's network_timeout is 120 s) and the checkout
-REMOVE_TIMEOUT: Final = 120.0
-LIST_TIMEOUT: Final = 60.0
+#: The removal holds signals (``signals.deferred``) while it runs, so it must fit what a canceled
+#: run is given: 5 s to SIGKILL the sandbox, then at most one label lookup and one removal of two
+#: attempts and the wait (15 + 2 * 50 + 2 = 117 s), inside jobsctl's ``kill_grace`` of 120 s plus
+#: the 5 s that ``run_pr_code`` adds (interface.md, Signals).
+REMOVE_TIMEOUT: Final = 50.0
+LIST_TIMEOUT: Final = 15.0
 RETRY_WAIT: Final = 2.0  # seconds before the one retry of a removal
 MAX_LISTED: Final = 50  # records of one label lookup that are acted on
 LEAK_LIMIT: Final = 5  # recorded leaks that skip the code run (``throwaway_leaks``)
 _PATH_MAX: Final = 4096
 _REFUSED_EXITS: Final = frozenset({11, 13})
+#: Error codes of ``wtctl create`` that leave no record behind (it cleaned up before it exited):
+#: every other failure may have left a ``creating`` or ``partial`` record (``create_failed`` and
+#: ``internal`` can), so the label lookup follows.
+_LEAVES_NOTHING: Final = frozenset({"ref_not_found", "fetch_failed", "auth_required"})
+_USAGE_EXIT: Final = 2
 
 
 @dataclass(frozen=True)
@@ -140,12 +148,19 @@ def _plain_path(path: object, throwaway_id: str, base_dir: object) -> str | None
 
 def _is_plain_directory(path: str) -> bool:
     """One ``lstat``: a directory (never a link) of the invoking user, with no group or other
-    permission bit (wtctl creates it with mode 0700)."""
+    permission bit (wtctl creates it with mode 0700), reached through no symlink at all
+    (``realpath`` equals the path, so no ancestor is a link either)."""
     try:
         info = os.lstat(path)
+        real = os.path.realpath(path)
     except OSError:
         return False
-    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and info.st_mode & 0o077 == 0
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.geteuid()
+        and info.st_mode & 0o077 == 0
+        and real == path
+    )
 
 
 def _skip_for(failure: LowerFailure) -> CreateSkip:
@@ -158,10 +173,11 @@ def _skip_for(failure: LowerFailure) -> CreateSkip:
         return CreateSkip("throwaway_refused")
     if failure.exit_code == 12 and failure.code == "ref_not_found":
         return CreateSkip("ref_unavailable")
-    # An exit with no envelope (code ``failed``) or output that was not JSON may have been
-    # killed half way: look by label. A printed error code means wtctl cleaned up itself.
-    orphan = failure.code in ("failed", "invalid_output")
-    return CreateSkip("throwaway_failed", orphan_possible=orphan)
+    # Only a usage error and the codes that fail before anything is written leave nothing; any
+    # other failure (no envelope, nonsense output, ``create_failed``, ``internal``) may have left a
+    # record behind: look by label.
+    leaves_nothing = failure.exit_code == _USAGE_EXIT or failure.code in _LEAVES_NOTHING
+    return CreateSkip("throwaway_failed", orphan_possible=not leaves_nothing)
 
 
 def create(
@@ -170,8 +186,11 @@ def create(
     """Create the run's throwaway. Raises ``CreateSkip``; never returns an unverified record.
 
     The record must be an active throwaway of ``head_sha`` with this run's labels, whose path is
-    ``<base_dir>/<id>`` and a plain directory. A record that is ours but fails a check is named in
-    ``CreateSkip.found`` so the caller removes it (by id, through wtctl)."""
+    ``<base_dir>/<id>`` and a plain directory (no symlink in its path). A record that is ours but
+    fails a check is named in ``CreateSkip.found`` so the caller removes it (by id, through
+    wtctl)."""
+    if SHA_RE.match(head_sha) is None:  # never a flag or a name on wtctl's command line
+        raise CreateSkip("throwaway_failed")
     argv = create_argv(repo, head_sha, run_id, actor, decision_ids)
     try:
         doc = call_json(TOOL, argv, timeout=CREATE_TIMEOUT)
@@ -202,7 +221,8 @@ def create(
 
 def find_ours(run_id: str) -> list[str]:
     """The ids of the live throwaway records that carry this run's two labels (``wtctl list
-    --throwaways``). Raises ``LowerFailure`` when wtctl cannot answer or answers nonsense."""
+    --throwaways``), at most ``MAX_LISTED + 1`` (one more than are acted on, so a caller can tell
+    that there were more). Raises ``LowerFailure`` when wtctl cannot answer or answers nonsense."""
     argv = [
         "list",
         "--throwaways",
@@ -220,7 +240,7 @@ def find_ours(run_id: str) -> list[str]:
     for record in records:
         if is_ours(record, run_id) and record["id"] not in found:
             found.append(record["id"])
-    return found[:MAX_LISTED]
+    return found[: MAX_LISTED + 1]
 
 
 def _retryable(failure: LowerFailure) -> bool:
@@ -273,16 +293,18 @@ def remove_all_ours(
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[bool, str | None]:
     """Remove every live throwaway that carries the run's labels: ``(all gone, id still left)``.
-    A lookup that fails leaves the answer unknown, reported as not gone (id ``None``)."""
+    A lookup that fails leaves the answer unknown, reported as not gone (id ``None``); so does a
+    lookup with more than ``MAX_LISTED`` matches (the first ``MAX_LISTED`` are removed)."""
     try:
         ids = find_ours(run_id)
     except LowerFailure:
         return False, None
+    overflow = len(ids) > MAX_LISTED
     left: str | None = None
-    for throwaway_id in ids:
+    for throwaway_id in ids[:MAX_LISTED]:
         if not remove(throwaway_id, actor, decision_ids, sleep=sleep) and left is None:
             left = throwaway_id
-    return left is None, left
+    return left is None and not overflow, left
 
 
 __all__ = [
@@ -295,6 +317,7 @@ __all__ = [
     "create",
     "create_argv",
     "find_ours",
+    "ID_RE",
     "is_ours",
     "remove",
     "remove_all_ours",

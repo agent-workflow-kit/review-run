@@ -1005,22 +1005,25 @@ class Store:
         return [str(r[0]) for r in rows]
 
     def leaked_throwaways(self, limit: int) -> list[tuple[str, str]]:
-        """``(run id, throwaway id)`` of terminal runs that still record a throwaway (its removal
-        failed, or the run ended before it ran), oldest first. A live run's throwaway is its own
-        business and is not listed."""
+        """``(run id, throwaway id)`` of runs that still record a throwaway (its removal failed, or
+        the run ended before it ran), oldest first: terminal runs and escalated ones (an escalated
+        run has no live runner). A ``running`` run's throwaway is its own business and is not
+        listed."""
         with self._lenient():
             rows = self._conn.execute(
-                "SELECT run_id, throwaway_id FROM runs WHERE state IN ('done', 'failed')"
+                "SELECT run_id, throwaway_id FROM runs"
+                " WHERE state IN ('done', 'failed', 'escalated')"
                 " AND throwaway_id IS NOT NULL ORDER BY created_at, run_id LIMIT ?",
                 (limit,),
             ).fetchall()
         return [(str(r[0]), str(r[1])) for r in rows]
 
     def leaked_throwaway_count(self) -> int:
-        """How many terminal runs still record a throwaway (the ``throwaway_leaks`` skip)."""
+        """How many runs without a live runner still record a throwaway (terminal or escalated:
+        the ``throwaway_leaks`` skip)."""
         with self._lenient():
             row = self._conn.execute(
-                "SELECT COUNT(*) FROM runs WHERE state IN ('done', 'failed')"
+                "SELECT COUNT(*) FROM runs WHERE state IN ('done', 'failed', 'escalated')"
                 " AND throwaway_id IS NOT NULL"
             ).fetchone()
         return int(row[0])

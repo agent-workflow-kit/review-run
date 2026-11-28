@@ -111,6 +111,26 @@ def test_remove_busy_and_partial(fakebin: FakeBin) -> None:
     fakebin.use("wtctl", "remove_partial")
     code, doc, _ = run(fakebin, "remove", rec["id"], "--json")
     assert code == 1 and doc["error"]["code"] == "partial"
+    kept = fakebin.state()["wtctl"]["records"][rec["id"]]
+    assert kept["state"] == "partial" and os.listdir(kept["path"]) == ["left"]  # part of the tree
+
+
+def test_remove_busy_always_and_unlinked(fakebin: FakeBin) -> None:
+    rec = create(fakebin)
+    fakebin.use("wtctl", "remove_busy_always")
+    assert run(fakebin, "remove", rec["id"], "--json")[0] == 12
+    assert run(fakebin, "remove", rec["id"], "--json")[0] == 12
+    fakebin.use("wtctl", "remove_unlinked")
+    code, doc, _ = run(fakebin, "remove", rec["id"], "--json")
+    assert code == 20 and doc["error"]["reason"] == "unlinked"
+
+
+def test_create_failed_partial_leaves_a_labeled_partial_record(fakebin: FakeBin) -> None:
+    fakebin.use("wtctl", "create_failed_partial")
+    code, doc, _ = run(fakebin, *CREATE)
+    assert (code, doc["error"]["code"]) == (12, "create_failed")
+    (kept,) = fakebin.state()["wtctl"]["records"].values()
+    assert kept["state"] == "partial" and "owner=review-run" in kept["labels"]
 
 
 def test_remove_in_use_always_stays_refused(fakebin: FakeBin) -> None:

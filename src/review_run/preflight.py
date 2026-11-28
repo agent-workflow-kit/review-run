@@ -520,6 +520,7 @@ class RunPlan:
     profile: ProfilePlan
     previous: Run | None
     warnings: tuple[str, ...]
+    wtctl_missing: bool = False  # run_pr_code is configured and wtctl is not on PATH (a skip)
 
     @property
     def pr(self) -> str:
@@ -584,8 +585,16 @@ def plan_run(
     settings = build_settings(
         resolved, plugin_dirs=passed, plugin_dirs_hash=digest, profile=profile
     )
+    wtctl_missing = False
     if values.get("run_pr_code") is not None:
-        tool_version("wtctl")
+        try:
+            tool_version("wtctl")
+        except ReviewRunError as exc:
+            if exc.reason != "tool_missing":  # present but failing stays a failure
+                raise
+            wtctl_missing = True  # the code run is skipped (``wtctl_missing``), never the run
     if dry_run_launch:
         launch_dry_run(settings, profile, repo=facts.repo, pr=facts.pr, request=request, root=root)
-    return RunPlan(request, facts, resolved, settings, profile, previous, warnings)
+    return RunPlan(
+        request, facts, resolved, settings, profile, previous, warnings, wtctl_missing=wtctl_missing
+    )
