@@ -29,8 +29,8 @@ The order of one invocation:
 
 The pair of audit ``cancel`` records is opened for every invocation that is not a dry run; the
 terminal transaction carries the closing record when this invocation ends the run, otherwise the
-invocation writes it itself. Seams: ``resume`` is #28
-and the runner check of ``reconcile`` is ``recovery`` (#29); label recovery is in ``recovery`` too (#30).
+invocation writes it itself. Seams: ``resume`` is #28 and the runner check of ``reconcile`` is
+``recovery`` (#29), which also holds the label recovery (#30).
 """
 
 from __future__ import annotations
