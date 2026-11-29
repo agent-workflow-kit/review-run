@@ -77,7 +77,7 @@ _FORBIDDEN_EXACT_WORKDIRS: Final = (
 #: Flags the profile uses that the probe checks ``--help`` for (the trial run covers the others).
 REQUIRED_HELP_FLAGS: Final = ("--ro-bind-fd", "--disable-userns", "--size", "--cap-drop")
 
-_VERSION_RE: Final = re.compile(r"bubblewrap ([0-9]+\.[0-9]+\.[0-9]+)\s*\Z")
+_VERSION_RE: Final = re.compile(r"bubblewrap ([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})\s*\Z")
 _PROBE_TIMEOUT: Final = 20.0
 #: The last mount option: the root is read-only (the throwaway and the tmpfs stay writable).
 ROOT_REMOUNT: Final = ("--remount-ro", "/")
@@ -167,8 +167,7 @@ def probe(platform: str | None = None, host_env: Mapping[str, str] | None = None
     """Whether the profile can run here: ``bwrap`` on ``PATH`` (of ``host_env``, default ours),
     a parsable version, the flags the profile needs in ``--help``, and a trial run of the system
     part of the profile around ``true`` (user namespaces usable, ``--disable-userns`` accepted,
-    not blocked by policy). Calls go through the gateway; any failure is ``unavailable``. Reusable
-    by the dry run (TODO(#41))."""
+    not blocked by policy). Calls go through the gateway; any failure is ``unavailable``."""
     if not (sys.platform if platform is None else platform).startswith("linux"):
         return Probe("unsupported")
     env = os.environ if host_env is None else host_env

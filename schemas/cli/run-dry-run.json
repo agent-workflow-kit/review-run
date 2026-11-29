@@ -189,7 +189,7 @@
             "unknown",
             "not_applicable"
           ],
-          "description": "The bubblewrap probe result; unknown when a code run is configured but the probe has not run (until the readiness facts land); not_applicable when no code run is configured."
+          "description": "The bubblewrap probe result (the read-only probe a real run makes: bwrap --version, --help and a trial of the profile around true): ok, unavailable, or unsupported (not Linux). not_applicable when no code run is configured and when sandbox is off (a real run does not probe then). unknown only when the facts could not be gathered (would_fail then lists internal)."
         },
         "would_skip": {
           "enum": [
@@ -204,7 +204,7 @@
             "throwaway_leaks",
             null
           ],
-          "description": "The skip reason the step would have, else null. Until the readiness facts land only throwaway_leaks (5 or more leaked throwaways recorded; checked first, as a real run does) and wtctl_missing are known; the sandbox-derived reasons stay null."
+          "description": "The skip reason the step would have, else null, in a real run's order: throwaway_leaks (5 or more leaked throwaways recorded), wtctl_missing, then the sandbox's (sandbox_unavailable, sandbox_unsupported with the same decision function as a real run, and ro_bind_refused when an ro_binds entry fails the real run's checks; an entry inside the throwaway cannot be known). The reasons only a live run can meet (throwaway_refused, ref_unavailable, throwaway_failed, sandbox_failed) are never reported."
         }
       },
       "additionalProperties": false,

@@ -509,6 +509,25 @@ def launch_dry_run(
 
 
 @dataclass(frozen=True)
+class ToolFact:
+    """A tool step 1 or 2 resolved: its name, its absolute path on ``PATH`` and its parsed version
+    (``None`` when the path or the version could not be read)."""
+
+    name: str
+    path: str | None
+    version: str | None
+
+
+def _tool_fact(name: str, version: Version | None) -> ToolFact:
+    found = shutil.which(name)
+    return ToolFact(
+        name,
+        None if found is None else os.path.abspath(found),
+        None if version is None else ".".join(map(str, version)),
+    )
+
+
+@dataclass(frozen=True)
 class RunPlan:
     """The outcome of steps 1 and 2: everything step 4 writes and later steps use."""
 
@@ -520,6 +539,7 @@ class RunPlan:
     previous: Run | None
     warnings: tuple[str, ...]
     wtctl_missing: bool = False  # run_pr_code is configured and wtctl is not on PATH (a skip)
+    tools: tuple[ToolFact, ...] = ()  # the tools resolved on the way (the dry run lists them)
 
     @property
     def pr(self) -> str:
@@ -563,7 +583,7 @@ def plan_run(
         else:
             previous = check_previous(root, request.previous)
     # 1 (b) tools and state
-    check_tools()
+    versions = check_tools()
     check_state_root(root)
     if request.previous is not None and previous is None:
         previous = check_previous(root, request.previous)
@@ -585,9 +605,11 @@ def plan_run(
         resolved, plugin_dirs=passed, plugin_dirs_hash=digest, profile=profile
     )
     wtctl_missing = False
+    tools = [_tool_fact(name, found) for name, found in versions.items()]
     if values.get("run_pr_code") is not None:
         try:
-            tool_version("wtctl")
+            wtctl_text = tool_version("wtctl")
+            tools.append(_tool_fact("wtctl", parse_version(wtctl_text, "wtctl")))
         except ReviewRunError as exc:
             if exc.reason != "tool_missing":  # present but failing stays a failure
                 raise
@@ -595,5 +617,13 @@ def plan_run(
     if dry_run_launch:
         launch_dry_run(settings, profile, repo=facts.repo, pr=facts.pr, request=request, root=root)
     return RunPlan(
-        request, facts, resolved, settings, profile, previous, warnings, wtctl_missing=wtctl_missing
+        request,
+        facts,
+        resolved,
+        settings,
+        profile,
+        previous,
+        warnings,
+        wtctl_missing=wtctl_missing,
+        tools=tuple(tools),
     )
