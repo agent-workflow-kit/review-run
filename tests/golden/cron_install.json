@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "action": "install",
+  "dry_run": false,
+  "changed": true,
+  "block": [
+    "# review-run managed",
+    "PATH=<BIN>:<HOME>/.local/bin",
+    "*/15 * * * * review-run reconcile --quiet",
+    "17 3 * * * review-run prune --quiet",
+    "# review-run managed end"
+  ]
+}

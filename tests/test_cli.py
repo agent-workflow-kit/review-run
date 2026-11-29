@@ -10,16 +10,6 @@ from tests.conftest import SCHEMAS, validate_against
 from tests.golden_harness import check_golden
 from tests.helpers import run_cli
 
-COMMANDS: list[list[str]] = [
-    ["cron", "install"],
-    ["cron", "uninstall"],
-]
-# `export` (tests/test_audit.py), `list` and `show` (tests/test_runs.py) are implemented and
-# `run` has its own tests (tests/test_preflight.py: its checks reach sibling tools); the others
-# are stubs of later issues (`reconcile`: tests/test_reconcile.py; `resume`: tests/test_resume.py;
-# `cancel`: tests/test_cancel.py;
-# `wait` and the refresh of `show`: tests/test_outcome.py).
-
 
 def test_version_prints_version_and_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
@@ -80,25 +70,6 @@ def test_hostile_argument_is_not_echoed_unsanitized(capsys: pytest.CaptureFixtur
     assert res.code == 2
     assert "\x1b" not in res.err and "\u202e" not in res.err
     assert len(res.err.splitlines()) == 1
-
-
-@pytest.mark.parametrize("argv", COMMANDS, ids=lambda a: " ".join(a[:2]))
-def test_every_command_is_a_stub_exiting_1_with_internal_envelope(
-    capsys: pytest.CaptureFixture[str], argv: list[str]
-) -> None:
-    res = run_cli(capsys, "--json", *argv)
-    assert res.code == 1
-    doc = res.envelope()
-    validate_against("cli/error.json", doc)
-    assert doc["error"]["code"] == "internal"
-    assert res.err.count("\n") == 1
-
-
-def test_stub_human_mode_prints_one_line_to_stderr(capsys: pytest.CaptureFixture[str]) -> None:
-    res = run_cli(capsys, "cron", "install")
-    assert res.code == 1
-    assert res.out == ""
-    assert res.err.startswith("review-run: internal: ")
 
 
 def test_global_flags_accepted_before_and_after_the_subcommand() -> None:
@@ -320,8 +291,15 @@ def test_valid_since_values_reach_list(capsys: pytest.CaptureFixture[str], since
     assert run_cli(capsys, "--json", "list", "--since", since).code == 0
 
 
-def test_internal_envelope_golden(capsys: pytest.CaptureFixture[str]) -> None:
+def test_internal_envelope_golden(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(cli, "run_cron", boom)
     res = run_cli(capsys, "--json", "cron", "install")
+    assert "secret" not in res.err + res.out
     assert res.code == 1
     check_golden("internal.json", "cli/error.json", res.envelope())
 
