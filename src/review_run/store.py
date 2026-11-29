@@ -354,7 +354,8 @@ LEAKED_THROWAWAY_SQL = (
 
 def peek_leaked_throwaway_count(root: Path | str) -> int:
     """``Store.leaked_throwaway_count`` for the dry run, with no side effect: the database is
-    opened read-only and is neither created, migrated nor chmodded. A missing file, table or column
+    opened read-only (immutable when no ``-wal`` or ``-shm`` file exists, so no side file is
+    created) and is neither created, migrated nor chmodded. A missing file, table or column
     (an older schema) and any other ``sqlite3.Error`` count as no leak. The file is checked as
     ``Store.open`` does (``state_unsafe`` for a symlink, a directory or a foreign file) and a
     newer schema is ``schema_newer``, so the dry run ends as a real run would."""
@@ -369,7 +370,12 @@ def peek_leaked_throwaway_count(root: Path | str) -> int:
         raise _unsafe()
     try:
         escaped = str(path).replace("%", "%25").replace("?", "%3f").replace("#", "%23")
-        conn = sqlite3.connect(f"file:{escaped}?mode=ro", uri=True, timeout=1.0)
+        # With no -wal/-shm beside it no run is live, and a plain read-only open of a WAL database
+        # would create both; ``immutable=1`` opens it without creating anything. When either
+        # exists (a run may be live or crashed) they are already there, so ``mode=ro`` is used.
+        quiet = not any(os.path.lexists(f"{path}{suffix}") for suffix in ("-wal", "-shm"))
+        flags = "mode=ro&immutable=1" if quiet else "mode=ro"
+        conn = sqlite3.connect(f"file:{escaped}?{flags}", uri=True, timeout=1.0)
     except sqlite3.Error:
         return 0
     try:

@@ -915,3 +915,36 @@ def test_an_overlong_bwrap_version_is_unavailable_and_the_plan_validates(
     validate_against("cli/run-dry-run.json", doc)
     assert doc["code_run_plan"]["sandbox_probe"] == "unavailable"
     assert all(t["version"] is None or len(t["version"]) <= 64 for t in doc["tools"])
+
+
+def test_the_leak_count_creates_no_wal_side_files_on_a_closed_store(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    import hashlib
+
+    from review_run.store import peek_leaked_throwaway_count
+
+    with_bwrap(world, monkeypatch)
+    root = state_root(world)
+    Store.open(root).close()
+    before = state_listing(root)
+    digest = hashlib.sha256((root / "state.db").read_bytes()).hexdigest()
+    assert peek_leaked_throwaway_count(root) == 0
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    assert doc["code_run_plan"]["would_skip"] is None
+    assert [p for p in state_listing(root) if p != "tmp"] == before  # tmp/ is the dry run's own
+    assert hashlib.sha256((root / "state.db").read_bytes()).hexdigest() == digest
+
+
+def test_the_leak_count_still_reads_leaks_without_side_files(world: World) -> None:
+    from review_run.store import peek_leaked_throwaway_count
+    from tests.test_coderun import seed_leaks
+
+    root = state_root(world)
+    with Store.open(root) as store:
+        seed_leaks(store, 5, state="escalated")
+    before = state_listing(root)
+    assert peek_leaked_throwaway_count(root) == 5
+    assert state_listing(root) == before
