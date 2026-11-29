@@ -34,7 +34,7 @@ TEMPLATE = (PLUGIN / "header.md").read_text(encoding="utf-8")
 
 def render(template: str = TEMPLATE, nits: bool = False) -> str:
     return pr.render_header(
-        template, run_id="rr-0001", nonce=NONCE, inputs=INPUTS, nits=nits, limits=LIMITS
+        template, run_id="rr-abcd2345", nonce=NONCE, inputs=INPUTS, nits=nits, limits=LIMITS
     )
 
 

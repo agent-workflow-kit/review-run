@@ -85,7 +85,7 @@ SKIP_REASONS = frozenset(
 VERDICTS = frozenset({"approve", "comment", "request_changes"})
 
 _NONCE_RE = re.compile(r"[0-9a-f]{32}\Z")
-_RUN_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+_RUN_ID_RE = re.compile(r"rr-[a-z2-7]{8}\Z")
 _INPUT_NAME_RE = re.compile(r"(f[0-9]{4}(-[0-9]+)?\.patch|previous-review\.txt)\Z")
 _SIGNAL_RE = re.compile(r"SIG[A-Z0-9]{1,16}\Z")
 _PLACEHOLDER_RE = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
@@ -193,9 +193,12 @@ def render_header(
     for name in inputs:
         if _INPUT_NAME_RE.match(name) is None:
             raise ValueError("input name has an unexpected shape")
+    if not isinstance(nits, bool):
+        raise ValueError("nits must be a bool")
     for key, value in limits.items():
         if (
-            _LIMIT_NAME_RE.match(key) is None
+            not isinstance(key, str)
+            or _LIMIT_NAME_RE.match(key) is None
             or isinstance(value, bool)
             or not isinstance(value, int)
         ):
