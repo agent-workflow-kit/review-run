@@ -170,13 +170,15 @@ def test_spawn_detached_does_not_execute_from_a_relative_component(cwd: Path) ->
 
 
 def _finish(handle: gw.CommandHandle) -> gw.CommandExit:
-    deadline = time.monotonic() + 10
+    """Wait for the supervised command to finish on its own (a slow start under load is fine)."""
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         done = handle.poll()
         if done is not None:
             return done
         time.sleep(0.02)
-    return handle.stop(1.0)
+    handle.stop(1.0)  # cleanup only; the stop result is not a test outcome
+    pytest.fail("the supervised command did not finish within 60 s")
 
 
 def test_start_command_starts_a_found_command_by_its_absolute_path(
@@ -192,7 +194,9 @@ def test_start_command_starts_a_found_command_by_its_absolute_path(
             ["mytool"], env={"PATH": f".:{good.parent}"}, out_fd=out, cwd=str(cwd),
             supervised=True, limits=False, grace=1.0,
         )  # fmt: skip
-        assert _finish(handle).code == 0
+        finished = _finish(handle)
+        assert finished.incomplete is None
+        assert finished.code == 0
     finally:
         os.close(out)
     assert out_path.read_text(encoding="utf-8") == str(good)
@@ -208,7 +212,9 @@ def test_start_command_does_not_run_a_same_named_file_in_the_current_directory(
             ["forgectl"], env={"PATH": ".:bin:"}, out_fd=out, cwd=str(cwd),
             supervised=True, limits=False, grace=1.0,
         )  # fmt: skip
-        assert _finish(handle).code == 127
+        finished = _finish(handle)
+        assert finished.incomplete is None
+        assert finished.code == 127
     finally:
         os.close(out)
     no_marker(cwd)
