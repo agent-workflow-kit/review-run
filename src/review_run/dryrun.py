@@ -2,8 +2,9 @@
 
 Run order steps 1 and 2 already ran (``preflight.plan_run``). This module adds the pre-fetch reads,
 the manifest and the prompt, built by the same functions a real run uses (``inputs``), and the
-document of ``schemas/cli/run-dry-run.json``. It is read-only by contract: no run id, no run row, no
-audit or log record, no hook, no launch and no code run. The prompt and inputs go to a private
+document of ``schemas/cli/run-dry-run.json``. It writes no run row or audit record by
+contract (no run id,
+no log record, no hook, no launch and no code run). The prompt and inputs go to a private
 directory under ``<state root>/tmp/`` that is removed whatever happens.
 
 A failure of the pre-fetch or the manifest (``prefetch_failed``, ``stale_head``, ``too_large``) is
@@ -15,12 +16,14 @@ fit, a write error) is the plan's ``would_fail`` ``["internal"]``, as a real run
 (exit 12) there. A SIGTERM unwinds (exit 143) so the scratch directory is still removed.
 
 Seams: ``tools`` stays empty and ``code_run_plan`` reports the sandbox probe as ``unknown`` until
-the readiness facts land (TODO(#41)); the code run itself is TODO(#35).
+the readiness facts land (TODO(#41)); ``would_skip`` already knows ``throwaway_leaks`` and
+``wtctl_missing``.
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +35,7 @@ from .preflight import PLACEHOLDER_RUN_ID, RunPlan, scratch_dir
 from .prompt import input_paths, write_prompt_files
 from .sanitizer import sanitize_inline
 from .store import Store
+from .throwaway import LEAK_LIMIT
 
 SCHEMA_VERSION = 1
 _EMPTY_COVERAGE: dict[str, Any] = {
@@ -43,10 +47,25 @@ _EMPTY_COVERAGE: dict[str, Any] = {
 _EMPTY_SIZES = {"files": 0, "diff_bytes": 0, "provided_bytes": 0, "provided_files": 0}
 
 
-def code_run_plan(plan: RunPlan) -> dict[str, Any]:
-    """What the code-run step would do. TODO(#41): the bubblewrap probe and ``would_skip`` (the
-    step itself is TODO(#35)); until then a configured code run reports the probe as ``unknown``
-    (not probed yet) without a skip reason, and none configured is ``not_applicable``."""
+def _would_skip(plan: RunPlan, root: Path) -> str | None:
+    """The skip reasons knowable without running anything, in a real run's order: the leak cap
+    (store access that writes no run row or audit record, only when ``state.db`` exists; a
+    ``sqlite3.Error`` means unknown, so no reason) and a missing ``wtctl`` (found by preflight)."""
+    if (root / "state.db").exists():
+        try:
+            with Store.open(root) as store:
+                if store.leaked_throwaway_count() >= LEAK_LIMIT:
+                    return "throwaway_leaks"
+        except sqlite3.Error:  # an unreadable store: the leak count is unknown, not a skip
+            return None
+    return "wtctl_missing" if plan.wtctl_missing else None
+
+
+def code_run_plan(plan: RunPlan, root: Path) -> dict[str, Any]:
+    """What the code-run step would do. TODO(#41): the bubblewrap probe, and with it the
+    sandbox-derived ``would_skip`` reasons (``sandbox_unavailable``, ``sandbox_unsupported``); until
+    then a configured code run reports the probe as ``unknown`` (not probed yet), and none
+    configured is ``not_applicable`` with no skip."""
     config = plan.resolved.values.get("run_pr_code")
     if config is None:
         return {
@@ -59,7 +78,7 @@ def code_run_plan(plan: RunPlan) -> dict[str, Any]:
         "configured": True,
         "sandbox": config.get("sandbox", "required"),
         "sandbox_probe": "unknown",
-        "would_skip": None,
+        "would_skip": _would_skip(plan, Path(root)),
     }
 
 
@@ -132,7 +151,7 @@ def build_plan(plan: RunPlan, root: Path) -> dict[str, Any]:
         "manifest": manifest_json,
         "coverage_preview": coverage,
         "sizes": sizes,
-        "code_run_plan": code_run_plan(plan),
+        "code_run_plan": code_run_plan(plan, root),
         "would_fail": would_fail,
         "would_exit": int(would_exit),
         "warnings": [],

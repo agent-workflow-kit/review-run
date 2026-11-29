@@ -127,6 +127,8 @@ _CODE_RUN_REASONS: Final = frozenset(
         "sandbox_failed",
         "ro_bind_refused",
         "throwaway_leaks",
+        "canceled",  # a ``failed`` step ended by a signal
+        "internal",  # a ``failed`` step ended by an error
     }
 )
 _CODE_RUN_SANDBOX: Final = frozenset({"required", "preferred_fallback", "off"})

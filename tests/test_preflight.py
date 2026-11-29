@@ -946,12 +946,24 @@ def test_wtctl_is_required_only_when_the_repo_runs_pr_code(
     config = config_of(
         tmp_path, f"repos:\n  {REPO}:\n    run_pr_code:\n      command: [make, test]\n"
     )
-    err = fails(pre.plan_run, request(), config, root)
-    assert (err.reason, err.tool, err.exit_code) == ("tool_missing", "wtctl", 12)
-    assert fakebin.calls("agent-spawn", "launch") == [fakebin.calls("agent-spawn", "launch")[0]]
-    routed.missing.clear()
-    pre.plan_run(request(), config, root)
+    plan = pre.plan_run(request(), config, root)  # R6: absent is a skip of the code run, no failure
+    assert plan.wtctl_missing is True
     assert "wtctl" in routed.tools_called()
+    routed.missing.clear()
+    plan = pre.plan_run(request(), config, root)
+    assert plan.wtctl_missing is False
+    assert "wtctl" in routed.tools_called()
+
+
+def test_a_wtctl_that_is_present_but_fails_its_version_call_still_fails_preflight(
+    fakebin: FakeBin, routed: Routed, plugin: Path, tmp_path: Path, root: Path
+) -> None:
+    config = config_of(
+        tmp_path, f"repos:\n  {REPO}:\n    run_pr_code:\n      command: [make, test]\n"
+    )
+    fakebin.script("wtctl", "--version", {"stdout_raw": "boom", "exit": 3})
+    err = fails(pre.plan_run, request(), config, root)
+    assert (err.reason, err.tool) == ("lower_failed", "wtctl")
 
 
 def test_another_repos_run_pr_code_does_not_require_wtctl(
@@ -1249,14 +1261,14 @@ def test_placeholders_are_checked_before_the_hash_walk(
 def test_the_plugin_steps_come_before_wtctl_and_wtctl_before_the_dry_run(
     fakebin: FakeBin, routed: Routed, plugin: Path, tmp_path: Path, root: Path
 ) -> None:
-    routed.missing.add("wtctl")
     config = config_of(
         tmp_path, f"repos:\n  {REPO}:\n    run_pr_code:\n      command: [make, test]\n"
     )
     assert fails(pre.plan_run, request(skill="nope:nope"), config, root).reason == "skill_not_found"
+    fakebin.script("wtctl", "--version", {"stdout_raw": "boom", "exit": 3})
     fakebin.use("agent-spawn", "dry_run_would_refuse")
     err = fails(pre.plan_run, request(), config, root)
-    assert (err.reason, err.tool) == ("tool_missing", "wtctl")
+    assert (err.reason, err.tool) == ("lower_failed", "wtctl")
     assert fakebin.calls("agent-spawn", "launch") == []
 
 

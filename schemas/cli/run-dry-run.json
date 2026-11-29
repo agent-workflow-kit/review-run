@@ -204,7 +204,7 @@
             "throwaway_leaks",
             null
           ],
-          "description": "The skip reason the step would have, else null."
+          "description": "The skip reason the step would have, else null. Until the readiness facts land only throwaway_leaks (5 or more leaked throwaways recorded; checked first, as a real run does) and wtctl_missing are known; the sandbox-derived reasons stay null."
         }
       },
       "additionalProperties": false,

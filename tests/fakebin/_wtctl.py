@@ -1,4 +1,5 @@
-"""Fake ``wtctl`` (pinned 1.2.0): ``create --throwaway``, ``remove`` and ``list --throwaways``.
+"""Fake ``wtctl`` (``--version`` reports 1.2.0, the release the pinned schemas come from; 1.2.1 and
+1.2.2 changed none of them): ``create --throwaway``, ``remove`` and ``list --throwaways``.
 
 Throwaway records live in the shared ``state.json`` and a real (empty) directory is made for each
 under ``$FAKEBIN_DIR/throwaways/<id>``, so a caller can use it as a cwd; ``remove`` deletes exactly
@@ -223,6 +224,8 @@ def _create(call: Call, parsed: Parsed) -> Out:
     ref = parsed.get("--ref") or ""
     step = next_step(TOOL, "create")
     failing = step is not None and ("error" in step or "hang" in step or "stdout_raw" in step)
+    if step is not None and step.get("leave_state"):
+        _leave_record(parsed, repo, ref, str(step["leave_state"]))  # a failed create's leftover
 
     def default() -> Out:
         with State() as state:
@@ -250,6 +253,35 @@ def _create(call: Call, parsed: Parsed) -> Out:
     return apply_step(TOOL, step, default, call, schema=f"{TOOL}/cli/create.json")
 
 
+def _leave_record(parsed: Parsed, repo: str, ref: str, state_name: str) -> None:
+    """A create that failed after wtctl wrote its record: the record stays in ``state_name``
+    (``creating`` or ``partial``) with its labels, as wtctl's create_failed and internal can."""
+    with State() as state:
+        records = state.setdefault("wtctl", {"records": {}, "n": 0})
+        records["n"] += 1
+        rec = new_record(records["n"], repo, ref, parsed.get("--source", "auto") or "auto",
+                         int(parsed.get("--depth", "1") or 1), parsed.all("--label"))  # fmt: skip
+        rec["state"] = state_name
+        records["records"][rec["id"]] = rec
+    os.makedirs(rec["path"], mode=0o700, exist_ok=True)
+
+
+def _leave_partial(target: str) -> None:
+    """A removal that failed half way: the record becomes ``partial`` and part of the tree is
+    gone (a leftover entry stays), as wtctl's partial records are."""
+    with State() as state:
+        records = state.setdefault("wtctl", {"records": {}, "n": 0})["records"]
+        rec = records.get(target)
+        if rec is None or rec["state"] in _TOMBSTONES:
+            return
+        rec["state"] = "partial"
+        rec["last_error"] = "a removal left part of the tree"
+        rec["updated"] = iso()
+        os.makedirs(rec["path"], mode=0o700, exist_ok=True)
+        with open(os.path.join(rec["path"], "left"), "w", encoding="utf-8") as handle:
+            handle.write("x")
+
+
 def default_dry(parsed: Parsed, repo: str, ref: str) -> Out:
     rec = new_record(0, repo, ref, parsed.get("--source", "auto") or "auto",
                      int(parsed.get("--depth", "1") or 1), parsed.all("--label"))  # fmt: skip
@@ -271,6 +303,8 @@ def _remove(call: Call, parsed: Parsed) -> Out:
             raise Usage(f"{name} is human-only: pass --actor human:<user>")
     target = parsed.args[0]
     step = next_step(TOOL, "remove")
+    if step is not None and step.get("partial"):
+        _leave_partial(target)
 
     def default() -> Out:
         with State() as state:

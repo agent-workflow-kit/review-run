@@ -350,8 +350,9 @@ def code_run_of(doc: object) -> dict[str, Any]:
 def load_code_run(run_dir: Path, *, configured: bool = False) -> dict[str, Any]:
     """``code-run.json``, which the code run writes in every case (interface.md). Absent: a run
     whose settings configure ``run_pr_code`` is ``internal``; one that does not made no code run
-    (the prompt said so), which is ``not_configured``. TODO(#35): until the code run writes the
-    file, a run with ``run_pr_code`` configured ends ``internal`` here."""
+    (the prompt said so), which is ``not_configured``. The runner writes the file in every case
+    (the ``coderun`` skip and the ``not_configured`` file; TODO(#35): the file of a command that
+    ran), so the absent file is a legacy run or a bug and a configured one ends ``internal``."""
     data = read_run_file(run_dir, CODE_RUN_NAME, MAX_FILE_BYTES)
     if data is None:
         if configured:

@@ -37,8 +37,9 @@ run's (parked or live) is adopted; zero or several end the run ``runner_lost`` w
 ``show`` changes nothing and is tried again by the next pass. The lookup never stops or tears down
 an agent that is not the one adopted.
 
-* TODO(#32): the removal of a throwaway of a run that ended ``runner_lost`` in ``prefetch`` or
-  ``code_run``.
+* The removal of a throwaway a terminal run still records (one that ended ``runner_lost`` or
+  ``canceled`` in ``prefetch`` or ``code_run`` included) is ``retry_throwaway`` (#32), called by
+  ``reconcile`` after the agent teardown.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ from . import hooks as hooks_mod
 from . import launch as lc
 from . import signals
 from .audit import FINALIZER_ACTOR, AuditWriter, Caller, LogWriter
+from .coderun import retry_removal
 from .config import load_config
 from .durations import DurationError, parse_duration
 from .ending import Ender, valid_agent_id
@@ -74,6 +76,7 @@ from .prompt import remove_prompt_files
 from .runs import REASONS, SCHEMA_PATTERNS, STATES, TEARDOWNS, run_object
 from .settings import RunSettings, load_run_settings
 from .store import LEASE_RENEW_SECONDS, Lease, Run, Store, is_run_id, lease_name
+from .throwaway import ID_RE as THROWAWAY_ID
 
 LAUNCH_WINDOW: Final = dt.timedelta(seconds=120)
 MAX_LISTED: Final = 1000  # agents of one lookup that are read; more is hostile (ambiguous)
@@ -961,6 +964,27 @@ class _Recovery:
             self.store.bump_attempts("teardown", run.run_id)
         return [Repair("teardown_retried", run.run_id, {"teardown": closed(status, TEARDOWNS)})]
 
+    # -- a leaked throwaway (issue #32)
+
+    def throwaway(self, run: Run) -> list[Repair]:
+        return self.guarded(run, self._decide_throwaway, self._act_throwaway)
+
+    def _decide_throwaway(self, run: Run) -> _Plan | None:
+        recorded = run.throwaway_id
+        states = ("done", "failed", "escalated")  # no live runner: a leak, retried
+        if run.state not in states or not isinstance(recorded, str) or not recorded:
+            return None
+        shown = recorded if THROWAWAY_ID.fullmatch(recorded) else None
+        return _Plan(Repair("throwaway_removed", run.run_id, {"throwaway_id": shown}))
+
+    def _act_throwaway(self, run: Run, plan: _Plan, held: _Held) -> list[Repair]:
+        assert held.lease is not None and run.throwaway_id is not None
+        if retry_removal(run):
+            self.store.set_throwaway(run.run_id, None, lease=held.lease, only_if=run.throwaway_id)
+            return [plan.repair]
+        self.store.add_warning(run.run_id, "throwaway_leaked", lease=held.lease)
+        return [Repair("throwaway_leaked", run.run_id, dict(plan.repair.details))]
+
     # -- stale prompt files
 
     def sweep(self, run: Run) -> list[Repair]:
@@ -1005,6 +1029,15 @@ def sweep_prompt_files(root: Path, run_id: str, opts: RecoverOptions) -> list[Re
         return _Recovery(root, store, opts).sweep(run)
 
 
+def retry_throwaway(root: Path, run_id: str, opts: RecoverOptions) -> list[Repair]:
+    """The removal of the throwaway a terminal run still records (``reconcile`` only)."""
+    with Store.open(root, now=opts.now) as store:
+        run = store.get_run(run_id, tolerant=True)
+        if run is None:
+            return []
+        return _Recovery(root, store, opts).throwaway(run)
+
+
 def retry_teardown(root: Path, run_id: str, opts: RecoverOptions) -> list[Repair]:
     """The teardown retry of one terminal run (``reconcile`` only)."""
     with Store.open(root, now=opts.now) as store:
@@ -1021,5 +1054,6 @@ __all__ = [
     "Repair",
     "recover_run",
     "retry_teardown",
+    "retry_throwaway",
     "sweep_prompt_files",
 ]
