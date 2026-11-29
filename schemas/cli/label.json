@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "review-run/cli/label.json",
+  "title": "review-run label add|remove --json",
+  "description": "The run after label add or label remove (its labels field shows the multiset in stored order; with dry_run as stored), what the command did and what it skipped. A no-op is a success with changed false. A done or failed run is refused (exit 20, reason run_terminal) and prints the error envelope instead.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "run": {
+      "$ref": "../defs.json#/$defs/run"
+    },
+    "action": {
+      "enum": [
+        "add",
+        "remove"
+      ]
+    },
+    "changed": {
+      "type": "boolean",
+      "description": "true exactly when applied is not empty and this was not a dry run."
+    },
+    "applied": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/label"
+      },
+      "maxItems": 60,
+      "description": "The labels that took effect (with dry_run: that would take effect), in argument order, each once."
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/label"
+      },
+      "maxItems": 60,
+      "description": "The labels that needed no change: already present for add, already absent for remove; in argument order, each once."
+    },
+    "dry_run": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run",
+    "action",
+    "changed",
+    "applied",
+    "skipped",
+    "dry_run"
+  ]
+}
