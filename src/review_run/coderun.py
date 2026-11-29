@@ -4,15 +4,18 @@
 removes it on every path out (a returned result, a skip, any exception, a signal), then records
 the outcome. Only the lifecycle lives here; what runs in the throwaway is the runner's business:
 
-* TODO(#33): the bubblewrap profile and the sandbox check (``sandbox_unavailable``,
-  ``sandbox_unsupported``, ``sandbox_failed``, ``ro_bind_refused``).
+* The sandbox check and profile (``sandbox``, #33): the ``required`` / ``preferred`` / ``off``
+  decision and the skips ``sandbox_unavailable``, ``sandbox_unsupported`` and ``ro_bind_refused``
+  are made here before the runner is called, which receives the ready ``SandboxPlan``
+  (argv, environment, descriptors). TODO(#34): ``sandbox_failed`` (bwrap started but failed before
+  the command ran) belongs to the runner.
 * TODO(#34): the runner itself (argv-only command, environment, limits, process tree).
 * TODO(#35): the output descriptor, the sanitizer, ``code-run.txt`` and ``code-run.json`` for a
   command that ran. This step writes ``code-run.json`` for a skip; the runner of the flow writes
   the ``not_configured`` file (``not_configured_doc``) for a repo without ``run_pr_code``.
 
 Until those land the default runner (``unimplemented_runner``) reports the step as
-``skipped(sandbox_unavailable)`` whatever ``sandbox`` says: no command ever runs, the prompt tells
+``skipped(sandbox_unavailable)`` even when the sandbox decision was positive: no command ever runs, the prompt tells
 the session that no test output exists, and the run no longer ends ``internal`` for a missing
 ``code-run.json``. The throwaway is still created and removed, so the lifecycle is exercised.
 
@@ -29,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import signals
+from . import sandbox, signals
 from .audit import FINALIZER_ACTOR, AuditWriter, Caller, LogWriter
 from .errors import ReviewRunError
 from .fsmodes import write_private_file
@@ -57,6 +60,7 @@ class RunContext:
     config: Mapping[str, Any]
     run_dir: Path
     run_id: str
+    sandbox: sandbox.SandboxPlan | None = None  # the profile; its descriptors close after the call
 
 
 class CodeRunner(Protocol):
@@ -109,6 +113,8 @@ class StepDeps:
     caller: Caller
     run_dir: Path
     runner: CodeRunner = unimplemented_runner
+    probe: Callable[[], sandbox.Probe] | None = None  # None: ``sandbox.probe`` (looked up per call)
+    host_env: Mapping[str, str] | None = None  # review-run's environment (None: os.environ)
     sleep: Callable[[float], None] = time.sleep
 
 
@@ -260,7 +266,23 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
         failed(made.id if made is not None else None, exc)
         raise
     try:
-        result = deps.runner(RunContext(made, config, deps.run_dir, run.run_id))
+        try:
+            with sandbox.prepare(
+                config, str(made.path), probe_fn=deps.probe or sandbox.probe, host_env=deps.host_env
+            ) as plan:
+                result = deps.runner(RunContext(made, config, deps.run_dir, run.run_id, plan))
+                if result.kind == "ran" and plan.decision.lowered:
+                    deps.store.add_warning(run.run_id, "sandbox_lowered", lease=deps.lease)
+                    _note(
+                        deps,
+                        run.run_id,
+                        "warning",
+                        "the code run was not sandboxed (sandbox: preferred, none usable)",
+                        level="warn",
+                        code="sandbox_lowered",
+                    )
+        except sandbox.SandboxSkip as skip:
+            result = CodeRunInput.skipped(skip.reason)
         if result.kind == "skipped":
             assert result.reason is not None
             write_code_run_file(deps.run_dir, skipped_doc(result.reason))

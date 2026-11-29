@@ -291,6 +291,14 @@ def _bind_refusal(
     return None
 
 
+def ro_bind_refusal(given: str, real: str, env: Mapping[str, str] | None = None) -> str | None:
+    """The run-time check of one opened ``ro_binds`` entry (``real`` is the path of the opened
+    object, from ``/proc/self/fd``): the same refusals as at load, evaluated afresh. A credential
+    location that does not exist still counts (the stricter reading)."""
+    homes = _homes(env)
+    return _bind_refusal(given, real, homes, _credential_locations(homes, env), _state_dir(env))
+
+
 def check_ro_binds(
     paths: list[str], env: Mapping[str, str] | None = None
 ) -> tuple[list[str], list[Problem]]:

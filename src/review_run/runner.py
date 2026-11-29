@@ -462,7 +462,7 @@ class _Flow(SessionFlow):
         self.note("phase_change", "phase code_run", phase="code_run")
         self.note(
             "warning",
-            "run_pr_code is configured but the sandbox is not implemented yet",
+            "run_pr_code is configured but the code runner is not implemented yet",
             level="warn",
             code="code_run_pending",
         )
