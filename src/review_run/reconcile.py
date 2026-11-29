@@ -21,7 +21,6 @@ writes nothing and reports what it would change. It never signals a process or s
 
 Seams, each with its owner:
 
-* TODO(#30): label recovery of a run that died before storing its agent (``recovery``).
 * TODO(#32): removal of leaked throwaways (``throwaway_removed``, ``throwaway_leaked``).
 """
 

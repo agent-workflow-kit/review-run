@@ -10,8 +10,8 @@ Beyond the finalize check, ``refresh_run`` applies the repairs of ``recovery`` t
 the runner check (``runner_lost``), adoption of an agent from ``launch.json``, and, for ``show``,
 the ``agent_gone`` and ``escalation_ttl`` expiry of an ``escalated`` run. A gateway failure leaves
 the row unchanged, except a missing agent-spawn, which is ``tool_missing`` (so ``wait`` without
-``--timeout`` does not poll forever). Label recovery of a run that died before storing its agent
-is TODO(#30).
+``--timeout`` does not poll forever). ``recovery`` also does the label recovery of a run that died
+before storing its agent (#30).
 
 Seams, each with its owner:
 

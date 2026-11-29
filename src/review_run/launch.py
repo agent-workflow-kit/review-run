@@ -689,24 +689,56 @@ def parked_verdict(
     return "owned"
 
 
+def show_parked(
+    agent_id: str,
+    *,
+    run_id: str,
+    pr: str,
+    repo: str,
+    csession_id: str | None,
+    no_liveness: bool = False,
+) -> tuple[Literal["owned", "gone", "mismatch", "live", "failed"], dict[str, Any] | None]:
+    """``agent-spawn show`` and the ownership check, with the document that was read (``None``
+    unless the verdict is ``owned``, ``mismatch`` or ``live``). ``no_liveness`` adds
+    ``--no-liveness`` (a dry run: agent-spawn then records nothing)."""
+    if not _AGENT_ID.match(agent_id):
+        raise ValueError("not an agent id")
+    argv = ["agent-spawn", "show", agent_id, "--json"]
+    if no_liveness:
+        argv.append("--no-liveness")
+    try:
+        shown = gateway.run(argv, timeout=SHOW_TIMEOUT)
+    except gateway.GatewayError:
+        return "failed", None
+    doc = parse_document(shown.stdout)
+    if shown.returncode == 10:
+        return "gone", None
+    if shown.returncode != 0 or doc is None:
+        return "failed", None
+    verdict = parked_verdict(doc, run_id=run_id, pr=pr, repo=repo, csession_id=csession_id)
+    return verdict, None if verdict == "gone" else doc
+
+
 def check_parked(
-    agent_id: str, *, run_id: str, pr: str, repo: str, csession_id: str | None
+    agent_id: str,
+    *,
+    run_id: str,
+    pr: str,
+    repo: str,
+    csession_id: str | None,
+    no_liveness: bool = False,
 ) -> Literal["owned", "gone", "mismatch", "live", "failed"]:
     """``agent-spawn show`` and the ownership check (the first half of ``teardown_parked``):
     ``owned`` (parked, this run's: may be torn down), ``gone`` (unknown or torn down),
     ``mismatch`` (not this run's: never touched), ``live`` or ``failed`` (``show`` failed)."""
-    if not _AGENT_ID.match(agent_id):
-        raise ValueError("not an agent id")
-    try:
-        shown = gateway.run(["agent-spawn", "show", agent_id, "--json"], timeout=SHOW_TIMEOUT)
-    except gateway.GatewayError:
-        return "failed"
-    doc = parse_document(shown.stdout)
-    if shown.returncode == 10:
-        return "gone"
-    if shown.returncode != 0 or doc is None:
-        return "failed"
-    return parked_verdict(doc, run_id=run_id, pr=pr, repo=repo, csession_id=csession_id)
+    return show_parked(
+        agent_id,
+        run_id=run_id,
+        pr=pr,
+        repo=repo,
+        csession_id=csession_id,
+        no_liveness=no_liveness,
+    )[0]
 
 
 def teardown_owned(agent_id: str, *, actor: str | None = None) -> Teardown:
