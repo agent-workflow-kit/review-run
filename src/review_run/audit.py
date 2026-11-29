@@ -55,7 +55,7 @@ MAX_DEPTH: Final = 32
 
 Clock = Callable[[], dt.datetime]
 Level = Literal["debug", "info", "warn", "error"]
-Action = Literal["run", "resume", "cancel", "finalize", "code_run", "teardown", "prune"]
+Action = Literal["run", "resume", "cancel", "finalize", "code_run", "teardown", "prune", "label"]
 
 _TS_RE: Final = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z", re.ASCII
@@ -176,6 +176,7 @@ _INPUT_KEYS: Final[dict[str, frozenset[str]]] = {
     "code_run": frozenset({"throwaway_id", "argv_sha256", "sandbox"}),
     "teardown": frozenset({"agent_id"}),
     "prune": frozenset({"older_than"}),
+    "label": frozenset({"op", "labels"}),
 }
 _RESULT_KEYS: Final[dict[str, frozenset[str]]] = {
     "run": _OUTCOME,
@@ -185,6 +186,7 @@ _RESULT_KEYS: Final[dict[str, frozenset[str]]] = {
     "code_run": frozenset({"status", "reason"}),
     "teardown": frozenset({"status"}),
     "prune": frozenset({"status", "deleted_runs"}),
+    "label": frozenset({"status", "applied"}),
 }
 _RECORD_KEYS: Final = frozenset(
     {
@@ -357,6 +359,18 @@ def _check_inputs_result(action: str, inputs: Mapping[str, Any], result: Mapping
     elif action == "teardown":
         _agent_id(inputs["agent_id"])
         _one_of(result["status"], frozenset({"done", "failed"}), "result.status")
+    elif action == "label":
+        _one_of(inputs["op"], frozenset({"add", "remove"}), "op")
+        labels = inputs["labels"]
+        if not isinstance(labels, list) or not 1 <= len(labels) <= 60:
+            raise ValueError("label inputs are a list of 1 to 60 labels")
+        for item in labels:
+            _pattern(item, _LABEL_RE, "label")
+        if result["status"] != "done":
+            raise ValueError("a label result is done")
+        applied = result["applied"]
+        if not _is_int(applied) or applied != len(labels):
+            raise ValueError("applied is the number of labels")
     else:  # prune
         _pattern(inputs["older_than"], _DURATION_RE, "older_than")
         if result["status"] != "done":
