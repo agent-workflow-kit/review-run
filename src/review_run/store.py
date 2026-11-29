@@ -377,6 +377,17 @@ LEAKED_THROWAWAY_SQL = (
 )
 
 
+# A row is listed only when its key is cursor-valid (fixed-width created_at that is a real
+# calendar time, a run id of the grammar), so the last key read can always be a cursor.
+_KEY_VALID_SQL = (
+    "(created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]"
+    ":[0-9][0-9].[0-9][0-9][0-9]Z'"
+    " AND created_at >= '0001-01-01T00:00:00.000Z'"
+    " AND strftime('%Y-%m-%dT%H:%M:%S', substr(created_at, 1, 19)) = substr(created_at, 1, 19)"
+    " AND run_id GLOB 'rr-[a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7]')"
+)
+
+
 def _connect_read_only(path: Path, *, timeout: float) -> sqlite3.Connection:
     """Open ``path`` read-only, creating nothing (the caller has checked the file).
 
@@ -385,7 +396,10 @@ def _connect_read_only(path: Path, *, timeout: float) -> sqlite3.Connection:
     be live or crashed) they are already there, so ``mode=ro`` is used. A writer that starts
     between the check and the open is the one residual race of the immutable case.
     """
-    escaped = str(path).replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    # a leading "//" would read as a URI authority: one slash, then the rest
+    escaped = (
+        ("/" + str(path).lstrip("/")).replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    )
     quiet = not any(os.path.lexists(f"{path}{suffix}") for suffix in ("-wal", "-shm"))
     flags = "mode=ro&immutable=1" if quiet else "mode=ro"
     return sqlite3.connect(f"file:{escaped}?{flags}", uri=True, timeout=timeout)
@@ -755,26 +769,14 @@ class Store:
         )
         return [run_id for run_id, _ in keys], more
 
-    def list_run_keys(
-        self,
-        *,
-        states: Sequence[str] = (),
-        pr: str | None = None,
-        repo: str | None = None,
-        labels: Sequence[str] = (),
-        head: str | None = None,
-        since: str | None = None,
-        after: tuple[str, str] | None = None,
-        limit: int = 100,
-    ) -> tuple[list[tuple[str, str]], bool]:
-        """``(run id, created_at)`` newest first (``created_at`` descending, then run id
-        ascending: a total order, since both never change), filters ANDed.
-
-        ``labels`` entries are ``k=v`` (exact pair) or ``k`` (any value); ``head`` matches
-        ``head_sha`` or the anchor's head; ``since`` is a ``format_time`` string; ``after`` is a
-        ``(created_at, run id)`` key: only runs strictly after it in this order are returned (the
-        run need not exist). Read-only. Returns the keys and whether more than ``limit`` matched.
-        """
+    @staticmethod
+    def _filter_clauses(
+        states: Sequence[str],
+        pr: str | None,
+        repo: str | None,
+        labels: Sequence[str],
+        head: str | None,
+    ) -> tuple[list[str], list[Any]]:
         where: list[str] = []
         args: list[Any] = []
         if states:
@@ -806,13 +808,57 @@ class Store:
                 " THEN json_extract(anchor, '$.head_sha') END = ?)"
             )
             args.extend((head, head))
+        return where, args
+
+    def count_unlistable_runs(
+        self,
+        *,
+        states: Sequence[str] = (),
+        pr: str | None = None,
+        repo: str | None = None,
+        labels: Sequence[str] = (),
+        head: str | None = None,
+    ) -> int:
+        """Rows matching the filters that ``list_run_keys`` leaves out because their key is not
+        cursor-valid (for the "skipped N unreadable run(s)" line). Read-only."""
+        where, args = self._filter_clauses(states, pr, repo, labels, head)
+        where.append(f"NOT {_KEY_VALID_SQL}")
+        with self._lenient():
+            row = self._conn.execute(
+                f"SELECT COUNT(*) FROM runs WHERE {' AND '.join(where)}",  # noqa: S608
+                args,
+            ).fetchone()
+        return int(row[0])
+
+    def list_run_keys(
+        self,
+        *,
+        states: Sequence[str] = (),
+        pr: str | None = None,
+        repo: str | None = None,
+        labels: Sequence[str] = (),
+        head: str | None = None,
+        since: str | None = None,
+        after: tuple[str, str] | None = None,
+        limit: int = 100,
+    ) -> tuple[list[tuple[str, str]], bool]:
+        """``(run id, created_at)`` newest first (``created_at`` descending, then run id
+        ascending: a total order, since both never change), filters ANDed.
+
+        ``labels`` entries are ``k=v`` (exact pair) or ``k`` (any value); ``head`` matches
+        ``head_sha`` or the anchor's head; ``since`` is a ``format_time`` string; ``after`` is a
+        ``(created_at, run id)`` key: only runs strictly after it in this order are returned (the
+        run need not exist). Read-only. Returns the keys and whether more than ``limit`` matched.
+        """
+        where, args = self._filter_clauses(states, pr, repo, labels, head)
         if since is not None:
             where.append("created_at >= ?")
             args.append(since)
         if after is not None:
             where.append("(created_at < ? OR (created_at = ? AND run_id > ?))")
             args.extend((after[0], after[0], after[1]))
-        clause = f" WHERE {' AND '.join(where)}" if where else ""
+        where.append(_KEY_VALID_SQL)
+        clause = f" WHERE {' AND '.join(where)}"
         with self._lenient():
             rows = self._conn.execute(
                 f"SELECT run_id, created_at FROM runs{clause}"  # noqa: S608

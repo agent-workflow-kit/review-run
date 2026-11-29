@@ -271,3 +271,32 @@ def test_a_cursor_is_not_a_filter_on_other_runs_of_the_same_millisecond(
     ids = [make(store) for _ in range(3)]  # one created_at; order is by run id ascending
     doc = page(capsys, "--cursor", f"2026-01-01T12:00:00.000Z,{ids[0]}")
     assert [r["run_id"] for r in doc["runs"]] == ids[1:]
+
+
+def test_rows_without_a_cursor_valid_key_never_break_a_limit_one_walk(
+    store: Store, clock: Clock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    valid = populate(store, clock, [1, 1, 1])
+    other = make(store)
+    store._conn.execute("PRAGMA ignore_check_constraints = ON")
+    store._conn.execute("UPDATE runs SET created_at = 'zzz' WHERE run_id = ?", (other,))
+    store._conn.execute("INSERT INTO ids (run_id, reserved_at) VALUES ('rr-BAD', 'x')")
+    store._conn.execute(
+        "INSERT INTO runs (run_id, pr, repo, head_sha, state, phase, mode, skill, created_at)"
+        " VALUES ('rr-BAD', 'host/o/r#1', 'host/o/r', ?, 'running', 'prefetch', 'headless', 's',"
+        " '2099-01-01T00:00:00.000Z')",
+        (HEAD,),
+    )
+    store._conn.execute("PRAGMA ignore_check_constraints = OFF")
+    seen: list[str] = []
+    cursor: str | None = None
+    for _ in range(20):
+        args = ["--limit", "1"] + (["--cursor", cursor] if cursor else [])
+        doc = page(capsys, *args)
+        assert (doc["next_cursor"] is not None) == doc["truncated"]
+        seen += [r["run_id"] for r in doc["runs"]]
+        cursor = doc["next_cursor"]
+        if cursor is None:
+            break
+    assert sorted(seen) == sorted(valid)
+    assert len(seen) == len(set(seen))

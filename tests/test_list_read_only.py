@@ -274,3 +274,15 @@ def _no_leftover(root: Path) -> Iterator[None]:
     yield
     if root.exists() and not os.access(root, os.W_OK):
         os.chmod(root, 0o700)
+
+
+def test_a_state_root_with_a_leading_double_slash_can_be_read(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    populate(root)
+    state_home = os.environ["XDG_STATE_HOME"]
+    monkeypatch.setenv("XDG_STATE_HOME", "/" + state_home)
+    assert str(default_state_root()).startswith("//")
+    res = ro(capsys)
+    assert res.code == 0, res.out
+    assert len(res.envelope()["runs"]) == 3
