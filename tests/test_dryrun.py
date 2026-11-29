@@ -395,9 +395,30 @@ def test_a_second_sigterm_during_the_scratch_removal_does_not_interrupt_it(
 # -- the code run, the guidelines and the real run's numbers ---------------------------------------
 
 
-def test_a_configured_code_run_reports_an_unknown_probe_and_no_skip(world: World, cli) -> None:  # type: ignore[no-untyped-def]
-    world.config_text += "repos:\n  github.com/o/r:\n    run_pr_code:\n      command: [x]\n"
+CODE = "repos:\n  github.com/o/r:\n    run_pr_code:\n      command: [x]\n"
+
+
+def with_bwrap(
+    world: World, monkeypatch: pytest.MonkeyPatch, config: str = CODE, **scenario: Any
+) -> str:
+    """A configured code run and a fake ``bwrap`` on the PATH; returns its path."""
+    path = world.fb.install_bwrap(**scenario)
+    monkeypatch.setenv("PATH", str(world.fb.bin))
+    world.config_text += config
     world.config()
+    return path
+
+
+def bwrap_calls(world: World) -> list[Any]:
+    return [c for c in world.fb.all_calls() if c.tool == "bwrap"]
+
+
+def test_a_usable_bwrap_gives_an_ok_probe_no_skip_and_a_bwrap_tool(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    path = with_bwrap(world, monkeypatch)
     res = cli("--json", "run", PR_URL, "--dry-run")
     assert res.code == 0, res.err
     doc = res.envelope()
@@ -405,9 +426,189 @@ def test_a_configured_code_run_reports_an_unknown_probe_and_no_skip(world: World
     assert doc["code_run_plan"] == {
         "configured": True,
         "sandbox": "required",
-        "sandbox_probe": "unknown",
+        "sandbox_probe": "ok",
         "would_skip": None,
     }
+    assert {"name": "bwrap", "path": path, "version": "0.10.0"} in doc["tools"]
+    calls = [c.argv for c in bwrap_calls(world)]
+    assert len(calls) == 3 and calls[0] == ["--version"] and calls[1] == ["--help"]
+    assert calls[2][-2:] == ["--", "true"]  # the probe's three calls and nothing else
+    assert not list((state_root(world) / "tmp").iterdir())  # the scratch directory is gone
+    assert not (state_root(world) / "audit.jsonl").exists()
+    assert list((state_root(world) / "runs").iterdir()) == []  # no run directory
+
+
+def test_an_unusable_bwrap_would_skip_a_required_run_with_sandbox_unavailable(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    path = with_bwrap(world, monkeypatch, usable=False)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["sandbox_probe"] == "unavailable"
+    assert doc["code_run_plan"]["would_skip"] == "sandbox_unavailable"
+    assert {"name": "bwrap", "path": path, "version": "0.10.0"} in doc["tools"]
+    assert doc["would_exit"] == 0  # a skipped code run never fails the run
+
+
+def test_no_bwrap_at_all_is_unavailable_with_a_null_tool(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    monkeypatch.setenv("PATH", str(world.fb.bin))
+    world.config_text += CODE
+    world.config()
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["sandbox_probe"] == "unavailable"
+    assert doc["code_run_plan"]["would_skip"] == "sandbox_unavailable"
+    assert {"name": "bwrap", "path": None, "version": None} in doc["tools"]
+
+
+def test_preferred_with_no_sandbox_would_not_skip(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    with_bwrap(world, monkeypatch, CODE + "      sandbox: preferred\n", usable=False)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["sandbox"] == "preferred"
+    assert doc["code_run_plan"]["sandbox_probe"] == "unavailable"
+    assert doc["code_run_plan"]["would_skip"] is None
+
+
+def test_sandbox_off_never_probes(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    with_bwrap(world, monkeypatch, CODE + "      sandbox: off\n")
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"] == {
+        "configured": True,
+        "sandbox": "off",
+        "sandbox_probe": "not_applicable",
+        "would_skip": None,
+    }
+    assert bwrap_calls(world) == [] and doc["tools"] == []
+
+
+def test_a_non_linux_host_is_unsupported(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    from review_run import sandbox
+
+    with_bwrap(world, monkeypatch)
+    monkeypatch.setattr(sandbox.sys, "platform", "darwin")
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["sandbox_probe"] == "unsupported"
+    assert doc["code_run_plan"]["would_skip"] == "sandbox_unsupported"
+    assert bwrap_calls(world) == [] and doc["tools"] == []
+
+
+def test_ro_binds_are_checked_as_a_real_run_does_and_closed_at_once(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,  # type: ignore[no-untyped-def]
+) -> None:
+    """The config accepts the entry; ``sandbox.open_ro_binds`` (the real run's check) is the judge,
+    called with the configured entries and the host environment; what it opens is closed."""
+    from review_run import sandbox
+
+    entry = tmp_path / "bind"
+    entry.mkdir()
+    with_bwrap(world, monkeypatch, CODE + f"      ro_binds: [{entry}]\n")
+    opened: list[sandbox.OpenedBinds] = []
+    real = sandbox.open_ro_binds
+
+    def spy(entries: Any, host_env: Any = None, workdir: Any = None) -> Any:
+        opened.append(real(entries, host_env, workdir))
+        return opened[-1]
+
+    monkeypatch.setattr(sandbox, "open_ro_binds", spy)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    assert doc["code_run_plan"]["would_skip"] is None
+    assert len(opened) == 1 and opened[0].binds == []  # closed (the list is emptied by close)
+
+    def refuse(*a: Any, **k: Any) -> Any:
+        raise sandbox.RoBindRefused("refused location")
+
+    monkeypatch.setattr(sandbox, "open_ro_binds", refuse)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["sandbox_probe"] == "ok"
+    assert doc["code_run_plan"]["would_skip"] == "ro_bind_refused"
+
+
+def test_an_unusable_sandbox_hides_no_ro_bind_check(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,  # type: ignore[no-untyped-def]
+) -> None:
+    """``preferred`` with no sandbox runs unsandboxed: no bind is opened, so none can refuse."""
+    from review_run import sandbox
+
+    entry = tmp_path / "bind"
+    entry.mkdir()
+    with_bwrap(world, monkeypatch, CODE + f"      sandbox: preferred\n      ro_binds: [{entry}]\n",
+               usable=False)  # fmt: skip
+
+    def refuse(*a: Any, **k: Any) -> Any:
+        raise AssertionError("opened")
+
+    monkeypatch.setattr(sandbox, "open_ro_binds", refuse)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    assert doc["code_run_plan"]["would_skip"] is None
+
+
+def test_the_dry_run_and_a_real_run_agree_on_the_sandbox_skip(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    """One decision function: each probe outcome gives the reason ``sandbox.decide`` gives."""
+    from review_run import sandbox
+
+    with_bwrap(world, monkeypatch)
+    for found in (sandbox.Probe("ok", "/x/bwrap", "0.10.0"), sandbox.Probe("unavailable"),
+                  sandbox.Probe("unsupported")):  # fmt: skip
+        monkeypatch.setattr(sandbox, "probe", lambda *a, _f=found, **k: _f)
+        doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+        try:
+            sandbox.decide("required", lambda _f=found: _f)
+            expected = None
+        except sandbox.SandboxSkip as skip:
+            expected = skip.reason
+        assert doc["code_run_plan"]["would_skip"] == expected
+
+
+def test_a_probe_crash_is_internal_and_unknown(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    from review_run import sandbox
+
+    with_bwrap(world, monkeypatch)
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise OSError("boom")
+
+    monkeypatch.setattr(sandbox, "probe", boom)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["would_fail"] == ["internal"] and doc["would_exit"] == 12
+    assert doc["code_run_plan"]["sandbox_probe"] == "unknown"
+    assert doc["code_run_plan"]["would_skip"] is None
 
 
 def test_the_dry_run_knows_a_missing_wtctl_and_a_full_leak_cap(world: World, cli) -> None:  # type: ignore[no-untyped-def]
@@ -420,8 +621,8 @@ def test_the_dry_run_knows_a_missing_wtctl_and_a_full_leak_cap(world: World, cli
     world.router.missing.add("wtctl")
     doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
     validate_against("cli/run-dry-run.json", doc)
-    assert doc["code_run_plan"]["would_skip"] == "wtctl_missing"
-    assert doc["code_run_plan"]["sandbox_probe"] == "unknown"  # the probe stays TODO(#41)
+    assert doc["code_run_plan"]["would_skip"] == "wtctl_missing"  # before the sandbox's reason
+    assert doc["code_run_plan"]["sandbox_probe"] == "unavailable"
     world.router.missing.clear()
     with Store.open(state_root(world)) as store:
         seed_leaks(store, 5, state="escalated")
@@ -438,11 +639,14 @@ def test_the_dry_run_knows_a_missing_wtctl_and_a_full_leak_cap(world: World, cli
     assert doc["code_run_plan"]["would_skip"] == "throwaway_leaks"
 
 
-def test_four_leaks_and_wtctl_present_would_not_skip(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+def test_four_leaks_and_wtctl_present_would_not_skip(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
     from tests.test_coderun import seed_leaks
 
-    world.config_text += "repos:\n  github.com/o/r:\n    run_pr_code:\n      command: [x]\n"
-    world.config()
+    with_bwrap(world, monkeypatch)
     with Store.open(state_root(world)) as store:
         seed_leaks(store, 4)
     doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
@@ -522,8 +726,7 @@ def test_a_store_error_in_the_leak_check_gives_no_would_skip(
 ) -> None:
     import sqlite3
 
-    world.config_text += "repos:\n  github.com/o/r:\n    run_pr_code:\n      command: [x]\n"
-    world.config()
+    with_bwrap(world, monkeypatch)
     with Store.open(state_root(world)):
         pass  # state.db exists
 
