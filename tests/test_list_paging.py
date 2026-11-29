@@ -1,4 +1,4 @@
-"""``list --cursor`` and ``next_cursor`` (interface.md, list, Paging; design D-37)."""
+"""``list --cursor`` and ``next_cursor`` (interface.md, list, Paging; design D-38)."""
 
 from __future__ import annotations
 

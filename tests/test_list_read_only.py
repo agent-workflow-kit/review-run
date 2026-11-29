@@ -1,4 +1,4 @@
-"""``list --read-only`` (interface.md, list; design D-39)."""
+"""``list --read-only`` (interface.md, list; design D-40)."""
 
 from __future__ import annotations
 

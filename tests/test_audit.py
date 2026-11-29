@@ -146,6 +146,14 @@ def golden_records(writer: AuditWriter) -> None:
         inputs={"older_than": "30d"},
         result={"status": "done", "deleted_runs": 3},
     )
+    writer.record(
+        "label",
+        caller=CALLER,
+        run_id=RUN,
+        pr=PR,
+        inputs={"op": "add", "labels": ["team=core", "tier=2"]},
+        result={"status": "done", "applied": 2},
+    )
 
 
 def normalize_attempts(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -178,6 +186,7 @@ def test_audit_goldens_one_record_per_action_and_pairs(root: Path, writer: Audit
         "code_run",
         "teardown",
         "prune",
+        "label",
     }
     check_jsonl_golden("audit.jsonl", "audit.json", records)
     # a pair shares its attempt_id; the opening half has result.status attempted
@@ -562,14 +571,14 @@ def test_export_command_prints_audit_and_log_without_an_envelope(
     res = run_cli(capsys, "export")
     assert res.code == 0 and res.err == ""
     lines = res.out.splitlines()
-    assert len(lines) == 12
+    assert len(lines) == 13
     for line in lines:
         validate_against("audit.json", json.loads(line))
     res = run_cli(capsys, "export", "--log")
     (line,) = res.out.splitlines()
     validate_against("log.json", json.loads(line))
     assert run_cli(capsys, "export", "--since", "1h").out == ""  # the golden clock is 2026-01-01
-    assert len(run_cli(capsys, "export", "--since", "2025-01-01T00:00:00Z").out.splitlines()) == 12
+    assert len(run_cli(capsys, "export", "--since", "2025-01-01T00:00:00Z").out.splitlines()) == 13
     assert run_cli(capsys, "export", "--since", "bogus").code == 2
 
 

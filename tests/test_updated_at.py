@@ -1,4 +1,4 @@
-"""``updated_at`` on the run (schema version 3; interface.md, Run object; design D-38)."""
+"""``updated_at`` on the run (schema version 3; interface.md, Run object; design D-39)."""
 
 from __future__ import annotations
 
@@ -267,3 +267,41 @@ def test_the_column_is_added_without_rewriting_rows(tmp_path: Path) -> None:
     conn = sqlite3.connect(root / "state.db")
     assert "updated_at" in {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
     conn.close()
+
+
+@pytest.mark.parametrize("live_state", ["running", "escalated"])
+def test_label_add_and_remove_advance_updated_at_strictly(tmp_path: Path, live_state: str) -> None:
+    from review_run.audit import Caller
+    from review_run.labels import LabelOptions, change_labels
+
+    root = tmp_path / "state"
+    clock = Clock()
+    with Store.open(root, now=clock) as s:
+        run_id = make(s)
+        if live_state == "escalated":
+            with s.transaction() as conn:
+                conn.execute(
+                    "UPDATE runs SET state = 'escalated', phase = NULL, reason = 'needs_input',"
+                    " exit_code = 13, escalated_at = ? WHERE run_id = ?",
+                    (format_time(START), run_id),
+                )
+        before = stamp(s, run_id)
+    options = LabelOptions(Caller("human:tester", "flag", False), now=clock)
+
+    added = change_labels(root, run_id, "add", ["k=v"], options)
+    with Store.open(root, now=clock) as s:
+        after_add = stamp(s, run_id)
+    assert after_add > before
+    assert runs.run_object(added.run)["updated_at"] == after_add
+
+    removed = change_labels(root, run_id, "remove", ["k=v"], options)
+    with Store.open(root, now=clock) as s:
+        after_remove = stamp(s, run_id)
+    assert after_remove > after_add
+    assert runs.run_object(removed.run)["updated_at"] == after_remove
+
+    change_labels(root, run_id, "remove", ["k=v"], options)  # a no-op changes nothing
+    dry = change_labels(root, run_id, "add", ["x=y"], LabelOptions(options.caller, True, clock))
+    assert dry.dry_run
+    with Store.open(root, now=clock) as s:
+        assert stamp(s, run_id) == after_remove

@@ -22,6 +22,7 @@ from .cron import run_cron
 from .durations import DurationError, parse_duration, parse_since
 from .errors import DECISION_ID_RE, MAX_DECISION_IDS, PROG, ExitCode, ReviewRunError, printable
 from .fsmodes import apply_umask
+from .labels import LabelOptions, change_labels, render_label
 from .outcome import render_cancel, render_run
 from .preflight import RunRequest, plan_run
 from .prune import PruneOptions, resolve_retention
@@ -258,6 +259,14 @@ def _register_cancel(parser: argparse.ArgumentParser) -> None:
     _add_dry_run(parser)
 
 
+def _register_label(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("action", choices=("add", "remove"))
+    parser.add_argument("run")
+    parser.add_argument("labels", nargs="+", metavar="K=V")
+    _add_audit(parser)
+    _add_dry_run(parser)
+
+
 def _register_cron(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("action", choices=("install", "uninstall"))
     _add_dry_run(parser)
@@ -278,6 +287,7 @@ _COMMANDS: dict[str, tuple[str, Callable[[argparse.ArgumentParser], None]]] = {
     "reconcile": ("repair state against reality", _register_reconcile),
     "prune": ("delete old terminal runs", _register_prune),
     "cancel": ("end a run without an answer", _register_cancel),
+    "label": ("add or remove labels of a live run", _register_label),
     "cron": ("install or remove the crontab block", _register_cron),
     "export": ("print audit or log records", _register_export),
     "validate": ("check the config and the environment, read-only", lambda parser: None),
@@ -494,6 +504,25 @@ def _cancel(args: argparse.Namespace) -> int:
     return shown.code
 
 
+def _label(args: argparse.Namespace) -> int:
+    """``label add|remove``: change the labels of a live run (``labels.change_labels``); prints
+    ``{run, action, changed, applied, skipped, dry_run}`` and exits 0 whenever it printed, or
+    with the failure of the audit record after printing (as ``prune``)."""
+    caller = Caller.resolve(args.actor, stdin_tty=sys.stdin.isatty(), decision_ids=args.decision_id)
+    result = change_labels(
+        default_state_root(),
+        args.run,
+        args.action,
+        args.labels,
+        LabelOptions(caller=caller, dry_run=args.dry_run),
+    )
+    _write_stdout(render_label(result, as_json=args.json).text)
+    if result.audit_error is not None:
+        print(result.audit_error.human(), file=sys.stderr)
+        return result.audit_error.exit_code
+    return 0
+
+
 def _reconcile(args: argparse.Namespace) -> int:
     """``reconcile``: repair state against reality; exits 0 whatever the per-run results."""
     result = reconcile_state(
@@ -566,6 +595,7 @@ _HANDLERS: dict[str, Handler] = {
     "reconcile": _reconcile,
     "prune": _prune,
     "cancel": _cancel,
+    "label": _label,
     "cron": _cron,
     "export": _export,
     "validate": _validate,  # #55

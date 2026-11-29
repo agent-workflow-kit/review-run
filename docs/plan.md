@@ -43,6 +43,7 @@ Implements [interface.md](interface.md) and [design.md](design.md). Issues are e
 | `finalize` | 2 | artifact checks, normalization, meta derivation, teardown |
 | `hooks` | 2 | hook execution and payloads |
 | `plugin/` | 2 | bundled `review-pr` skill and permission profile |
+| `labels` | 3 | `label add` and `label remove`: one store transaction, the audit record (issue #50) |
 | `runs` | 3 | `resume`, `wait`, the refresh of `show`, `cancel`, `reconcile` (finalization by another process, expiry, the label recovery, outbox redelivery), `prune`, `cron` |
 | `coderun` | 4 | throwaway, sandboxed runner, output descriptor, removal (output through `sanitizer`) |
 
@@ -101,5 +102,5 @@ Implements [interface.md](interface.md) and [design.md](design.md). Issues are e
 
 - **0.x:** stages 0 to 6, released as the stages land (`feat` commits; no `!`).
 - **1.0 qualifies when:** the live suite passes against the current Claude Code; claude-session's `--no-implicit-done` and agent-spawn's pass-through have shipped and review-run's recovery test passes live; review-watch drives review-run on the author's machine end to end (headless, an escalated run resumed, a partial-coverage run); the macOS checklist is done for the non-code-run parts; the sandboxed code run has run against real repositories on Linux or WSL; a runner killed during a session is recovered by `reconcile`; the pinned tool inventory matches and a headless run with the bundled profile reports no `tools_unexpected`.
-- **1.x (additive):** a seccomp filter for the code-run sandbox; an `install_command` phase with a filtered network proxy; a macOS (Seatbelt) code-run sandbox; a TUI; label add and remove commands; feeding existing PR comments to the reviewer; additional bundled skills; optional multi-agent reviewing as a bundled alternative skill.
+- **1.x (additive):** `label add` and `label remove` (done, issue #50); a seccomp filter for the code-run sandbox; an `install_command` phase with a filtered network proxy; a macOS (Seatbelt) code-run sandbox; a TUI; feeding existing PR comments to the reviewer; additional bundled skills; optional multi-agent reviewing as a bundled alternative skill.
 - **2.0:** only for a breaking change to the review-draft contract, the `meta.review_run` shape, the exit codes or the run states.

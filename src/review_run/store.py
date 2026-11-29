@@ -1159,7 +1159,20 @@ class Store:
                 return False
             if warning is not None:
                 _append_warning(conn, run_id, warning, now)
+            held = [
+                f"{k}={v}"
+                for k, v in conn.execute(
+                    "SELECT key, value FROM labels WHERE run_id = ? ORDER BY position", (run_id,)
+                )
+            ]
             for event in events:
+                # a ``label`` change may have committed since the payload was built: the labels
+                # in the payload are those held in this transaction
+                payload = (
+                    {**event.payload, "labels": held}
+                    if "labels" in event.payload
+                    else event.payload
+                )
                 conn.execute(
                     "INSERT INTO events (event_id, run_id, hook, payload, audit, created_at)"
                     " VALUES (?, ?, ?, ?, ?, ?)",
@@ -1167,12 +1180,18 @@ class Store:
                         event.event_id,
                         run_id,
                         event.hook,
-                        json.dumps(event.payload),
+                        json.dumps(payload),
                         json.dumps(list(event.audit)),
                         now,
                     ),
                 )
             return True
+
+    def touch_run(self, conn: sqlite3.Connection, run_id: str) -> None:
+        """Advance ``updated_at`` only, inside the caller's transaction (for a change that lives
+        in a child table, such as the labels)."""
+        touch_sql, touch_args = touch(format_time(self._now()))
+        conn.execute(f"UPDATE runs SET {touch_sql} WHERE run_id = ?", (*touch_args, run_id))
 
     def add_warning(self, run_id: str, code: str, *, lease: Lease | None = None) -> None:
         """Append a closed warning code once (idempotent, race-safe); with ``lease`` the lease is

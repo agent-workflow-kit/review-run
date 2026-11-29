@@ -146,6 +146,7 @@ NO_RUN_REASONS: dict[str, tuple[str, int]] = {
     "unknown_host": ("refused", 20),
     "live": ("refused", 20),
     "not_escalated": ("refused", 20),
+    "run_terminal": ("refused", 20),
     "lower_refused": ("refused", 20),
     "tool_missing": ("failed", 12),
     "tool_too_old": ("failed", 12),
