@@ -16,13 +16,13 @@ fit, a write error) is the plan's ``would_fail`` ``["internal"]``, as a real run
 (exit 12) there. A SIGTERM unwinds (exit 143) so the scratch directory is still removed.
 
 The code-run plan runs the bubblewrap probe (read-only, through the gateway) and decides the
-sandbox skip with ``sandbox.decide``, the function a real run uses. ``tools`` lists ``bwrap``.
+sandbox skip with ``sandbox.decide``, the function a real run uses. ``tools`` lists the sibling
+tools steps 1 and 2 resolved, then ``bwrap`` (whatever ``would_skip`` is).
 """
 
 from __future__ import annotations
 
 import json
-import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -35,7 +35,7 @@ from .prefetch import PrefetchFailure
 from .preflight import PLACEHOLDER_RUN_ID, RunPlan, scratch_dir
 from .prompt import input_paths, write_prompt_files
 from .sanitizer import sanitize_inline
-from .store import Store
+from .store import Store, peek_leaked_throwaway_count
 from .throwaway import LEAK_LIMIT
 
 SCHEMA_VERSION = 1
@@ -49,16 +49,12 @@ _EMPTY_SIZES = {"files": 0, "diff_bytes": 0, "provided_bytes": 0, "provided_file
 
 
 def _store_skip(plan: RunPlan, root: Path) -> str | None:
-    """The skip reasons that come before the sandbox, in a real run's order: the leak cap (store
-    access that writes no run row or audit record, only when ``state.db`` exists; a
-    ``sqlite3.Error`` means unknown, so no reason) and a missing ``wtctl`` (found by preflight)."""
-    if (root / "state.db").exists():
-        try:
-            with Store.open(root) as store:
-                if store.leaked_throwaway_count() >= LEAK_LIMIT:
-                    return "throwaway_leaks"
-        except sqlite3.Error:  # an unreadable store: the leak count is unknown, not a skip
-            return None
+    """The skip reasons that come before the sandbox, in a real run's order: the leak cap (read
+    through a read-only connection that creates, migrates and chmods nothing; an unreadable or
+    older store gives no reason, an unsafe or newer one is the command's error) and a missing
+    ``wtctl`` (found by preflight)."""
+    if peek_leaked_throwaway_count(root) >= LEAK_LIMIT:
+        return "throwaway_leaks"
     return "wtctl_missing" if plan.wtctl_missing else None
 
 
@@ -92,7 +88,7 @@ def _sandbox_facts(
 def code_run_plan(
     plan: RunPlan, root: Path, host_env: Mapping[str, str] | None = None
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """What the code-run step would do, and the ``tools`` found on the way (``bwrap``): the
+    """What the code-run step would do, and the ``bwrap`` tool found on the way: the
     bubblewrap probe (read-only: ``--version``, ``--help`` and a trial of the profile around
     ``true``, all through the gateway; not run for ``sandbox: off``, as a real run does not probe
     then) and the first skip reason in a real run's order: ``throwaway_leaks``, ``wtctl_missing``,
@@ -193,8 +189,11 @@ def build_plan(
         would_fail = ["internal"]
     try:
         code_plan, tools = code_run_plan(plan, root, host_env)
+    except ReviewRunError:
+        raise  # state_unsafe, schema_newer: the command's error envelope, not a plan outcome
     except Exception:  # a real run ends ``internal`` here too; its facts are then unknown
-        would_fail.append("internal")
+        if "internal" not in would_fail:
+            would_fail.append("internal")
         code_plan, tools = _unknown_code_run_plan(plan), []
     would_exit = ExitCode.FAILED if would_fail else ExitCode.OK
     return {
@@ -209,7 +208,8 @@ def build_plan(
         "settings": plan.settings.document()["settings"],
         "launch_argv": argv,
         "plugin_dirs": list(plan.settings.plugin_dirs),
-        "tools": tools,  # TODO(#41): the sibling tools (forgectl, ...) beside bwrap
+        "tools": [{"name": t.name, "path": t.path, "version": t.version} for t in plan.tools]
+        + tools,
         "manifest": manifest_json,
         "coverage_preview": coverage,
         "sizes": sizes,
