@@ -149,7 +149,7 @@
           "type": "integer",
           "minimum": 1,
           "default": 8388608,
-          "description": "The PR's whole diff above this fails the run (too_large)."
+          "description": "The PR's whole diff above this fails the run (too_large). The cap applies per stream; a ceiling above about 58 MiB (cap = ceiling * 6 + 1 MiB, clamped at 64 MiB) cannot be fully honoured, because a larger diff fails too_large/hard_ceiling at the 64 MiB stream cap; a larger ceiling never admits a larger diff."
         },
         "max_artifact_bytes": {
           "type": "integer",
@@ -359,7 +359,7 @@
                 "hard_ceiling_bytes": {
                   "type": "integer",
                   "minimum": 1,
-                  "description": "The PR's whole diff above this fails the run (too_large)."
+                  "description": "The PR's whole diff above this fails the run (too_large). The cap applies per stream; a ceiling above about 58 MiB (cap = ceiling * 6 + 1 MiB, clamped at 64 MiB) cannot be fully honoured, because a larger diff fails too_large/hard_ceiling at the 64 MiB stream cap; a larger ceiling never admits a larger diff."
                 },
                 "max_artifact_bytes": {
                   "type": "integer",

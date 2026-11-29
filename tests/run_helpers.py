@@ -62,6 +62,7 @@ class Routed:
         term_grace: float = 0.0,
         on_start: OnStart | None = None,
         signal_stop: gw.SignalStop | None = None,
+        max_output_bytes: int | None = None,
     ) -> CompletedRun:
         self.calls.append(tuple(argv))
         self.stops.append((tuple(argv), signal_stop, term_grace))
@@ -95,6 +96,7 @@ class Routed:
             cwd=str(self.fb.dir),
             term_grace=term_grace,
             signal_stop=signal_stop,
+            max_output_bytes=max_output_bytes,
             on_start=started if (on_start is not None or hook is not None) else None,
         )
 

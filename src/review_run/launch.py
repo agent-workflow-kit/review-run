@@ -33,7 +33,8 @@ from typing import Any, Final, Literal
 from . import gateway
 from .durations import DurationError, parse_duration
 from .errors import ReviewRunError
-from .settings import RunSettings, launch_flags, resume_flags, strict_finite_json
+from .prefetch import strict_json
+from .settings import RunSettings, launch_flags, resume_flags
 
 RESULT_MAX_BYTES: Final = 1024 * 1024
 LAUNCH_TERM_GRACE: Final = 60.0  # a signaled launcher gets SIGTERM, then this long (never SIGKILL)
@@ -212,7 +213,7 @@ def read_result_file(path: Path | str) -> dict[str, Any] | None:
 def parse_document(text: str) -> dict[str, Any] | None:
     """Strict, finite JSON object, or ``None``."""
     try:
-        doc = strict_finite_json(text)
+        doc = strict_json(text)
     except (ValueError, RecursionError):
         return None
     return doc if isinstance(doc, dict) else None

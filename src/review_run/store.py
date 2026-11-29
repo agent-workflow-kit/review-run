@@ -14,8 +14,8 @@ Rules this module enforces:
   the stored row. Terminal writers must also hold the run's lease.
 * Migrations are additive only; a database newer than this code is ``schema_newer`` (exit 12).
 
-TODO(#6): the state root is a parameter; ``default_state_root`` follows the XDG rule of
-interface.md, Files, until config provides it.
+The state root is a parameter; ``default_state_root`` follows the XDG rule of interface.md,
+Files. The config has no state-root key.
 """
 
 from __future__ import annotations
