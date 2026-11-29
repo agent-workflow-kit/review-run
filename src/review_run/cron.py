@@ -154,18 +154,21 @@ def _refuse_unsafe_directory(path: str, what: str) -> None:
         euid = _geteuid()
         if leaf.st_uid != 0 and (euid == 0 or leaf.st_uid != euid):
             raise _Unsafe(f"{what} is not owned by root or the installing user")
-    current = path
-    while True:
-        try:
-            mode = _stat(current).st_mode
-        except OSError:
-            mode = 0
-        if mode & 0o002 and not mode & stat.S_ISVTX:
-            raise _Unsafe(f"{what} or a directory above it is writable by everyone")
-        parent = os.path.dirname(current)
-        if parent == current:
-            return
-        current = parent
+    # Both the lexical chain and the resolved one: a symlinked directory is reached through
+    # the ancestors of its target as well.
+    for start in dict.fromkeys((path, os.path.realpath(path))):
+        current = start
+        while True:
+            try:
+                mode = _stat(current).st_mode
+            except OSError:
+                mode = 0
+            if mode & 0o002 and not mode & stat.S_ISVTX:
+                raise _Unsafe(f"{what} or a directory above it is writable by everyone")
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
 
 
 def _absolute_only(path_env: str) -> str:

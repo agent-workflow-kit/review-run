@@ -368,6 +368,31 @@ def test_directory_under_world_writable_parent_without_sticky_refused(
     assert exc.value.details == {"kind": "unsafe_value"}
 
 
+def test_symlinked_directory_under_world_writable_real_parent_refused(
+    fc: FakeCrontab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_parent = tmp_path / "real_parent"
+    real_parent.mkdir()
+    target = make_tool(real_parent / "tools")
+    real_parent.chmod(0o777)
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    monkeypatch.setenv("PATH", f"{fc.bin}:{link}")
+    with pytest.raises(ReviewRunError) as exc:
+        cron.run_cron("install", dry_run=False)
+    assert exc.value.details == {"kind": "unsafe_value"}
+
+
+def test_symlinked_directory_to_safe_directory_is_allowed(
+    fc: FakeCrontab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_home: Path
+) -> None:
+    target = make_tool(tmp_path / "real_tools")
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    monkeypatch.setenv("PATH", f"{fc.bin}:{link}")
+    assert f":{link}:" in cron.run_cron("install", dry_run=True).block[1]
+
+
 def test_sticky_world_writable_parent_is_allowed(
     fc: FakeCrontab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_home: Path
 ) -> None:
