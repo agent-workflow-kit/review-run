@@ -321,14 +321,23 @@ def _variants(value: str) -> set[str]:
     """The forms of ``value`` the output can hold: as is; with CRLF folded to LF as the
     sanitizer does, and a trailing CR dropped (it was the CR of a CRLF); and, for an environment
     value with undecodable bytes (surrogateescape), as the replacement characters they decode
-    to in the output."""
+    to in the output. A derived form is kept only when it is not whitespace-only and has at
+    least ``REDACT_MIN_LENGTH`` characters (the trailing-CR strip of a long value needs only
+    to be not whitespace-only); the value itself is always kept."""
     forms = {value}
     folded = value.replace("\r\n", "\n")
-    forms.update((folded, folded.removesuffix("\r")))
+    derived = [folded]
     try:
-        forms.add(value.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
+        derived.append(value.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
     except UnicodeEncodeError:  # a lone surrogate that is not an escaped byte: nothing to add
         pass
+    for form in derived:
+        if len(form) >= REDACT_MIN_LENGTH and form.strip():
+            forms.add(form)
+    # The one exemption: a trailing CR dropped from a value that is itself long enough.
+    stripped = folded.removesuffix("\r")
+    if len(value) >= REDACT_MIN_LENGTH and stripped.strip():
+        forms.add(stripped)
     return forms
 
 
@@ -351,10 +360,16 @@ def redact(text: str, values: Iterable[str]) -> str:
     for value in values:
         if len(value) >= REDACT_MIN_LENGTH:
             for variant in _variants(value):
-                for form in (variant, sanitize(variant)):
-                    patterns.add(form)
-                    # sanitize rewrites every "<"-like char of a neutralized line to "&lt;".
-                    patterns.add(_LT_CHAR.sub("&lt;", form))
+                sanitized = sanitize(variant)
+                for form in (variant, sanitized):
+                    # A sanitized form is derived: it must not be whitespace-only (a value of
+                    # CRLFs sanitizes to LFs) and must keep the minimum length.
+                    if form is variant or (form.strip() and len(form) >= REDACT_MIN_LENGTH):
+                        patterns.add(form)
+                        # sanitize rewrites every "<"-like char of a neutralized line to "&lt;".
+                        lt_form = _LT_CHAR.sub("&lt;", form)
+                        if lt_form is form or len(lt_form) >= REDACT_MIN_LENGTH:
+                            patterns.add(lt_form)
     patterns.discard("")
     if not patterns or not text:
         return text
