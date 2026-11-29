@@ -546,7 +546,7 @@ class _Flow(SessionFlow):
             if found is None:
                 # The launcher was ended by the gateway (a timeout, too much output) and left no
                 # usable launch.json: an agent may exist. The run stays ``running`` so that
-                # ``reconcile`` adopts it by its labels (label recovery: TODO(#30)). A
+                # ``reconcile`` adopts it by its labels (label recovery, ``recovery``). A
                 # launch.json that holds an error envelope or a result is adopted below, like
                 # stdout.
                 raise ReviewRunError(

@@ -21,7 +21,6 @@ writes nothing and reports what it would change. It never signals a process or s
 
 Seams, each with its owner:
 
-* TODO(#30): label recovery of a run that died before storing its agent (``recovery``).
 * Leaked throwaways (#32): after the agent teardowns, ``recovery.retry_throwaway`` removes the
   throwaway every terminal run still records (``throwaway_removed``, else ``throwaway_leaked``
   and the ``throwaway_leaked`` warning), through ``wtctl`` and only what carries the run's labels.
