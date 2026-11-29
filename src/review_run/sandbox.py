@@ -114,9 +114,7 @@ def _which(name: str, search: str) -> str | None:
     return shutil.which(name, path=search)
 
 
-def probe(
-    platform: str | None = None, host_env: Mapping[str, str] | None = None
-) -> Probe:
+def probe(platform: str | None = None, host_env: Mapping[str, str] | None = None) -> Probe:
     """Whether the profile can run here: ``bwrap`` on ``PATH`` (of ``host_env``, default ours),
     a parsable version, the flags the profile needs in ``--help``, and a trial run of the system
     part of the profile around ``true`` (user namespaces usable, ``--disable-userns`` accepted,
@@ -213,9 +211,7 @@ def check_workdir(path: str) -> None:
             raise ValueError("throwaway path in a reserved location")
 
 
-def build_env(
-    host_env: Mapping[str, str], env_allow: Sequence[str] = ()
-) -> dict[str, str]:
+def build_env(host_env: Mapping[str, str], env_allow: Sequence[str] = ()) -> dict[str, str]:
     """The command's complete environment, built from scratch."""
     env = {
         "PATH": SANDBOX_PATH,
@@ -259,9 +255,7 @@ class OpenedBinds:
         self.binds = []
 
 
-def open_ro_binds(
-    entries: Sequence[str], host_env: Mapping[str, str] | None = None
-) -> OpenedBinds:
+def open_ro_binds(entries: Sequence[str], host_env: Mapping[str, str] | None = None) -> OpenedBinds:
     """Open and validate every entry or raise ``RoBindRefused`` (everything opened is closed).
 
     The final component is never followed (``O_NOFOLLOW``); the object that was opened is checked

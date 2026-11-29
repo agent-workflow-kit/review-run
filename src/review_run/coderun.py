@@ -15,9 +15,10 @@ the outcome. Only the lifecycle lives here; what runs in the throwaway is the ru
   the ``not_configured`` file (``not_configured_doc``) for a repo without ``run_pr_code``.
 
 Until those land the default runner (``unimplemented_runner``) reports the step as
-``skipped(sandbox_unavailable)`` even when the sandbox decision was positive: no command ever runs, the prompt tells
-the session that no test output exists, and the run no longer ends ``internal`` for a missing
-``code-run.json``. The throwaway is still created and removed, so the lifecycle is exercised.
+``skipped(sandbox_unavailable)`` even when the sandbox decision was positive: no command ever
+runs, the prompt tells the session that no test output exists, and the run no longer ends
+``internal`` for a missing ``code-run.json``. The throwaway is still created and removed, so the
+lifecycle is exercised.
 
 Nothing inside the throwaway is read, listed, executed or followed here.
 """

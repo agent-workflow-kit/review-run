@@ -66,7 +66,14 @@ def test_the_wsl_driver_store_is_hidden_only_when_asked() -> None:
 
 def test_the_profile_never_shares_the_network_or_the_host() -> None:
     argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], [(5, "/opt/a")])
-    for forbidden in ("--share-net", "--unshare-all", "--dev-bind", "--bind-try", "--setenv", "--clearenv"):
+    for forbidden in (
+        "--share-net",
+        "--unshare-all",
+        "--dev-bind",
+        "--bind-try",
+        "--setenv",
+        "--clearenv",
+    ):
         assert forbidden not in argv
     binds = [argv[i + 1] for i, a in enumerate(argv) if a == "--bind"]
     assert binds == [WORKDIR]  # the throwaway is the only writable host path
@@ -168,10 +175,22 @@ def test_env_allow_copies_only_safe_names_that_exist() -> None:
          "LANG", "PATH", "MISSING", "HUGE", "BAD", "bad name", "A=B", "", 5],  # type: ignore[list-item]
     )  # fmt: skip
     assert env["CI"] == "1" and env["JAVA_HOME"] == "/opt/jdk"
-    assert env["LANG"] == "en_US.UTF-8" and env["PATH"] == "/opt/bin"  # the two that may be replaced
+    assert (
+        env["LANG"] == "en_US.UTF-8" and env["PATH"] == "/opt/bin"
+    )  # the two that may be replaced
     assert env["HOME"] == "/home/sandbox" and env["TERM"] == "dumb"
     assert env["GH_CONFIG_DIR"] == "/home/sandbox/.gh-empty"
-    for absent in ("GIT_DIR", "git_dir", "GH_TOKEN", "MISSING", "HUGE", "BAD", "bad name", "A=B", ""):
+    for absent in (
+        "GIT_DIR",
+        "git_dir",
+        "GH_TOKEN",
+        "MISSING",
+        "HUGE",
+        "BAD",
+        "bad name",
+        "A=B",
+        "",
+    ):
         assert absent not in env
 
 
@@ -181,7 +200,9 @@ def test_env_allow_copies_only_safe_names_that_exist() -> None:
 @pytest.fixture
 def host(tmp_path: Path) -> dict[str, str]:
     """A private home (the autouse fixture's HOME) as the environment the checks read."""
-    return {k: os.environ[k] for k in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME")}
+    return {
+        k: os.environ[k] for k in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME")
+    }
 
 
 def open_fds() -> set[int]:
@@ -252,7 +273,20 @@ def test_a_link_in_an_earlier_component_is_judged_by_where_it_led(
 
 @pytest.mark.parametrize(
     "entry",
-    ["/", "/proc", "/sys", "/dev", "/run", "/root", "/mnt", "/media", "relative", "", "/a\nb", "/nonexistent-dir-xyz"],
+    [
+        "/",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/run",
+        "/root",
+        "/mnt",
+        "/media",
+        "relative",
+        "",
+        "/a\nb",
+        "/nonexistent-dir-xyz",
+    ],
 )
 def test_system_and_unusable_entries_are_refused(entry: str, host: dict[str, str]) -> None:
     before = open_fds()
@@ -412,7 +446,10 @@ def test_would_skip_mirrors_the_decision() -> None:
 def test_the_audit_sandbox_values() -> None:
     assert sandbox.decide("required", lambda: OK).audit_sandbox == "required"
     assert sandbox.decide("preferred", lambda: OK).audit_sandbox == "required"
-    assert sandbox.decide("preferred", lambda: bad("unavailable")).audit_sandbox == "preferred_fallback"
+    assert (
+        sandbox.decide("preferred", lambda: bad("unavailable")).audit_sandbox
+        == "preferred_fallback"
+    )
     assert sandbox.decide("off").audit_sandbox == "off"
 
 
@@ -420,7 +457,13 @@ def test_the_audit_sandbox_values() -> None:
 
 
 def cfg(**kw: Any) -> dict[str, Any]:
-    return {"command": ["make", "test"], "sandbox": "required", "env_allow": [], "ro_binds": [], **kw}
+    return {
+        "command": ["make", "test"],
+        "sandbox": "required",
+        "env_allow": [],
+        "ro_binds": [],
+        **kw,
+    }
 
 
 def test_prepare_builds_the_plan_and_closes_descriptors(
@@ -431,10 +474,14 @@ def test_prepare_builds_the_plan_and_closes_descriptors(
     rt = tmp_path / "rt"
     rt.mkdir()
     before = open_fds()
-    with sandbox.prepare(cfg(ro_binds=[str(rt)]), str(work), probe_fn=lambda: OK, host_env=host) as plan:
+    with sandbox.prepare(
+        cfg(ro_binds=[str(rt)]), str(work), probe_fn=lambda: OK, host_env=host
+    ) as plan:
         assert plan.argv is not None and plan.argv[0] == BWRAP
         (fd,) = plan.pass_fds
-        assert ["--ro-bind-fd", str(fd), str(rt)] == plan.argv[plan.argv.index("--ro-bind-fd") :][:3]
+        assert ["--ro-bind-fd", str(fd), str(rt)] == plan.argv[plan.argv.index("--ro-bind-fd") :][
+            :3
+        ]
         assert plan.env["HOME"] == "/home/sandbox"
         assert plan.command == ("make", "test")
     assert open_fds() == before
@@ -449,7 +496,9 @@ def test_prepare_skips_for_a_refused_bind_and_closes_everything(
     good.mkdir()
     before = open_fds()
     with pytest.raises(SandboxSkip) as info:
-        with sandbox.prepare(cfg(ro_binds=[str(good), "/proc"]), str(work), probe_fn=lambda: OK, host_env=host):
+        with sandbox.prepare(
+            cfg(ro_binds=[str(good), "/proc"]), str(work), probe_fn=lambda: OK, host_env=host
+        ):
             raise AssertionError("not reached")
     assert info.value.reason == "ro_bind_refused" and open_fds() == before
 
@@ -474,7 +523,12 @@ def test_prepare_with_off_or_a_lowered_sandbox_has_no_argv_and_ignores_binds(
     work = tmp_path / "wt"
     work.mkdir()
     for mode, probe in (("off", OK), ("preferred", bad("unavailable"))):
-        with sandbox.prepare(cfg(sandbox=mode, ro_binds=["/proc"]), str(work), probe_fn=lambda p=probe: p, host_env=host) as plan:
+        with sandbox.prepare(
+            cfg(sandbox=mode, ro_binds=["/proc"]),
+            str(work),
+            probe_fn=lambda p=probe: p,
+            host_env=host,
+        ) as plan:
             assert plan.argv is None and plan.pass_fds == ()
             assert plan.decision.lowered is (mode == "preferred")
 

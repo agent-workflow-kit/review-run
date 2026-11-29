@@ -978,7 +978,10 @@ def test_a_missing_bwrap_skips_as_unavailable(code_world: World) -> None:
     os.unlink(world.fb.bin / "bwrap")
     seen: list[RunContext] = []
     run = world.run(code_runner=capture(seen))
-    assert seen == [] and run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_unavailable"
+    assert (
+        seen == []
+        and run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_unavailable"
+    )
 
 
 def test_a_platform_that_is_not_linux_skips_as_unsupported_unless_lowered(
@@ -991,7 +994,10 @@ def test_a_platform_that_is_not_linux_skips_as_unsupported_unless_lowered(
     monkeypatch.setattr(sandbox, "probe", lambda: real("darwin"))
     seen: list[RunContext] = []
     run = world.run(code_runner=capture(seen))
-    assert seen == [] and run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_unsupported"
+    assert (
+        seen == []
+        and run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_unsupported"
+    )
     assert world.fb.calls("bwrap") == []
     for mode in ("preferred", "off"):
         with_sandbox(world, mode)
@@ -1019,7 +1025,9 @@ def test_preferred_without_a_sandbox_runs_unsandboxed_with_the_warning_only_when
     assert any(r.get("code") == "sandbox_lowered" for r in log_lines(world))
 
 
-def test_preferred_that_skips_for_another_reason_carries_no_lowered_warning(code_world: World) -> None:
+def test_preferred_that_skips_for_another_reason_carries_no_lowered_warning(
+    code_world: World,
+) -> None:
     world = code_world
     with_sandbox(world, "preferred")
     world.fb.configure("bwrap", usable=False)
