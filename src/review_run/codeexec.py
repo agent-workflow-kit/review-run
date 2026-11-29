@@ -38,7 +38,9 @@ This executes untrusted code, so every path fails closed:
   command's) and one log record; the private home is then kept (descendants may still run).
 
 The output is sanitized and redacted here (``sanitizer``) and stored as ``code-run.txt`` with
-``code-run.json``. TODO(#35): the output descriptor and the final file formats.
+``code-run.json`` (formats: ``coderun.write_code_run_file`` and interface.md, Code run step 5).
+The output is read only through the descriptor opened before the child (``_open_output``,
+``_read_output``); its path is unlinked at once.
 """
 
 from __future__ import annotations
@@ -493,9 +495,8 @@ def _finish(
     assert outcome.exit is not None
     cap = limits.max_output_bytes
     # An incomplete end (supervisor lost, descendants leaked) is no clean command result: neither
-    # an exit code nor a signal (a lost supervisor's own signal is not the command's).
-    # todo(#35): record incomplete (supervisor_lost|leaked) as a closed field in code-run.json and
-    # a trusted line in the prompt; until then it is only logged.
+    # an exit code nor a signal (a lost supervisor's own signal is not the command's). It is
+    # recorded as the closed ``incomplete`` field of code-run.json and as a trusted prompt line.
     incomplete = outcome.exit.incomplete
     if incomplete is not None:
         ctx.log(incomplete, f"the code run ended incomplete: {incomplete}")
@@ -518,6 +519,8 @@ def _finish(
         "sandbox": plan.decision.mode,
         "output_sha256": sha,
     }
+    if incomplete is not None:
+        doc["incomplete"] = incomplete
     write_private_file(ctx.run_dir / CODE_RUN_TEXT_NAME, text.encode("utf-8", "surrogatepass"))
     write_code_run_file(ctx.run_dir, doc)
     return CodeRunInput.ran(
@@ -527,6 +530,7 @@ def _finish(
         timed_out=timed_out,
         truncated=truncated,
         duration_ms=outcome.duration_ms,
+        incomplete=incomplete,
     )
 
 

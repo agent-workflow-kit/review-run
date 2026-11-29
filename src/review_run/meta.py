@@ -87,6 +87,9 @@ CODE_RUN_KEYS: Final = (
     "sandbox",
     "output_sha256",
 )
+#: Keys of ``code-run.json`` (and ``meta.code_run``) that are present only when they apply.
+CODE_RUN_OPTIONAL: Final = ("incomplete",)
+CODE_RUN_INCOMPLETE: Final = ("supervisor_lost", "leaked")
 MAX_NORMALIZED_ENTRIES: Final = artifact.MAX_NORMALIZED + 1
 MAX_POINTER_CHARS: Final = 1024
 MAX_REVIEWED: Final = 9999
@@ -317,6 +320,9 @@ def code_run_of(doc: object) -> dict[str, Any]:
     if not isinstance(doc, dict) or not all(k in doc for k in CODE_RUN_KEYS):
         raise _internal("code-run.json of the run is malformed")
     c = {k: doc[k] for k in CODE_RUN_KEYS}
+    if "incomplete" in doc:  # an absent key and an explicit null are the same: not incomplete
+        if doc["incomplete"] is not None:
+            c["incomplete"] = doc["incomplete"]
     status, reason, signal, sandbox = c["status"], c["reason"], c["signal"], c["sandbox"]
     sha, exit_code = c["output_sha256"], c["exit_code"]
     ran = status in ("ok", "failed")
@@ -343,6 +349,13 @@ def code_run_of(doc: object) -> dict[str, Any]:
             or c["timed_out"] is True
             or (exit_code is None and signal is None)  # a lost supervisor, leaked descendants
         )
+    if ok and "incomplete" in c:  # a lost supervisor or leaked descendants: no command result
+        ok = (
+            c["incomplete"] in CODE_RUN_INCOMPLETE
+            and status == "failed"
+            and exit_code is None
+            and signal is None
+        )
     if not ok:
         raise _internal("code-run.json of the run is out of its bounds")
     return c
@@ -352,7 +365,7 @@ def load_code_run(run_dir: Path, *, configured: bool = False) -> dict[str, Any]:
     """``code-run.json``, which the code run writes in every case (interface.md). Absent: a run
     whose settings configure ``run_pr_code`` is ``internal``; one that does not made no code run
     (the prompt said so), which is ``not_configured``. The runner writes the file in every case
-    (the ``coderun`` skip and the ``not_configured`` file; TODO(#35): the file of a command that
+    (the ``coderun`` skip, the ``not_configured`` file and the runner's file of a command that
     ran), so the absent file is a legacy run or a bug and a configured one ends ``internal``."""
     data = read_run_file(run_dir, CODE_RUN_NAME, MAX_FILE_BYTES)
     if data is None:
@@ -518,6 +531,8 @@ def production_seams() -> Seams:
 __all__ = [
     "assert_claims",
     "build_meta",
+    "CODE_RUN_INCOMPLETE",
+    "CODE_RUN_OPTIONAL",
     "code_run_of",
     "coverage_of",
     "derive",

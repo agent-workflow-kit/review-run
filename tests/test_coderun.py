@@ -33,6 +33,27 @@ CONFIG = f"repos:\n  {REPO}:\n    run_pr_code:\n      command: [make, test]\n"
 SHA = "c" * 40
 
 
+def ran_with_files(ctx: RunContext, output: str, exit_code: int = 0) -> CodeRunInput:
+    """What a real runner leaves for a command that ran: both files and the matching result."""
+    sha = hashlib.sha256(output.encode()).hexdigest()
+    coderun.write_code_run_file(
+        ctx.run_dir,
+        {
+            "status": "ok" if exit_code == 0 else "failed",
+            "reason": None,
+            "exit_code": exit_code,
+            "signal": None,
+            "timed_out": False,
+            "truncated": False,
+            "bytes": len(output),
+            "duration_ms": 1,
+            "sandbox": "off",
+            "output_sha256": sha,
+        },
+    )
+    return CodeRunInput.ran(output=output, exit_code=exit_code, duration_ms=1)
+
+
 @pytest.fixture
 def code_world(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
     """A world whose repo configures a code run and whose PATH holds a usable fake ``bwrap``
@@ -1041,7 +1062,7 @@ def test_preferred_without_a_sandbox_runs_unsandboxed_with_the_warning_only_when
 
     def runner(ctx: RunContext) -> CodeRunInput:
         seen.append(ctx)
-        return CodeRunInput.ran(output="ok", exit_code=0)
+        return ran_with_files(ctx, "ok")
 
     run = world.run(code_runner=runner)
     assert seen[0].sandbox is not None
