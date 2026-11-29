@@ -89,7 +89,9 @@ _TEARDOWN_OPEN: Final = (
 # Compared as times (offsets, other forms); a NULL or unparseable time is listed so ``_judge``
 # can report it ``row_unreadable``.
 _OLD_TIME: Final = "(julianday(finished_at) IS NULL OR julianday(finished_at) < julianday(?))"
-_SORT_KEY: Final = "COALESCE(julianday(finished_at), -1.0)"
+# unreadable times sort after every readable one, so they cannot eat the examined budget of each
+# pass and starve newer deletable runs (julianday of any real date is far below 1e9)
+_SORT_KEY: Final = "COALESCE(julianday(finished_at), 1e9)"
 _OLD_TERMINAL: Final = (
     f"state IN ('done', 'failed') AND {_OLD_TIME} AND length(run_id) = 11"
     f" AND run_id GLOB '{_ID_GLOB}'"
@@ -118,6 +120,30 @@ def _soft_nofile_limit() -> int:
     return resource.getrlimit(resource.RLIMIT_NOFILE)[0]
 
 
+_PATH_FLAGS: Final = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _chmod_directory(parent_fd: int, name: str, info: os.stat_result) -> None:
+    """``chmod 0700`` the directory ``name`` without ever following a link: pin the entry with an
+    ``O_PATH|O_NOFOLLOW|O_DIRECTORY`` descriptor, compare it with ``info`` and chmod through
+    ``/proc/self/fd`` (the inode behind the descriptor). No fallback to a path-based chmod."""
+    pin = os.open(name, _PATH_FLAGS, dir_fd=parent_fd)
+    try:
+        pinned = os.fstat(pin)
+        if (
+            not stat.S_ISDIR(pinned.st_mode)
+            or (pinned.st_dev, pinned.st_ino) != (info.st_dev, info.st_ino)
+            or pinned.st_uid != os.geteuid()
+        ):
+            raise RemoveError("unsafe_path")
+        try:
+            os.chmod(f"/proc/self/fd/{pin}", 0o700)
+        except OSError:
+            raise RemoveError("delete_failed") from None
+    finally:
+        os.close(pin)
+
+
 def _open_removable(parent_fd: int, name: str, info: os.stat_result) -> int:
     """Open the directory ``name`` (already ``lstat``-ed as ``info``) for removal. A real directory
     of this user that lacks owner access (EACCES) gets ``0700`` and one retry; nothing else is
@@ -132,7 +158,7 @@ def _open_removable(parent_fd: int, name: str, info: os.stat_result) -> int:
             or again.st_uid != os.geteuid()
         ):
             raise
-        os.chmod(name, 0o700, dir_fd=parent_fd)
+        _chmod_directory(parent_fd, name, info)
         return os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
 
 
@@ -396,33 +422,46 @@ class _Pass:
                 yield str(run_id)
         after: tuple[float, str] | None = None
         while True:
-            if self.done >= MAX_DELETE:
+            if self.done >= MAX_DELETE and self._more(kept_open, cut, after):
                 self.note("prune limit reached: deletions", "prune_limit", MAX_DELETE)
                 return
-            if self.examined >= MAX_EXAMINED:
+            if self.examined >= MAX_EXAMINED and self._more(kept_open, cut, after):
                 self.note("prune limit reached: runs examined", "prune_limit", MAX_EXAMINED)
                 return
-            where = f"{_OLD_TERMINAL} AND NOT {kept_open}"
-            args: list[object] = [cut]
-            if after is not None:
-                where += f" AND ({_SORT_KEY} > ? OR ({_SORT_KEY} = ? AND run_id > ?))"
-                args += [after[0], after[0], after[1]]
-            args.append(min(PAGE, MAX_EXAMINED - self.examined))
-            with self.store.transaction() as conn:
-                page = conn.execute(
-                    f"SELECT run_id, {_SORT_KEY} FROM runs WHERE {where}"  # noqa: S608
-                    f" ORDER BY {_SORT_KEY}, run_id LIMIT ?",
-                    args,
-                ).fetchall()
+            if self.done >= MAX_DELETE or self.examined >= MAX_EXAMINED:
+                return
+            page = self._page(kept_open, cut, after, min(PAGE, MAX_EXAMINED - self.examined))
             if not page:
                 return
             after = (float(page[-1][1]), str(page[-1][0]))
             for run_id, _ in page:
                 if self.done >= MAX_DELETE:
-                    break
+                    self.note("prune limit reached: deletions", "prune_limit", MAX_DELETE)
+                    return
                 if is_run_id(str(run_id)) and str(run_id) not in seen:
                     self.examined += 1
                     yield str(run_id)
+
+    def _page(
+        self, kept_open: str, cut: str, after: tuple[float, str] | None, limit: int
+    ) -> list[Any]:
+        where = f"{_OLD_TERMINAL} AND NOT {kept_open}"
+        args: list[object] = [cut]
+        if after is not None:
+            where += f" AND ({_SORT_KEY} > ? OR ({_SORT_KEY} = ? AND run_id > ?))"
+            args += [after[0], after[0], after[1]]
+        args.append(limit)
+        with self.store.transaction() as conn:
+            return conn.execute(
+                f"SELECT run_id, {_SORT_KEY} FROM runs WHERE {where}"  # noqa: S608
+                f" ORDER BY {_SORT_KEY}, run_id LIMIT ?",
+                args,
+            ).fetchall()
+
+    def _more(self, kept_open: str, cut: str, after: tuple[float, str] | None) -> bool:
+        """Is there at least one more candidate past ``after``? (A limit note is only worth
+        writing when the limit actually left work undone.)"""
+        return bool(self._page(kept_open, cut, after, 1))
 
     def one(self, run_id: str) -> PruneResult1 | None:
         dry = self.opts.dry_run

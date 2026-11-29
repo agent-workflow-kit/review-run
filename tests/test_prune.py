@@ -465,6 +465,65 @@ def test_a_link_to_an_unreadable_dir_is_never_chmodded(root: Path, tmp_path: Pat
     assert (outside / "f").exists()
 
 
+def swap_for_link_before_chmod(
+    monkeypatch: pytest.MonkeyPatch, victim: Path, outside: Path
+) -> None:
+    import review_run.prune as mod
+
+    real = mod._chmod_directory
+
+    def swapped(*args: Any) -> None:
+        victim.rmdir()  # the race: the entry becomes a link right before the chmod step
+        victim.symlink_to(outside, target_is_directory=True)
+        real(*args)
+
+    monkeypatch.setattr(mod, "_chmod_directory", swapped)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores modes")
+def test_an_entry_swapped_for_a_link_before_the_chmod_is_never_chmodded(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o000)
+    try:
+        rid = make(root)
+        victim = root / "runs" / rid / "inputs" / "locked"
+        victim.mkdir(mode=0o700)
+        victim.chmod(0o000)
+        swap_for_link_before_chmod(monkeypatch, victim, outside)
+        res = prune(root, opts())
+        assert outcome(res) == {rid: ("failed", "unsafe_path")}
+        assert (outside.stat().st_mode & 0o777) == 0o000
+        assert exists(root, rid)
+    finally:
+        outside.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores modes")
+def test_without_proc_the_chmod_is_a_closed_failure_with_no_fallback(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = make(root)
+    locked = root / "runs" / rid / "inputs" / "locked"
+    locked.mkdir(mode=0o700)
+    locked.chmod(0o000)
+    real = os.chmod
+
+    def no_proc(path: Any, mode: int, **kw: Any) -> None:
+        if str(path).startswith("/proc/"):
+            raise FileNotFoundError(path)
+        real(path, mode, **kw)
+
+    monkeypatch.setattr(os, "chmod", no_proc)
+    try:
+        assert outcome(prune(root, opts())) == {rid: ("failed", "delete_failed")}
+        assert (locked.stat().st_mode & 0o777) == 0o000 and exists(root, rid)
+    finally:
+        real(locked, 0o700)
+
+
 def test_a_name_with_odd_characters_inside_is_removed(root: Path) -> None:
     rid = make(root)
     base = root / "runs" / rid
@@ -763,3 +822,52 @@ def test_reconcile_reports_a_stuck_teardown_for_a_run_prune_skipped(
     cfg.write_text("retention: 30d\n")
     out = reconcile(root, ReconcileOptions(config_path=cfg, dry_run=True, now=lambda: NOW))
     assert out.stuck_teardowns == 1 and out.warnings == ["teardown_stuck"]
+
+
+def limit_notes(root: Path) -> list[str]:
+    path = root / "log.jsonl"
+    if not path.exists():
+        return []
+    return [
+        line
+        for line in path.read_text().splitlines()
+        if json.loads(line).get("code") == "prune_limit"
+    ]
+
+
+def test_no_limit_note_when_the_deletion_cap_is_hit_with_nothing_left(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import review_run.prune as mod
+
+    monkeypatch.setattr(mod, "MAX_DELETE", 2)
+    for i in range(2):
+        make(root, finished=OLD - dt.timedelta(days=i), files=False)
+    assert prune(root, opts()).deleted == 2
+    assert limit_notes(root) == []
+
+
+def test_no_limit_note_when_the_examined_cap_is_hit_with_nothing_left(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import review_run.prune as mod
+
+    monkeypatch.setattr(mod, "MAX_EXAMINED", 2)
+    for i in range(2):
+        make(root, finished=OLD - dt.timedelta(days=i), files=False)
+    assert prune(root, opts()).deleted == 2
+    assert limit_notes(root) == []
+
+
+def test_unreadable_rows_do_not_eat_the_examined_budget_of_a_deletable_run(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import review_run.prune as mod
+
+    monkeypatch.setattr(mod, "MAX_EXAMINED", 2)
+    monkeypatch.setattr(mod, "PAGE", 2)
+    bad = [make(root, finished=b, files=False) for b in (None, "garbage", "0000-bad")]
+    good = make(root, finished=OLD)
+    res = prune(root, opts())
+    assert outcome(res)[good] == ("deleted", None)
+    assert not exists(root, good) and all(exists(root, b) for b in bad)
