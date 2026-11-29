@@ -339,7 +339,7 @@ def test_decision_id_grammar_matches_the_schema() -> None:
     assert node["maxItems"] == cli.MAX_DECISION_IDS
 
 
-@pytest.mark.parametrize("command", [["list"], ["show", "rr-abcd2345"], ["export"]])
+@pytest.mark.parametrize("command", [["list"], ["export"]])
 def test_read_only_commands_refuse_an_unusable_config(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, command: list[str]
 ) -> None:
@@ -354,7 +354,7 @@ def test_read_only_commands_refuse_an_unusable_config(
         validate_against("cli/error.json", env)
 
 
-@pytest.mark.parametrize("command", [["list"], ["show", "rr-abcd2345", "--no-refresh"], ["export"]])
+@pytest.mark.parametrize("command", [["list"], ["export"]])
 def test_the_config_flag_may_follow_the_subcommand(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, command: list[str]
 ) -> None:

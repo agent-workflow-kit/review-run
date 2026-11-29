@@ -423,7 +423,8 @@ def _refresh_failed(err: ReviewRunError) -> None:
 def _show(args: argparse.Namespace) -> int:
     """``show``: the run object (refreshed unless ``--no-refresh``), or with ``--draft`` the
     stored review.json as stored. Whatever it printed is exit 0."""
-    _validate_config(args)
+    # No config validation here: a config that does not load only defers the hooks and skips the
+    # escalation expiry (interface.md, show), it never fails ``show``.
     root = default_state_root()
     config_path = None if args.config is None else Path(args.config)
     if args.draft:

@@ -348,7 +348,10 @@ def call_json(
     (``invalid_output``).
     """
     try:
-        done = gateway.run([tool, *args], timeout=timeout, max_output_bytes=max_output_bytes)
+        extra: dict[str, Any] = {}
+        if max_output_bytes is not None:
+            extra["max_output_bytes"] = max_output_bytes
+        done = gateway.run([tool, *args], timeout=timeout, **extra)
     except gateway.GatewayError as exc:
         raise LowerFailure(tool, None, exc.lower_code) from None
     if done.returncode != 0:
