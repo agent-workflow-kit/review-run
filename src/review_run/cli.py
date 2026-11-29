@@ -18,6 +18,7 @@ from . import runs as runs_mod
 from .audit import Caller, export_lines
 from .cancel import CancelOptions, cancel_run
 from .config import load_config
+from .cron import run_cron
 from .durations import DurationError, parse_duration, parse_since
 from .errors import DECISION_ID_RE, MAX_DECISION_IDS, PROG, ExitCode, ReviewRunError, printable
 from .fsmodes import apply_umask
@@ -290,13 +291,6 @@ Handler = Callable[[argparse.Namespace], int]
 _CLOCK = Clock()  # the sleep and clock of ``wait``; tests substitute them
 
 
-def _stub(name: str) -> Handler:
-    def handler(args: argparse.Namespace) -> int:
-        raise ReviewRunError("internal", f"{name} is not implemented yet")
-
-    return handler
-
-
 def _validate_config(args: argparse.Namespace) -> None:
     """Read-only commands only validate the config (``config_invalid``, exit 2). The state root
     follows the XDG rule and has no config key, so nothing is taken from it."""
@@ -525,6 +519,16 @@ def _prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cron(args: argparse.Namespace) -> int:
+    """``cron install|uninstall``: the tagged crontab block."""
+    result = run_cron(args.action, dry_run=args.dry_run)
+    if args.json:
+        _write_stdout(runs_mod.dump(result.as_json()))
+    elif not args.quiet:
+        _write_stdout(result.human())
+    return 0
+
+
 # Each command is replaced by its owning issue's implementation.
 _HANDLERS: dict[str, Handler] = {
     # run, resume and wait run under the signal handlers (#27): from the first resolve to the
@@ -537,7 +541,7 @@ _HANDLERS: dict[str, Handler] = {
     "reconcile": _reconcile,
     "prune": _prune,
     "cancel": _cancel,
-    "cron": _stub("cron"),  # TODO(#38): cron install and uninstall
+    "cron": _cron,
     "export": _export,
 }
 
