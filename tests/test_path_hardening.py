@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from review_run import cron, preflight, sandbox, validate
 from review_run import gateway as gw
 from review_run.errors import ReviewRunError
 from review_run.gateway import SystemGateway, ToolMissing
+from tests.conftest import REAL_WHICH
 
 TRAP = "#!/bin/sh\ntouch ran-marker\necho 'bubblewrap 0.10.0'\nexit 0\n"
 GOOD = "#!/bin/sh\necho good\n"
@@ -152,26 +154,48 @@ def test_the_child_path_is_the_default_when_nothing_absolute_is_left(
     assert done.stdout == os.defpath
 
 
+def test_lookup_never_falls_back_to_the_default_path_for_an_empty_path(cwd: Path) -> None:
+    """An explicitly empty ``PATH`` finds nothing (only the child's ``PATH`` gets the default);
+    an unset one looks on ``os.defpath``."""
+    with pytest.raises(ToolMissing):
+        SystemGateway().run(["sh"], timeout=30, env={"PATH": ""})
+    assert gw.resolve_program("sh", None) == gw.resolve_program("sh", os.defpath)
+    assert gw.resolve_program("sh", None) is not None
+
+
 def test_spawn_detached_does_not_execute_from_a_relative_component(cwd: Path) -> None:
     with pytest.raises(ToolMissing):
         SystemGateway().spawn_detached(["forgectl"], timeout=30, env={"PATH": ".:bin:"})
     no_marker(cwd)
 
 
-def test_start_command_resolves_a_found_command_to_its_absolute_path(
+def _finish(handle: gw.CommandHandle) -> gw.CommandExit:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        done = handle.poll()
+        if done is not None:
+            return done
+        time.sleep(0.02)
+    return handle.stop(1.0)
+
+
+def test_start_command_starts_a_found_command_by_its_absolute_path(
     cwd: Path, tmp_path: Path
 ) -> None:
-    good = executable(tmp_path / "abs", "mytool", "#!/bin/sh\nexit 0\n")
-    out = os.open(tmp_path / "out", os.O_RDWR | os.O_CREAT, 0o600)
-    handle = None
+    # the current directory holds a same-named trap and comes first on the PATH
+    executable(cwd, "mytool", TRAP)
+    good = executable(tmp_path / "abs", "mytool", '#!/bin/sh\nprintf "%s" "$0"\n')
+    out_path = tmp_path / "out"
+    out = os.open(out_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         handle = SystemGateway().start_command(
-            ["mytool"], env={"PATH": f".:{good.parent}"}, out_fd=out, cwd=str(tmp_path),
+            ["mytool"], env={"PATH": f".:{good.parent}"}, out_fd=out, cwd=str(cwd),
             supervised=True, limits=False, grace=1.0,
         )  # fmt: skip
-        assert handle.stop(1.0) is not None
+        assert _finish(handle).code == 0
     finally:
         os.close(out)
+    assert out_path.read_text(encoding="utf-8") == str(good)
     no_marker(cwd)
 
 
@@ -184,8 +208,7 @@ def test_start_command_does_not_run_a_same_named_file_in_the_current_directory(
             ["forgectl"], env={"PATH": ".:bin:"}, out_fd=out, cwd=str(cwd),
             supervised=True, limits=False, grace=1.0,
         )  # fmt: skip
-        exit_ = handle.stop(2.0)
-        assert exit_ is not None
+        assert _finish(handle).code == 127
     finally:
         os.close(out)
     no_marker(cwd)
@@ -230,30 +253,42 @@ def test_validate_wtctl_check_is_missing_not_executed(
     no_marker(cwd)
 
 
-def test_validate_tool_check_is_tool_missing(
-    cwd: Path, system_gateway: None, monkeypatch: pytest.MonkeyPatch
+def test_validate_reports_tool_missing_without_executing_a_relative_tool(
+    cwd: Path, system_gateway: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PATH", ".:bin:")
+    config = tmp_path / "config.yaml"
+    config.write_text("repos: {}\n", encoding="utf-8")
+    config.chmod(0o600)
     with pytest.raises(ReviewRunError) as caught:
-        preflight.check_tools(preflight.REQUIRED_TOOLS)
+        validate.validate(config)
     assert caught.value.reason == "tool_missing"
     no_marker(cwd)
 
 
 @pytest.mark.parametrize("path", [".", "", "bin", ".:bin:"])
 def test_sandbox_probe_does_not_find_bwrap_in_a_relative_component(
-    cwd: Path, system_gateway: None, tmp_path: Path, path: str
+    cwd: Path, system_gateway: None, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
-    # the autouse fixture only lets fakes under tmp_path through; the work directory is one
+    # Regression guard: ``probe`` already refused a non-absolute result before #99 (this passes on
+    # the old code too; ``test_sandbox_which_ignores_relative_components`` is the one that fails
+    # there). The autouse fixture filters _which to fakes under tmp_path, and the work directory
+    # is one: it would hide the lookup under test, so the real function is put back.
+    monkeypatch.setattr(sandbox, "_which", REAL_WHICH)
     assert sandbox.probe("linux", {"PATH": path}) == sandbox.Probe("unavailable")
     no_marker(cwd)
 
 
-def test_sandbox_which_ignores_relative_components(cwd: Path) -> None:
+def test_sandbox_which_ignores_relative_components(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox, "_which", REAL_WHICH)
     assert sandbox._which("bwrap", ".:bin:") is None  # pyright: ignore[reportPrivateUsage]
 
 
 def test_cron_crontab_lookup_ignores_relative_components(cwd: Path) -> None:
+    """Regression guard only: ``Crontab.find`` already filtered relative components before #99,
+    so this passes on the old code too (``locate_binary`` below is the one that failed)."""
     with pytest.raises(ReviewRunError) as caught:
         cron.Crontab.find({"PATH": ".:bin:", "HOME": str(cwd)})
     assert caught.value.reason == "tool_missing"
@@ -266,6 +301,16 @@ def test_cron_locates_review_run_only_through_absolute_components(cwd: Path) -> 
     assert caught.value.reason == "tool_missing"
     with pytest.raises(ReviewRunError):
         cron.locate_binary("review-run", ".:bin:")
+
+
+def test_cron_path_dirs_never_takes_a_sibling_from_a_relative_component(
+    cwd: Path, tmp_path: Path
+) -> None:
+    """Regression guard: ``path_dirs`` drops relative components before it looks up a sibling
+    (as it did before #99), so a trap named like a sibling in the current directory is not used."""
+    good = executable(tmp_path / "abs", "review-run", GOOD)
+    dirs = cron.path_dirs(str(good), f".:bin:{good.parent}", str(tmp_path / "home"))
+    assert str(cwd) not in dirs and "bin" not in dirs and "." not in dirs
 
 
 def test_cron_locates_review_run_on_an_absolute_component(cwd: Path, tmp_path: Path) -> None:
