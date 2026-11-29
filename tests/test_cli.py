@@ -372,10 +372,24 @@ def test_a_valid_config_leaves_list_output_unchanged(
     assert (with_config.code, with_config.out) == (plain.code, plain.out)
 
 
+def test_a_valid_config_leaves_export_output_unchanged(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    plain = run_cli(capsys, "--json", "export")
+    good = tmp_path / "ok.yaml"
+    good.write_text("nits: true\n", encoding="utf-8")
+    with_config = run_cli(capsys, "--json", "--config", str(good), "export")
+    assert (with_config.code, with_config.out) == (plain.code, plain.out)
+
+
 def test_xdg_state_home_selects_the_state_root_for_list(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = tmp_path / "elsewhere"
+    home = tmp_path / "fakehome"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
     assert run_cli(capsys, "--json", "list").code == 0
     assert (state / "review-run").is_dir()
+    assert list(home.iterdir()) == []

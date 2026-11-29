@@ -224,8 +224,10 @@ class LowerFailure(Exception):
         code: str,
         reason: str | None = None,
         retry_after_s: int | None = None,
+        stream: str | None = None,
     ) -> None:
         super().__init__(f"{tool} failed ({code})")
+        self.stream = stream
         self.tool = tool
         self.exit_code = exit_code
         self.code = code
@@ -353,7 +355,9 @@ def call_json(
             extra["max_output_bytes"] = max_output_bytes
         done = gateway.run([tool, *args], timeout=timeout, **extra)
     except gateway.GatewayError as exc:
-        raise LowerFailure(tool, None, exc.lower_code) from None
+        raise LowerFailure(
+            tool, None, exc.lower_code, stream=getattr(exc, "stream", None)
+        ) from None
     if done.returncode != 0:
         raise lower_failure(tool, done)
     try:
@@ -684,7 +688,11 @@ def _attempt(
             max_output_bytes=diff_output_cap(hard_ceiling_bytes),
         )
     except LowerFailure as failure:
-        if failure.exit_code is None and failure.code == "output_too_large":
+        if (
+            failure.exit_code is None
+            and failure.code == "output_too_large"
+            and failure.stream != "stderr"
+        ):
             # the stream passed the cap derived from the ceiling (diff_output_cap): too large
             raise PrefetchFailure(TOO_LARGE, tool="forgectl", lower_code="hard_ceiling") from None
         raise

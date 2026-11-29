@@ -93,9 +93,14 @@ class ToolMissing(GatewayError):
 
 
 class OutputTooLarge(GatewayError):
-    """The program printed more than ``MAX_OUTPUT`` bytes on one stream and was killed."""
+    """The program printed more than the call's per-stream cap (default ``MAX_OUTPUT``) on one
+    stream and was killed. ``stream`` names it (``stdout`` or ``stderr``) when known."""
 
     lower_code = "output_too_large"
+
+    def __init__(self, message: str = "", stream: str | None = None) -> None:
+        super().__init__(message)
+        self.stream = stream
 
 
 @dataclass(frozen=True)
@@ -602,12 +607,20 @@ def _communicate(
                     continue
                 sizes[fd] += len(block)
                 if sizes[fd] > cap:
-                    raise OutputTooLarge(f"a call printed more than {cap} bytes")
+                    raise OutputTooLarge(
+                        f"a call printed more than {cap} bytes", _stream_name(proc, fd)
+                    )
                 chunks[fd].append(block)
         if exited:
             for stream in (proc.stdout, proc.stderr):
                 if stream.fileno() in {k.fd for k in selector.get_map().values()}:
-                    _drain(stream.fileno(), chunks[stream.fileno()], sizes, cap)
+                    _drain(
+                        stream.fileno(),
+                        chunks[stream.fileno()],
+                        sizes,
+                        cap,
+                        _stream_name(proc, stream.fileno()),
+                    )
         try:
             proc.wait(timeout=max(0.0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
@@ -617,8 +630,19 @@ def _communicate(
     return b"".join(chunks[proc.stdout.fileno()]), b"".join(chunks[proc.stderr.fileno()])
 
 
-def _drain(fd: int, chunks: list[bytes], sizes: dict[int, int], cap: int = MAX_OUTPUT) -> None:
-    """Read what is already buffered (up to ``_DRAIN_BUDGET`` bytes); drop what passes the cap."""
+def _stream_name(proc: subprocess.Popen[bytes], fd: int) -> str:
+    return "stdout" if proc.stdout is not None and proc.stdout.fileno() == fd else "stderr"
+
+
+def _drain(
+    fd: int,
+    chunks: list[bytes],
+    sizes: dict[int, int],
+    cap: int = MAX_OUTPUT,
+    stream: str | None = None,
+) -> None:
+    """Read what is already buffered (up to ``_DRAIN_BUDGET`` bytes); more than ``cap`` bytes in
+    all raises ``OutputTooLarge``, as it does while the leader runs."""
     budget = _DRAIN_BUDGET
     while budget > 0:
         try:
@@ -628,10 +652,10 @@ def _drain(fd: int, chunks: list[bytes], sizes: dict[int, int], cap: int = MAX_O
         if not block:
             return
         budget -= len(block)
-        room = cap - sizes[fd]
-        if room > 0:
-            chunks.append(block[:room])
-            sizes[fd] += min(room, len(block))
+        if len(block) > cap - sizes[fd]:
+            raise OutputTooLarge(f"a call printed more than {cap} bytes", stream)
+        chunks.append(block)
+        sizes[fd] += len(block)
 
 
 _current: Gateway = SystemGateway()

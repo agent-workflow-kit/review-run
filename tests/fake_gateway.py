@@ -101,9 +101,10 @@ class FakeGateway:
         if isinstance(item, (GatewayError, OSError, RuntimeError)):
             raise item
         result = item(call) if callable(item) else item
-        for text in (result.stdout, result.stderr):  # the real gateway's per-stream cap, in bytes
+        for name, text in (("stdout", result.stdout), ("stderr", result.stderr)):
+            # the real gateway's per-stream cap, in bytes
             if len(text.encode("utf-8", errors="surrogateescape")) > cap:
-                raise gw.OutputTooLarge(f"a call printed more than {cap} bytes")
+                raise gw.OutputTooLarge(f"a call printed more than {cap} bytes", name)
         return dataclasses.replace(result, argv=call.argv)
 
     def spawn_detached(

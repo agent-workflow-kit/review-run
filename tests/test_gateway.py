@@ -170,6 +170,24 @@ def test_a_per_call_cap_kills_the_flood_above_it_and_keeps_output_at_it() -> Non
         SystemGateway().run(py("print('x' * 1000)"), timeout=30, max_output_bytes=1000)
 
 
+def test_output_beyond_the_cap_after_the_child_exited_is_too_large() -> None:
+    # the child writes 60000 bytes and exits before the parent starts reading
+    code = "import sys; sys.stdout.write('x' * 60000)"
+    with pytest.raises(OutputTooLarge) as info:
+        SystemGateway().run(
+            py(code), timeout=30, max_output_bytes=1000, on_start=lambda _pid: time.sleep(0.6)
+        )
+    assert info.value.stream == "stdout"
+
+
+def test_output_exactly_at_the_cap_after_the_child_exited_is_kept() -> None:
+    code = "import sys; sys.stdout.write('x' * 1000)"
+    done = SystemGateway().run(
+        py(code), timeout=30, max_output_bytes=1000, on_start=lambda _pid: time.sleep(0.6)
+    )
+    assert len(done.stdout) == 1000
+
+
 def test_a_per_call_cap_can_exceed_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gw, "MAX_OUTPUT", 1000)
     with pytest.raises(OutputTooLarge):

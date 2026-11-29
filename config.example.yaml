@@ -59,6 +59,9 @@ limits:
   max_total_bytes: 1048576     # total of provided patches before files are skipped
   max_files: 300               # number of input files (at most 2000)
   hard_ceiling_bytes: 8388608  # a whole diff above this fails the run (too_large)
+  # (the diff stream cap is ceiling * 6 + 1 MiB, clamped at 64 MiB; a ceiling above about 58 MiB cannot
+  # be fully honoured, because a larger diff fails too_large/hard_ceiling at the 64 MiB stream cap;
+  # a larger ceiling never admits a larger diff)
   max_artifact_bytes: 8388608  # an artifact above this is artifact_invalid
   max_answer_bytes: 65536      # a resume answer above this is refused (exit 2)
 

@@ -836,6 +836,15 @@ def test_a_diff_over_the_gateway_output_cap_is_too_large(fake_gateway: FakeGatew
     )  # fmt: skip
 
 
+def test_a_diff_stderr_overflow_is_not_a_hard_ceiling(fake_gateway: FakeGateway) -> None:
+    script_all_ok(fake_gateway)
+    override(fake_gateway, "diff", lambda: gw.OutputTooLarge("t", "stderr"))
+    failure = failure_of()
+    assert (failure.reason, failure.tool, failure.lower_code) == (
+        "prefetch_failed", "forgectl", "output_too_large",
+    )  # fmt: skip
+
+
 def test_anchor_base_ref_of_255_chars_passes(fake_gateway: FakeGateway) -> None:
     script_all_ok(fake_gateway)
     good = json.loads(fake_gateway.scripts["pr-comment"][0].stdout)  # type: ignore[union-attr]
