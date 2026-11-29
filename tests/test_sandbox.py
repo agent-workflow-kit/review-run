@@ -34,8 +34,8 @@ def system_part(wsl: bool = False) -> list[str]:
         "--proc", "/proc", "--dev", "/dev", *SIZE, "--tmpfs", "/dev/shm", "--remount-ro", "/dev",
     ]  # fmt: skip
     for p in (
-        "/usr/bin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share", "/usr/include",
-        "/usr/local", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/ssl",
+        "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share",
+        "/usr/include", "/usr/local", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/ssl",
         "/etc/ca-certificates", "/etc/alternatives", "/etc/passwd", "/etc/group",
     ):  # fmt: skip
         out += ["--ro-bind-try", p, p]
@@ -123,6 +123,18 @@ def test_a_merged_usr_layout_recreates_the_links_instead_of_binding_them_again()
     binds = [argv[i + 1] for i, a in enumerate(argv) if a == "--ro-bind-try"]
     assert "/lib" not in binds and "/usr/lib" in binds and "/etc/ssl" in binds
     _bwrap.parse(argv[1:])
+
+
+def test_every_symlink_target_in_usr_is_covered_by_an_earlier_bind() -> None:
+    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], wsl_dir=False, readlink=merged_usr)
+    bound: list[str] = []
+    for i, a in enumerate(argv):
+        if a == "--ro-bind-try":
+            bound.append(argv[i + 1])
+        elif a == "--symlink":
+            target = "/" + argv[i + 1]
+            assert any(target == b or target.startswith(b + "/") for b in bound), target
+    assert "/usr/sbin" in bound
 
 
 def test_a_link_leading_outside_usr_or_a_plain_directory_is_still_bound() -> None:

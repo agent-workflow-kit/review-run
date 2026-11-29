@@ -59,8 +59,8 @@ ENV_DENY_NAMES: Final = frozenset(
 #: Read-only host paths, in this order (``--ro-bind-try``: a missing one is skipped). Never all of
 #: ``/usr``; no home, no ``/etc`` beyond these entries, no ``/run``, ``/var``, ``/mnt``, ``/sys``.
 SYSTEM_BINDS: Final = (
-    "/usr/bin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share", "/usr/include",
-    "/usr/local", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/ssl",
+    "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share",
+    "/usr/include", "/usr/local", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/ssl",
     "/etc/ca-certificates", "/etc/alternatives", "/etc/passwd", "/etc/group",
 )  # fmt: skip
 
