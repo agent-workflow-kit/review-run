@@ -746,7 +746,8 @@ def load_previous(store: Store, run_id: str, *, max_bytes: int) -> PreviousRevie
     row's ``artifact.sha256`` (and size). Raises ``PrefetchFailure`` (``prefetch_failed``) with
     ``lower_code`` ``previous_missing`` (no such done run, no recorded hash, or no file),
     ``previous_modified`` (size or hash differ, or the file is a link or too large) or
-    ``previous_invalid`` (not one strict JSON object).
+    ``previous_invalid`` (not one strict JSON object, or its ``findings`` is missing or not a
+    list of objects).
     """
     run = store.get_run(run_id)
     if run is None or run.state != "done" or not run.artifact_sha256:
@@ -776,6 +777,9 @@ def load_previous(store: Store, run_id: str, *, max_bytes: int) -> PreviousRevie
     except ValueError:  # includes UnicodeDecodeError
         raise _previous_failure("previous_invalid") from None
     if not isinstance(review, dict):
+        raise _previous_failure("previous_invalid")
+    findings = review.get("findings")  # the shape the prompt block needs (prompt.py checks too)
+    if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
         raise _previous_failure("previous_invalid")
     return PreviousReview(run_id, run.artifact_sha256, review)
 

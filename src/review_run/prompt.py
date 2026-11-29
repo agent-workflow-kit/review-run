@@ -58,7 +58,6 @@ MAX_FAILING_CHECKS = 20
 PREVIOUS_REVIEW_MAX_BYTES = 64 * 1024
 PREVIOUS_BODY_CHARS = 300
 _PREVIOUS_FIELD_BUDGET = 4096
-_DROPPED_RESERVE = 64  # room for the dropped-count line inside the 64 KiB
 _CI_STATES = ("passing", "failing", "pending", "skipped")
 
 PLACEHOLDERS = ("run_id", "nonce", "inputs", "nits", "limits")
@@ -390,13 +389,20 @@ def previous_review_text(review: Mapping[str, Any]) -> str:
         f"findings: {len(findings)}",
     ]
     used = sum(len(line.encode()) + 1 for line in head) + _PREVIOUS_FENCE_OVERHEAD
+    records = [
+        json.dumps(_previous_record(f), ensure_ascii=False, separators=(", ", ": "))
+        for f in findings
+    ]
+    sizes = [len(r.encode()) + 1 for r in records]
+    # room for the count line is reserved only when something is dropped
+    limit = PREVIOUS_REVIEW_MAX_BYTES
+    if used + sum(sizes) > limit:
+        limit -= len(f"[{len(findings)} findings dropped]") + 1
     kept: list[str] = []
-    for finding in findings:
-        line = json.dumps(_previous_record(finding), ensure_ascii=False, separators=(", ", ": "))
-        size = len(line.encode()) + 1
-        if used + size > PREVIOUS_REVIEW_MAX_BYTES - _DROPPED_RESERVE:
+    for record, size in zip(records, sizes, strict=True):
+        if used + size > limit:
             break
-        kept.append(line)
+        kept.append(record)
         used += size
     lines = head + kept
     if len(kept) < len(findings):
@@ -404,9 +410,10 @@ def previous_review_text(review: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-# The input file is the opener, the body, the closer, each followed by LF: the 64 KiB covers all.
+# The input file is the opener, the body, the closer, each followed by LF (3 LFs); every body line
+# is counted with its LF, one more than the join writes, so 2 are added here.
 _PREVIOUS_FENCE_OVERHEAD = (
-    len(open_line("previous-review", "0" * 32)) + len(close_line("0" * 32)) + 3
+    len(open_line("previous-review", "0" * 32)) + len(close_line("0" * 32)) + 2
 )
 
 
@@ -418,6 +425,8 @@ def _previous_record(finding: Mapping[str, Any]) -> dict[str, Any]:
     line = finding.get("line")
     body = finding.get("body")
     prefix = body[:PREVIOUS_BODY_CHARS] if isinstance(body, str) else ""
+    if prefix.endswith("\r") and isinstance(body, str) and body[len(prefix) :][:1] == "\n":
+        prefix = prefix[:-1]  # a cut between CR and LF would leave a lone CR (a marker)
     return {
         "id": _text(finding.get("id"), SHORT_BUDGET),
         "path": _text(finding.get("path")),

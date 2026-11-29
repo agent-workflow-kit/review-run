@@ -1,6 +1,6 @@
 {
   "error": {
     "code": "internal",
-    "message": "prune is not implemented yet"
+    "message": "cron is not implemented yet"
   }
 }
