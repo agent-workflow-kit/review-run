@@ -1,7 +1,7 @@
 """The throwaway lifecycle of the code run (issue #32): creation, skip reasons, removal on every
-path, leaks, reconcile and the flow's integration. The sandbox and runner are #33 and #34: the
-default runner reports ``skipped(sandbox_unavailable)`` and tests inject runners to see the
-lifecycle around them."""
+path, leaks, reconcile and the flow's integration. The sandbox and runner are #33 and #34 (their
+own tests: ``test_sandbox``, ``test_codeexec``); here tests inject runners to see the lifecycle
+around them, and the default runner runs against the fake ``bwrap``."""
 
 # ruff: noqa: E501, F811
 
@@ -20,6 +20,7 @@ from review_run import coderun, signals, throwaway
 from review_run import store as store_mod
 from review_run.audit import Caller
 from review_run.coderun import RunContext
+from review_run.errors import ReviewRunError
 from review_run.meta import code_run_of
 from review_run.prompt import SKIP_REASONS, CodeRunInput
 from review_run.runner import run_review
@@ -33,7 +34,11 @@ SHA = "c" * 40
 
 
 @pytest.fixture
-def code_world(world: World) -> World:
+def code_world(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
+    """A world whose repo configures a code run and whose PATH holds a usable fake ``bwrap``
+    (tests that need none remove ``world.fb.bin / "bwrap"`` or script ``usable: false``)."""
+    world.fb.install_bwrap()
+    monkeypatch.setenv("PATH", str(world.fb.bin))
     world.config_text = CONFIG
     world.root = world.tmp / "xdg-state" / "review-run"  # where the ``cli`` fixture looks
     world.fb.use("agent-spawn", "outcome", outcome="needs-input")
@@ -114,7 +119,7 @@ def test_a_configured_run_creates_skips_and_removes_the_throwaway(code_world: Wo
     assert not os.path.exists(record["path"])
     assert run.throwaway_id is None
     doc = run_dir_file(world, run.run_id, "code-run.json")
-    assert code_run_of(doc)["status"] == "skipped" and doc["reason"] == "sandbox_unavailable"
+    assert code_run_of(doc)["status"] == "ok" and doc["sandbox"] == "required"  # the fake bwrap ran
 
 
 def test_the_phase_and_the_audit_record_of_the_code_run(code_world: World) -> None:
@@ -126,8 +131,8 @@ def test_the_phase_and_the_audit_record_of_the_code_run(code_world: World) -> No
     audit = [json.loads(x) for x in (world.root / "audit.jsonl").read_text().splitlines()]
     (code,) = [r for r in audit if r["action"] == "code_run"]
     assert code["target"]["run_id"] == run.run_id
-    assert code["inputs"]["throwaway_id"] is not None and code["inputs"]["sandbox"] is None
-    assert code["result"] == {"status": "skipped", "reason": "sandbox_unavailable"}
+    assert code["inputs"]["throwaway_id"] is not None and code["inputs"]["sandbox"] == "required"
+    assert code["result"] == {"status": "ok", "reason": None}
     assert "make" not in json.dumps(code)  # a hash, never the argv
 
 
@@ -902,3 +907,219 @@ def test_a_path_below_a_symlinked_ancestor_is_refused(code_world: World, tmp_pat
 def test_the_path_must_also_equal_base_dir_slash_id() -> None:
     plain = throwaway._plain_path
     assert plain("/b/wt-bbbbbbbb", "wt-aaaaaaaa", "/b") is None
+
+
+# -- the sandbox decision (issue #33) -----------------------------------------------------------
+
+
+def with_sandbox(world: World, mode: str) -> None:
+    world.config_text = (
+        f"repos:\n  {REPO}:\n    run_pr_code:\n      command: [make, test]\n      sandbox: {mode}\n"
+    )
+
+
+def capture(seen: list[RunContext]) -> Any:
+    def runner(ctx: RunContext) -> CodeRunInput:
+        seen.append(ctx)
+        return CodeRunInput.skipped("sandbox_failed")
+
+    return runner
+
+
+def test_the_runner_gets_a_profile_the_fake_grammar_accepts(
+    code_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.fakebin import _bwrap
+
+    world = code_world
+    monkeypatch.setenv("CANARY_SECRET_VALUE", "canary-1234567890")
+    seen: list[RunContext] = []
+    parsed: list[_bwrap.Parsed] = []
+
+    def runner(ctx: RunContext) -> CodeRunInput:
+        seen.append(ctx)
+        assert ctx.sandbox is not None and ctx.sandbox.argv is not None
+        parsed.append(_bwrap.parse(ctx.sandbox.argv[1:], check_fds=True))
+        return CodeRunInput.skipped("sandbox_failed")
+
+    world.run(code_runner=runner)
+    (ctx,) = seen
+    assert ctx.sandbox is not None and ctx.sandbox.decision.sandboxed
+    assert parsed[0].command == ["make", "test"]
+    assert parsed[0].args_of("--bind") == [(ctx.throwaway.path, ctx.throwaway.path)]
+    assert "canary-1234567890" not in "".join(ctx.sandbox.env.values())
+    assert "canary-1234567890" not in "".join(ctx.sandbox.argv or [])
+    # the trial run of the probe is the system part of the same profile
+    assert [c.argv[-2:] for c in world.fb.calls("bwrap")] == [["--help"], ["--", "true"]]
+
+
+def test_a_usable_sandbox_runs_the_command_through_the_default_runner(code_world: World) -> None:
+    world = code_world
+    run = world.run()
+    doc = run_dir_file(world, run.run_id, "code-run.json")
+    assert (doc["status"], doc["reason"], doc["exit_code"]) == ("ok", None, 0)
+    call = world.fb.calls("bwrap")[-1]  # after the probe's three calls
+    assert call.argv[-2:] == ["make", "test"] and "--json-status-fd" in call.argv
+    assert (world.root / "runs" / run.run_id / "code-run.txt").exists()
+
+
+def test_an_unusable_sandbox_skips_and_never_calls_the_runner(code_world: World) -> None:
+    world = code_world
+    world.fb.configure("bwrap", usable=False)
+    seen: list[RunContext] = []
+    run = world.run(code_runner=capture(seen))
+    assert seen == []
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_unavailable"
+    (record,) = records(world).values()
+    assert record["state"] == "removed" and run.throwaway_id is None
+    assert code_run_audit(world)["result"] == {"status": "skipped", "reason": "sandbox_unavailable"}
+
+
+def test_a_missing_bwrap_skips_as_unavailable(code_world: World) -> None:
+    world = code_world
+    os.unlink(world.fb.bin / "bwrap")
+    seen: list[RunContext] = []
+    run = world.run(code_runner=capture(seen))
+    assert (
+        seen == []
+        and run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_unavailable"
+    )
+
+
+def test_a_platform_that_is_not_linux_skips_as_unsupported_unless_lowered(
+    code_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_run import sandbox
+
+    world = code_world
+    real = sandbox.probe
+    monkeypatch.setattr(sandbox, "probe", lambda **kw: real("darwin", **kw))
+    seen: list[RunContext] = []
+    run = world.run(code_runner=capture(seen))
+    assert (
+        seen == []
+        and run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_unsupported"
+    )
+    assert world.fb.calls("bwrap") == []
+    for mode in ("preferred", "off"):
+        with_sandbox(world, mode)
+        run = world.run(code_runner=capture(seen))
+        assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_failed"
+    assert [c.sandbox is not None and c.sandbox.argv is None for c in seen] == [True, True]
+
+
+def test_the_probe_looks_for_bwrap_in_the_environment_given_to_the_step(
+    code_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_run import runner, sandbox
+    from review_run.coderun import StepDeps
+
+    world = code_world
+    given = {"PATH": "/only/here"}
+    seen_env: list[Any] = []
+
+    def recording(platform: str | None = None, host_env: Any = None) -> sandbox.Probe:
+        seen_env.append(host_env)
+        return sandbox.Probe("unavailable")
+
+    def deps_with_env(*args: Any, **kw: Any) -> StepDeps:
+        return StepDeps(*args, **kw, host_env=given)
+
+    monkeypatch.setattr(sandbox, "probe", recording)
+    monkeypatch.setattr(runner, "StepDeps", deps_with_env)
+    world.run(code_runner=capture([]))
+    assert seen_env == [given]
+
+
+def test_preferred_without_a_sandbox_runs_unsandboxed_with_the_warning_only_when_it_ran(
+    code_world: World,
+) -> None:
+    world = code_world
+    with_sandbox(world, "preferred")
+    world.fb.configure("bwrap", usable=False)
+    seen: list[RunContext] = []
+
+    def runner(ctx: RunContext) -> CodeRunInput:
+        seen.append(ctx)
+        return CodeRunInput.ran(output="ok", exit_code=0)
+
+    run = world.run(code_runner=runner)
+    assert seen[0].sandbox is not None
+    assert seen[0].sandbox.decision.lowered and seen[0].sandbox.argv is None
+    assert "sandbox_lowered" in run.warnings
+    assert any(r.get("code") == "sandbox_lowered" for r in log_lines(world))
+
+
+def test_preferred_that_skips_for_another_reason_carries_no_lowered_warning(
+    code_world: World,
+) -> None:
+    world = code_world
+    with_sandbox(world, "preferred")
+    world.fb.configure("bwrap", usable=False)
+    run = world.run(code_runner=lambda ctx: CodeRunInput.skipped("throwaway_failed"))
+    assert "sandbox_lowered" not in run.warnings
+
+
+def test_the_lowered_warning_is_recorded_when_the_command_starts_even_if_the_step_then_fails(
+    code_world: World,
+) -> None:
+    world = code_world
+    with_sandbox(world, "preferred")
+    world.fb.configure("bwrap", usable=False)
+
+    def runner(ctx: RunContext) -> CodeRunInput:
+        ctx.started()
+        ctx.started()  # once only
+        raise ReviewRunError("internal", "boom")
+
+    run = world.run(code_runner=runner)
+    assert run.warnings.count("sandbox_lowered") == 1
+    assert sum(r.get("code") == "sandbox_lowered" for r in log_lines(world)) == 1
+
+
+def test_off_never_probes_and_a_usable_preferred_is_sandboxed(code_world: World) -> None:
+    world = code_world
+    with_sandbox(world, "off")
+    seen: list[RunContext] = []
+    world.run(code_runner=capture(seen))
+    assert world.fb.calls("bwrap") == []
+    assert seen[0].sandbox is not None and not seen[0].sandbox.decision.sandboxed
+    with_sandbox(world, "preferred")
+    seen.clear()
+    run = world.run(code_runner=capture(seen))
+    assert seen[0].sandbox is not None and seen[0].sandbox.decision.sandboxed
+    assert "sandbox_lowered" not in run.warnings
+
+
+def test_a_refused_ro_bind_skips_and_the_throwaway_is_removed(
+    code_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_run import sandbox
+
+    world = code_world
+
+    def refuse(entries: Any, env: Any = None, workdir: Any = None) -> Any:
+        raise sandbox.RoBindRefused("refused location")
+
+    monkeypatch.setattr(sandbox, "open_ro_binds", refuse)
+    seen: list[RunContext] = []
+    run = world.run(code_runner=capture(seen))
+    assert seen == []
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "ro_bind_refused"
+    (record,) = records(world).values()
+    assert record["state"] == "removed"
+    assert code_run_audit(world)["result"] == {"status": "skipped", "reason": "ro_bind_refused"}
+
+
+def test_descriptors_are_closed_after_the_runner_even_when_it_raises(code_world: World) -> None:
+    world = code_world
+    holder: list[tuple[int, ...]] = []
+
+    def runner(ctx: RunContext) -> CodeRunInput:
+        assert ctx.sandbox is not None
+        holder.append(ctx.sandbox.pass_fds)
+        raise RuntimeError("boom")
+
+    run = world.run(code_runner=runner)
+    assert run.reason == "internal"
+    assert all(not os.path.exists(f"/proc/self/fd/{fd}") for fd in holder[0])

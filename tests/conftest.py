@@ -12,10 +12,14 @@ import pytest
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
+from review_run import sandbox
 from tests.fake_gateway import fake_gateway  # noqa: F401  (fixture)
 from tests.fakes import fakebin, launch_inputs  # noqa: F401  (fixtures)
 from tests.proc_guard import proc_tracker  # noqa: F401  (autouse fixture)
 from tests.run_helpers import routed, world  # noqa: F401  (fixtures)
+
+# The real sandbox lookup, before the autouse fixture below filters it (for the lookup's tests).
+REAL_WHICH = sandbox._which  # pyright: ignore[reportPrivateUsage]
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
 
@@ -43,6 +47,36 @@ def private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pa
         if name.startswith("REVIEW_RUN_"):
             monkeypatch.delenv(name)
     yield home
+
+
+@pytest.fixture(autouse=True)
+def no_real_bwrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sandbox probe finds only a ``bwrap`` under the test's own directory (a fake), never the
+    machine's real one, so a run's outcome does not depend on what is installed."""
+    real = REAL_WHICH
+
+    def only_fakes(name: str, search: str) -> str | None:
+        found = real(name, search)
+        return found if found is not None and found.startswith(str(tmp_path) + os.sep) else None
+
+    monkeypatch.setattr(sandbox, "_which", only_fakes)
+
+
+@pytest.fixture(autouse=True)
+def temp_roots_not_reserved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test's directories live in ``/tmp``, which ``ro_binds`` refuses (it holds host
+    sockets): the refusal of the temporary roots is switched off, and ``strict_temp_roots`` (the
+    tests of the refusal itself) switches it back on."""
+    from review_run import config_semantic
+
+    monkeypatch.setattr(config_semantic, "_TEMP_BIND_ROOTS", ())
+
+
+@pytest.fixture
+def strict_temp_roots(monkeypatch: pytest.MonkeyPatch) -> None:
+    from review_run import config_semantic
+
+    monkeypatch.setattr(config_semantic, "_TEMP_BIND_ROOTS", ("/tmp", "/var/tmp"))  # noqa: S108
 
 
 @pytest.fixture(autouse=True)

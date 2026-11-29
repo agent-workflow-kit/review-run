@@ -160,7 +160,28 @@
   "plugin_dirs": [
     "/TMP/bundled-plugin"
   ],
-  "tools": [],
+  "tools": [
+    {
+      "name": "forgectl",
+      "path": "/TMP/fakebin-run/bin/forgectl",
+      "version": "0.56.0"
+    },
+    {
+      "name": "pr-comment",
+      "path": "/TMP/fakebin-run/bin/pr-comment",
+      "version": "0.39.0"
+    },
+    {
+      "name": "agent-spawn",
+      "path": "/TMP/fakebin-run/bin/agent-spawn",
+      "version": "0.38.1"
+    },
+    {
+      "name": "claude-session",
+      "path": "/TMP/fakebin-run/bin/claude-session",
+      "version": "0.45.2"
+    }
+  ],
   "manifest": [
     {
       "file": "f0001",

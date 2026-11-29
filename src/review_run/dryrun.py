@@ -15,26 +15,27 @@ Any other failure while the plan is built (an unreadable guidelines file, a prom
 fit, a write error) is the plan's ``would_fail`` ``["internal"]``, as a real run ends ``internal``
 (exit 12) there. A SIGTERM unwinds (exit 143) so the scratch directory is still removed.
 
-Seams: ``tools`` stays empty and ``code_run_plan`` reports the sandbox probe as ``unknown`` until
-the readiness facts land (TODO(#41)); ``would_skip`` already knows ``throwaway_leaks`` and
-``wtctl_missing``.
+The code-run plan runs the bubblewrap probe (read-only, through the gateway) and decides the
+sandbox skip with ``sandbox.decide``, the function a real run uses. ``tools`` lists the sibling
+tools steps 1 and 2 resolved, then ``bwrap`` (whatever ``would_skip`` is).
 """
 
 from __future__ import annotations
 
 import json
-import sqlite3
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from . import launch as lc
+from . import sandbox
 from .errors import ExitCode, ReviewRunError
 from .inputs import compose_prompt, fetch_and_manifest
 from .prefetch import PrefetchFailure
 from .preflight import PLACEHOLDER_RUN_ID, RunPlan, scratch_dir
 from .prompt import input_paths, write_prompt_files
 from .sanitizer import sanitize_inline
-from .store import Store
+from .store import Store, peek_leaked_throwaway_count
 from .throwaway import LEAK_LIMIT
 
 SCHEMA_VERSION = 1
@@ -47,38 +48,88 @@ _EMPTY_COVERAGE: dict[str, Any] = {
 _EMPTY_SIZES = {"files": 0, "diff_bytes": 0, "provided_bytes": 0, "provided_files": 0}
 
 
-def _would_skip(plan: RunPlan, root: Path) -> str | None:
-    """The skip reasons knowable without running anything, in a real run's order: the leak cap
-    (store access that writes no run row or audit record, only when ``state.db`` exists; a
-    ``sqlite3.Error`` means unknown, so no reason) and a missing ``wtctl`` (found by preflight)."""
-    if (root / "state.db").exists():
-        try:
-            with Store.open(root) as store:
-                if store.leaked_throwaway_count() >= LEAK_LIMIT:
-                    return "throwaway_leaks"
-        except sqlite3.Error:  # an unreadable store: the leak count is unknown, not a skip
-            return None
+def _store_skip(plan: RunPlan, root: Path) -> str | None:
+    """The skip reasons that come before the sandbox, in a real run's order: the leak cap (read
+    through a read-only connection that creates, migrates and chmods nothing; an unreadable or
+    older store gives no reason, an unsafe or newer one is the command's error) and a missing
+    ``wtctl`` (found by preflight)."""
+    if peek_leaked_throwaway_count(root) >= LEAK_LIMIT:
+        return "throwaway_leaks"
     return "wtctl_missing" if plan.wtctl_missing else None
 
 
-def code_run_plan(plan: RunPlan, root: Path) -> dict[str, Any]:
-    """What the code-run step would do. TODO(#41): the bubblewrap probe, and with it the
-    sandbox-derived ``would_skip`` reasons (``sandbox_unavailable``, ``sandbox_unsupported``); until
-    then a configured code run reports the probe as ``unknown`` (not probed yet), and none
-    configured is ``not_applicable`` with no skip."""
+def _sandbox_facts(
+    config: Mapping[str, Any], host_env: Mapping[str, str] | None
+) -> tuple[sandbox.Probe | None, str | None]:
+    """The probe (None when the mode never probes) and the sandbox-derived skip reason, decided by
+    the function a real run uses (``sandbox.decide``) over one probe, then the ``ro_binds`` checks
+    ``sandbox.prepare`` makes once a sandbox is chosen (``open_ro_binds`` only opens ``O_PATH``
+    descriptors and closes them at once; the throwaway does not exist, so an entry inside it
+    cannot be refused here)."""
+    found: list[sandbox.Probe] = []
+
+    def probe_once() -> sandbox.Probe:
+        found.append(sandbox.probe(host_env=host_env))
+        return found[0]
+
+    try:
+        decision = sandbox.decide(str(config.get("sandbox", "required")), probe_once)
+    except sandbox.SandboxSkip as skip:
+        return (found[0] if found else None), skip.reason
+    if decision.sandboxed:
+        entries = [str(e) for e in config.get("ro_binds") or []]
+        try:
+            sandbox.open_ro_binds(entries, host_env).close()
+        except sandbox.RoBindRefused:
+            return (found[0] if found else None), "ro_bind_refused"
+    return (found[0] if found else None), None
+
+
+def code_run_plan(
+    plan: RunPlan, root: Path, host_env: Mapping[str, str] | None = None
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """What the code-run step would do, and the ``bwrap`` tool found on the way: the
+    bubblewrap probe (read-only: ``--version``, ``--help`` and a trial of the profile around
+    ``true``, all through the gateway; not run for ``sandbox: off``, as a real run does not probe
+    then) and the first skip reason in a real run's order: ``throwaway_leaks``, ``wtctl_missing``,
+    then the sandbox's (``sandbox_unavailable``, ``sandbox_unsupported``, ``ro_bind_refused``).
+    None configured is ``not_applicable`` with no skip. The reasons only a live run can meet
+    (``throwaway_refused``, ``ref_unavailable``, ``throwaway_failed``, ``sandbox_failed``) are
+    never reported."""
     config = plan.resolved.values.get("run_pr_code")
     if config is None:
-        return {
-            "configured": False,
-            "sandbox": None,
-            "sandbox_probe": "not_applicable",
-            "would_skip": None,
-        }
+        return _not_configured(), []
+    found, sandbox_skip = _sandbox_facts(config, host_env)
+    tools: list[dict[str, Any]] = []
+    if found is not None and found.state != "unsupported":
+        tools.append({"name": "bwrap", "path": found.path, "version": found.version})
+    return {
+        "configured": True,
+        "sandbox": config.get("sandbox", "required"),
+        "sandbox_probe": "not_applicable" if found is None else found.state,
+        "would_skip": _store_skip(plan, Path(root)) or sandbox_skip,
+    }, tools
+
+
+def _not_configured() -> dict[str, Any]:
+    return {
+        "configured": False,
+        "sandbox": None,
+        "sandbox_probe": "not_applicable",
+        "would_skip": None,
+    }
+
+
+def _unknown_code_run_plan(plan: RunPlan) -> dict[str, Any]:
+    """The plan when its facts could not be gathered (``would_fail`` has ``internal``)."""
+    config = plan.resolved.values.get("run_pr_code")
+    if config is None:
+        return _not_configured()
     return {
         "configured": True,
         "sandbox": config.get("sandbox", "required"),
         "sandbox_probe": "unknown",
-        "would_skip": _would_skip(plan, Path(root)),
+        "would_skip": None,
     }
 
 
@@ -110,7 +161,9 @@ def _build(
     return manifest.to_json(), manifest.coverage_preview(), sizes, argv
 
 
-def build_plan(plan: RunPlan, root: Path) -> dict[str, Any]:
+def build_plan(
+    plan: RunPlan, root: Path, host_env: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     """The dry-run document for ``plan``. Reads through forgectl and ``pr-comment draft new`` and
     (with ``--previous``) the stored review; writes only into a scratch directory it removes."""
     run_dir = Path(root) / "runs" / PLACEHOLDER_RUN_ID  # the argv's shape; nothing is created
@@ -134,6 +187,14 @@ def build_plan(plan: RunPlan, root: Path) -> dict[str, Any]:
         raise  # state_unsafe, schema_newer, ...: the command's error envelope, not a plan outcome
     except Exception:  # a real run ends ``internal`` (the runner's catch-all) wherever this fails
         would_fail = ["internal"]
+    try:
+        code_plan, tools = code_run_plan(plan, root, host_env)
+    except ReviewRunError:
+        raise  # state_unsafe, schema_newer: the command's error envelope, not a plan outcome
+    except Exception:  # a real run ends ``internal`` here too; its facts are then unknown
+        if "internal" not in would_fail:
+            would_fail.append("internal")
+        code_plan, tools = _unknown_code_run_plan(plan), []
     would_exit = ExitCode.FAILED if would_fail else ExitCode.OK
     return {
         "schema_version": SCHEMA_VERSION,
@@ -147,11 +208,12 @@ def build_plan(plan: RunPlan, root: Path) -> dict[str, Any]:
         "settings": plan.settings.document()["settings"],
         "launch_argv": argv,
         "plugin_dirs": list(plan.settings.plugin_dirs),
-        "tools": [],  # TODO(#41): sibling names, paths and versions
+        "tools": [{"name": t.name, "path": t.path, "version": t.version} for t in plan.tools]
+        + tools,
         "manifest": manifest_json,
         "coverage_preview": coverage,
         "sizes": sizes,
-        "code_run_plan": code_run_plan(plan, root),
+        "code_run_plan": code_plan,
         "would_fail": would_fail,
         "would_exit": int(would_exit),
         "warnings": [],

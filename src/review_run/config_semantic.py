@@ -229,6 +229,12 @@ _CREDENTIAL_HOME_PATHS: Final = (
 _CREDENTIAL_GLOBS: Final = (".cargo/credentials*", ".m2/settings*.xml")
 _SYSTEM_PREFIXES: Final = ("/proc", "/sys", "/dev", "/run", "/var/run", "/root", "/media")
 _WSL_DRIVE_RE: Final = re.compile(r"/mnt/[A-Za-z](?:/|\Z)")
+#: A real path that equals, contains or lies inside one of these is refused: they hold host sockets
+#: (tmux, ssh-agent, runtime directories) or WSL's driver store. ``/`` is refused on its own.
+_RESERVED_BIND_ROOTS: Final = ("/run", "/var/run", "/mnt/wsl", "/usr/lib/wsl")
+#: The temporary roots (a separate name so the tests, whose temporary directories live in ``/tmp``,
+#: can narrow them; the tests of the refusal itself restore it).
+_TEMP_BIND_ROOTS: Final = ("/tmp", "/var/tmp")  # noqa: S108
 
 
 def _inside(path: str, base: str) -> bool:
@@ -278,6 +284,10 @@ def _bind_refusal(
         return "the home directory and its ancestors are refused"
     if real in ("/mnt", "/media", "/root") or _WSL_DRIVE_RE.match(real):
         return "a system or drive-mount location is refused"
+    for root in (*_RESERVED_BIND_ROOTS, *_TEMP_BIND_ROOTS):
+        for form in {root, os.path.realpath(root)}:
+            if _inside(real, form) or _inside(form, real):
+                return "a location holding host sockets or the WSL driver store is refused"
     if any(_inside(real, p) for p in _SYSTEM_PREFIXES):
         return "a system location is refused"
     if _inside(state, real):
@@ -289,6 +299,22 @@ def _bind_refusal(
     ):
         return "a path with a credential component is refused"
     return None
+
+
+def ro_bind_refusal(
+    given: str, real: str, env: Mapping[str, str] | None = None, workdir: str | None = None
+) -> str | None:
+    """The run-time check of one opened ``ro_binds`` entry (``real`` is the path of the opened
+    object, from ``/proc/self/fd``): the same refusals as at load, evaluated afresh, and, with
+    ``workdir`` (the throwaway), an entry that equals, contains or lies inside it. A credential
+    location that does not exist still counts (the stricter reading)."""
+    homes = _homes(env)
+    reason = _bind_refusal(given, real, homes, _credential_locations(homes, env), _state_dir(env))
+    if reason is None and workdir is not None:
+        work = os.path.realpath(workdir)
+        if _inside(work, real) or _inside(real, work):
+            return "the throwaway, a parent of it or a directory inside it is refused"
+    return reason
 
 
 def check_ro_binds(

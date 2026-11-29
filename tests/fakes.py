@@ -127,6 +127,21 @@ class FakeBin:
     def _write(self) -> None:
         (self.dir / "scenario.json").write_text(json.dumps(self.scenario), encoding="utf-8")
 
+    def install_bwrap(self, **config: Any) -> str:
+        """Put the fake ``bwrap`` (``tests/fakebin/_bwrap.py``, unverified against the real one)
+        in the wrapper directory, with scenario keys ``version``, ``usable``, ``hide_flags`` and
+        ``exit``. Not installed by default: a run then finds no sandbox. Returns its path."""
+        wrapper = self.bin / "bwrap"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            f"FAKEBIN_DIR={shlex.quote(str(self.dir))} exec "
+            f'{shlex.quote(sys.executable)} -E -s {shlex.quote(str(FAKEBIN_SRC / "bwrap"))} "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        self.configure("bwrap", **config)
+        return str(wrapper)
+
     def argv0(self, tool: str) -> str:
         return str(self.bin / tool)
 

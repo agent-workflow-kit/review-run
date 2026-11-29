@@ -138,6 +138,20 @@ class FakeGateway:
                 raise item
         return _DoneHandle()
 
+    def start_command(
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        out_fd: int,
+        cwd: str | None = None,
+        pass_fds: Sequence[int] = (),
+        supervised: bool = False,
+        limits: bool = False,
+        grace: float = 5.0,
+    ) -> gw.CommandHandle:
+        raise AssertionError(f"unscripted start_command: {argv[0]!r}")
+
     def assert_no_marker(self, marker: str) -> None:
         """Fail when ``marker`` (planted untrusted text) is in any recorded argv, env or cwd."""
         for call in self.calls:

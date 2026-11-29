@@ -344,6 +344,50 @@ def _prepare_db_file(path: Path) -> None:
 
 # ---------------------------------------------------------------- the store
 
+#: The count behind ``Store.leaked_throwaway_count``: runs without a live runner that still
+#: record a throwaway.
+LEAKED_THROWAWAY_SQL = (
+    "SELECT COUNT(*) FROM runs WHERE state IN ('done', 'failed', 'escalated')"
+    " AND throwaway_id IS NOT NULL"
+)
+
+
+def peek_leaked_throwaway_count(root: Path | str) -> int:
+    """``Store.leaked_throwaway_count`` for the dry run, with no side effect: the database is
+    opened read-only (immutable when no ``-wal`` or ``-shm`` file exists, so no side file is
+    created) and is neither created, migrated nor chmodded. A missing file, table or column
+    (an older schema) and any other ``sqlite3.Error`` count as no leak. The file is checked as
+    ``Store.open`` does (``state_unsafe`` for a symlink, a directory or a foreign file) and a
+    newer schema is ``schema_newer``, so the dry run ends as a real run would."""
+    path = Path(root) / "state.db"
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        raise _unsafe() from None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        raise _unsafe()
+    try:
+        escaped = str(path).replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+        # With no -wal/-shm beside it no run is live, and a plain read-only open of a WAL database
+        # would create both; ``immutable=1`` opens it without creating anything. When either
+        # exists (a run may be live or crashed) they are already there, so ``mode=ro`` is used.
+        quiet = not any(os.path.lexists(f"{path}{suffix}") for suffix in ("-wal", "-shm"))
+        flags = "mode=ro&immutable=1" if quiet else "mode=ro"
+        conn = sqlite3.connect(f"file:{escaped}?{flags}", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return 0
+    try:
+        found = _read_version(conn)
+        if found > len(MIGRATIONS):
+            _raise_newer(found, len(MIGRATIONS))
+        return int(conn.execute(LEAKED_THROWAWAY_SQL).fetchone()[0])
+    except sqlite3.Error:
+        return 0
+    finally:
+        conn.close()
+
 
 class Store:
     """One connection to ``state.db``. Not shared between threads or processes."""
@@ -1044,10 +1088,7 @@ class Store:
         """How many runs without a live runner still record a throwaway (terminal or escalated:
         the ``throwaway_leaks`` skip)."""
         with self._lenient():
-            row = self._conn.execute(
-                "SELECT COUNT(*) FROM runs WHERE state IN ('done', 'failed', 'escalated')"
-                " AND throwaway_id IS NOT NULL"
-            ).fetchone()
+            row = self._conn.execute(LEAKED_THROWAWAY_SQL).fetchone()
         return int(row[0])
 
     def set_throwaway(
@@ -1382,4 +1423,5 @@ __all__ = [
     "generate_run_id",
     "is_run_id",
     "lease_name",
+    "peek_leaked_throwaway_count",
 ]

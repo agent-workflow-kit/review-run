@@ -50,7 +50,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -129,9 +128,9 @@ def locate_binary(argv0: str, path_env: str) -> str:
     that re-points them keeps working."""
     found: str | None = None
     if os.path.basename(argv0) == PROG:
-        found = os.path.abspath(argv0) if "/" in argv0 else shutil.which(argv0, path=path_env)
+        found = os.path.abspath(argv0) if "/" in argv0 else gateway.resolve_program(argv0, path_env)
     if found is None:
-        found = shutil.which(PROG, path=path_env)
+        found = gateway.resolve_program(PROG, path_env)
     if found is None:
         raise ReviewRunError(
             "failed",
@@ -183,7 +182,7 @@ def path_dirs(binary: str, path_env: str, home: str) -> list[str]:
     path_env = _absolute_only(path_env)
     dirs: list[tuple[str, str]] = [(os.path.dirname(binary), "the directory of review-run")]
     for tool in SIBLINGS:
-        found = shutil.which(tool, path=path_env)
+        found = gateway.resolve_program(tool, path_env)
         if found is not None:
             dirs.append((os.path.dirname(os.path.abspath(found)), f"the directory of {tool}"))
     local = ""
@@ -325,7 +324,7 @@ class Crontab:
     @classmethod
     def find(cls, environ: Mapping[str, str]) -> Crontab:
         path_env = environ.get("PATH") or os.defpath
-        found = shutil.which("crontab", path=_absolute_only(path_env))
+        found = gateway.resolve_program("crontab", path_env)
         if found is None:
             raise ReviewRunError(
                 "failed",
