@@ -53,6 +53,7 @@ class Routed:
         term_grace: float = 0.0,
         on_start: Callable[[int], None] | None = None,
         signal_stop: gw.SignalStop | None = None,
+        max_output_bytes: int | None = None,
     ) -> CompletedRun:
         self.calls.append(tuple(argv))
         self.envs.append(None if env is None else dict(env))
@@ -76,6 +77,7 @@ class Routed:
             cwd=str(self.fb.dir),
             term_grace=term_grace,
             signal_stop=signal_stop,
+            max_output_bytes=max_output_bytes,
         )
 
     def spawn_detached(

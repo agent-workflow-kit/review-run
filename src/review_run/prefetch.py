@@ -150,8 +150,8 @@ class Prefetch:
     draft_id: str
     anchor: Anchor
     files: tuple[FileEntry, ...]
-    # TODO(#14): the diff may contain lone surrogates; it must go through sanitize before any
-    # UTF-8 write or send
+    # Invariant: the diff may hold lone surrogates; size it and encode it only with
+    # ``errors="surrogatepass"`` (manifest, dry run) or after ``sanitize``.
     diff: str
     ci: Ci
     attempts: int
@@ -224,8 +224,10 @@ class LowerFailure(Exception):
         code: str,
         reason: str | None = None,
         retry_after_s: int | None = None,
+        stream: str | None = None,
     ) -> None:
         super().__init__(f"{tool} failed ({code})")
+        self.stream = stream
         self.tool = tool
         self.exit_code = exit_code
         self.code = code
@@ -319,7 +321,28 @@ def lower_failure(tool: str, done: gateway.CompletedRun) -> LowerFailure:
     return LowerFailure(tool, done.returncode, code or "failed", reason, retry_after)
 
 
-def call_json(tool: str, args: list[str], *, timeout: float = CALL_TIMEOUT) -> Any:
+#: The diff travels as a JSON string: a newline, quote or backslash takes two bytes, a control
+#: character or lone surrogate up to six (``\\uXXXX``). The stream cap is the ceiling times this
+#: factor plus ``DIFF_ENVELOPE_BYTES`` for the rest of the document; the exact check on the
+#: parsed diff still decides.
+DIFF_JSON_FACTOR = 6
+DIFF_ENVELOPE_BYTES = 1024 * 1024
+
+
+def diff_output_cap(hard_ceiling_bytes: int) -> int:
+    """The per-stream cap for the ``forgectl diff`` call: never below the gateway default, never
+    above ``gateway.MAX_OUTPUT_HARD``."""
+    wanted = hard_ceiling_bytes * DIFF_JSON_FACTOR + DIFF_ENVELOPE_BYTES
+    return min(max(gateway.MAX_OUTPUT, wanted), gateway.MAX_OUTPUT_HARD)
+
+
+def call_json(
+    tool: str,
+    args: list[str],
+    *,
+    timeout: float = CALL_TIMEOUT,
+    max_output_bytes: int | None = None,
+) -> Any:
     """Run ``<tool> <args>`` through the gateway and return its parsed stdout (exit 0 only).
 
     Raises ``LowerFailure`` for a gateway failure, a non-zero exit (with the envelope's closed
@@ -327,9 +350,14 @@ def call_json(tool: str, args: list[str], *, timeout: float = CALL_TIMEOUT) -> A
     (``invalid_output``).
     """
     try:
-        done = gateway.run([tool, *args], timeout=timeout)
+        extra: dict[str, Any] = {}
+        if max_output_bytes is not None:
+            extra["max_output_bytes"] = max_output_bytes
+        done = gateway.run([tool, *args], timeout=timeout, **extra)
     except gateway.GatewayError as exc:
-        raise LowerFailure(tool, None, exc.lower_code) from None
+        raise LowerFailure(
+            tool, None, exc.lower_code, stream=getattr(exc, "stream", None)
+        ) from None
     if done.returncode != 0:
         raise lower_failure(tool, done)
     try:
@@ -509,9 +537,15 @@ def _parse_ci(d: dict[str, Any]) -> Ci:
     )
 
 
-def _read(tool: str, args: list[str], parse: Callable[[Any], Any]) -> Any:
+def _read(
+    tool: str,
+    args: list[str],
+    parse: Callable[[Any], Any],
+    *,
+    max_output_bytes: int | None = None,
+) -> Any:
     """``call_json`` then ``parse``; a document of the wrong shape is ``invalid_output``."""
-    doc = call_json(tool, args)
+    doc = call_json(tool, args, max_output_bytes=max_output_bytes)
     try:
         return parse(doc)
     except _Bad:
@@ -647,10 +681,19 @@ def _attempt(
         raise PrefetchFailure(TOO_LARGE, tool="forgectl", lower_code="files_incomplete")
 
     try:
-        doc, got = _read("forgectl", ["diff", pr, "--json"], lambda d: _parse_head(d, pr))
+        doc, got = _read(
+            "forgectl",
+            ["diff", pr, "--json"],
+            lambda d: _parse_head(d, pr),
+            max_output_bytes=diff_output_cap(hard_ceiling_bytes),
+        )
     except LowerFailure as failure:
-        if failure.exit_code is None and failure.code == "output_too_large":
-            # the gateway's output cap equals the default hard ceiling: that is "too large"
+        if (
+            failure.exit_code is None
+            and failure.code == "output_too_large"
+            and failure.stream != "stderr"
+        ):
+            # the stream passed the cap derived from the ceiling (diff_output_cap): too large
             raise PrefetchFailure(TOO_LARGE, tool="forgectl", lower_code="hard_ceiling") from None
         raise
     if got != head:

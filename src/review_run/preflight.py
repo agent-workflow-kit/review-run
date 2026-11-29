@@ -33,7 +33,7 @@ from .config_semantic import _plugin_name as plugin_name
 from .errors import ReviewRunError
 from .fsmodes import DIR_MODE, create_private_file, ensure_private_dir
 from .plugin_hash import PluginTreeError, plugin_dirs_sha256
-from .prefetch import PrFacts, check_pr_argument, resolve_pr
+from .prefetch import PrFacts, check_pr_argument, resolve_pr, strict_json
 from .settings import (
     ProfilePlan,
     RunSettings,
@@ -41,7 +41,6 @@ from .settings import (
     effective_profile,
     launch_env,
     launch_flags,
-    strict_finite_json,
 )
 from .store import Run, Store, default_state_root, ensure_state_root
 
@@ -378,7 +377,7 @@ _AGENT_SPAWN_REFUSALS: Final = frozenset(
 
 def _envelope(stdout: str) -> dict[str, Any] | None:
     try:
-        doc = strict_finite_json(stdout)
+        doc = strict_json(stdout)
     except (ValueError, RecursionError):
         return None
     error = doc.get("error") if isinstance(doc, dict) else None
@@ -401,7 +400,7 @@ def map_dry_run(returncode: int, stdout: str) -> None:
     tool = "agent-spawn"
     if returncode == 0:
         try:
-            plan = strict_finite_json(stdout)
+            plan = strict_json(stdout)
         except (ValueError, RecursionError):
             plan = None
         if (
@@ -414,7 +413,7 @@ def map_dry_run(returncode: int, stdout: str) -> None:
         return
     if returncode == 20:
         try:
-            plan = strict_finite_json(stdout)
+            plan = strict_json(stdout)
         except (ValueError, RecursionError):
             plan = None
         reason = _word(plan.get("would_refuse")) if isinstance(plan, dict) else None

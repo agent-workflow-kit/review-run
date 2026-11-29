@@ -65,6 +65,9 @@ from . import signals
 
 #: At most this many bytes are kept per stream; one more byte kills the child.
 MAX_OUTPUT = 8 * 1024 * 1024
+#: The most a call may raise its per-stream cap to (``max_output_bytes``); above it is a
+#: programming error (``ValueError``).
+MAX_OUTPUT_HARD = 64 * 1024 * 1024
 _CHUNK = 64 * 1024
 _DRAIN_BUDGET = 1024 * 1024  # most bytes taken per stream after the leader exited
 _POLL = 0.2  # seconds between checks whether the child exited while its pipes stay open
@@ -90,9 +93,14 @@ class ToolMissing(GatewayError):
 
 
 class OutputTooLarge(GatewayError):
-    """The program printed more than ``MAX_OUTPUT`` bytes on one stream and was killed."""
+    """The program printed more than the call's per-stream cap (default ``MAX_OUTPUT``) on one
+    stream and was killed. ``stream`` names it (``stdout`` or ``stderr``) when known."""
 
     lower_code = "output_too_large"
+
+    def __init__(self, message: str = "", stream: str | None = None) -> None:
+        super().__init__(message)
+        self.stream = stream
 
 
 @dataclass(frozen=True)
@@ -116,6 +124,18 @@ def _check_text(value: object, what: str) -> str:
     return value
 
 
+def output_cap(max_output_bytes: int | None) -> int:
+    """The per-stream cap of one call: ``MAX_OUTPUT`` unless a valid ``max_output_bytes`` is
+    given (``ValueError`` below 1, above ``MAX_OUTPUT_HARD`` or not an integer)."""
+    if max_output_bytes is None:
+        return MAX_OUTPUT
+    if isinstance(max_output_bytes, bool) or not isinstance(max_output_bytes, int):
+        raise ValueError("max_output_bytes must be an integer")
+    if not 1 <= max_output_bytes <= MAX_OUTPUT_HARD:
+        raise ValueError(f"max_output_bytes must be from 1 to {MAX_OUTPUT_HARD}")
+    return max_output_bytes
+
+
 def check_call(
     argv: Sequence[str],
     timeout: float,
@@ -124,13 +144,16 @@ def check_call(
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     term_grace: float = 0.0,
+    max_output_bytes: int | None = None,
 ) -> bytes | None:
     """Validate one call's arguments (shared by every gateway implementation, run first).
 
     Programming errors raise ``ValueError``. ``stdin`` that cannot be encoded (``surrogateescape``
     UTF-8) or is longer than ``MAX_OUTPUT`` bytes raises ``GatewayError`` without the text. Returns
-    the encoded ``stdin`` (``None`` when there is none).
+    the encoded ``stdin`` (``None`` when there is none). ``max_output_bytes`` (``None`` for
+    ``MAX_OUTPUT``) must be an integer from 1 to ``MAX_OUTPUT_HARD``.
     """
+    output_cap(max_output_bytes)
     if not isinstance(argv, (list, tuple)) or not argv:
         raise ValueError("argv must be a non-empty list of strings")
     if not all(isinstance(a, str) and "\0" not in a for a in argv) or not argv[0]:
@@ -196,8 +219,12 @@ class Gateway(Protocol):
         cwd: str | None = None,
         term_grace: float = 0.0,
         on_start: Callable[[int], None] | None = None,
+        max_output_bytes: int | None = None,
     ) -> CompletedRun:
         """Run ``argv`` without a shell and capture its output.
+
+        ``max_output_bytes`` replaces the per-stream cap ``MAX_OUTPUT`` for this call (1 to
+        ``MAX_OUTPUT_HARD``); one byte more on a stream raises ``OutputTooLarge``.
 
         ``env`` is the child's complete environment (``None`` inherits ours). ``on_start`` is
         called with the child's PID as soon as the process exists (before any output is read);
@@ -393,8 +420,18 @@ class SystemGateway:
         term_grace: float = 0.0,
         on_start: Callable[[int], None] | None = None,
         signal_stop: SignalStop | None = None,
+        max_output_bytes: int | None = None,
     ) -> CompletedRun:
-        data = check_call(argv, timeout, stdin=stdin, env=env, cwd=cwd, term_grace=term_grace)
+        data = check_call(
+            argv,
+            timeout,
+            stdin=stdin,
+            env=env,
+            cwd=cwd,
+            term_grace=term_grace,
+            max_output_bytes=max_output_bytes,
+        )
+        cap = output_cap(max_output_bytes)
         args = list(argv)
         if cwd is not None and not os.path.isdir(cwd):
             raise GatewayError("working directory missing")
@@ -428,7 +465,7 @@ class SystemGateway:
                 if on_start is not None:
                     started = True
                     on_start(proc.pid)
-                out, err = _communicate(proc, data, timeout)
+                out, err = _communicate(proc, data, timeout, cap)
                 result = proc
             except BaseException as exc:
                 # Timeout, overflow, interrupt or any failure: end exactly the group we created,
@@ -515,13 +552,14 @@ class SystemGateway:
 
 
 def _communicate(
-    proc: subprocess.Popen[bytes], data: bytes | None, timeout: float
+    proc: subprocess.Popen[bytes], data: bytes | None, timeout: float, cap: int = MAX_OUTPUT
 ) -> tuple[bytes, bytes]:
     """Feed ``data``; collect stdout and stderr with a per-stream cap and a deadline.
 
-    When the leader exits, what is already buffered in the pipes is drained once (bounded, never
-    raising: a call whose leader exited returns) and no EOF is awaited, so a group member that
-    inherited the pipes cannot hold the call past the leader's exit.
+    When the leader exits, what is already buffered in the pipes is drained once (bounded by
+    _DRAIN_BUDGET; more than the cap raises OutputTooLarge, as it does while the leader runs) and
+    no EOF is awaited, so a group member that inherited the pipes cannot hold the call past the
+    leader's exit.
     """
     deadline = time.monotonic() + timeout
     assert proc.stdout is not None and proc.stderr is not None
@@ -569,13 +607,21 @@ def _communicate(
                     selector.unregister(key.fileobj)
                     continue
                 sizes[fd] += len(block)
-                if sizes[fd] > MAX_OUTPUT:
-                    raise OutputTooLarge(f"a call printed more than {MAX_OUTPUT} bytes")
+                if sizes[fd] > cap:
+                    raise OutputTooLarge(
+                        f"a call printed more than {cap} bytes", _stream_name(proc, fd)
+                    )
                 chunks[fd].append(block)
         if exited:
             for stream in (proc.stdout, proc.stderr):
                 if stream.fileno() in {k.fd for k in selector.get_map().values()}:
-                    _drain(stream.fileno(), chunks[stream.fileno()], sizes)
+                    _drain(
+                        stream.fileno(),
+                        chunks[stream.fileno()],
+                        sizes,
+                        cap,
+                        _stream_name(proc, stream.fileno()),
+                    )
         try:
             proc.wait(timeout=max(0.0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
@@ -585,8 +631,19 @@ def _communicate(
     return b"".join(chunks[proc.stdout.fileno()]), b"".join(chunks[proc.stderr.fileno()])
 
 
-def _drain(fd: int, chunks: list[bytes], sizes: dict[int, int]) -> None:
-    """Read what is already buffered (up to ``_DRAIN_BUDGET`` bytes); drop what passes the cap."""
+def _stream_name(proc: subprocess.Popen[bytes], fd: int) -> str:
+    return "stdout" if proc.stdout is not None and proc.stdout.fileno() == fd else "stderr"
+
+
+def _drain(
+    fd: int,
+    chunks: list[bytes],
+    sizes: dict[int, int],
+    cap: int = MAX_OUTPUT,
+    stream: str | None = None,
+) -> None:
+    """Read what is already buffered (up to ``_DRAIN_BUDGET`` bytes); more than ``cap`` bytes in
+    all raises ``OutputTooLarge``, as it does while the leader runs."""
     budget = _DRAIN_BUDGET
     while budget > 0:
         try:
@@ -596,10 +653,10 @@ def _drain(fd: int, chunks: list[bytes], sizes: dict[int, int]) -> None:
         if not block:
             return
         budget -= len(block)
-        room = MAX_OUTPUT - sizes[fd]
-        if room > 0:
-            chunks.append(block[:room])
-            sizes[fd] += min(room, len(block))
+        if len(block) > cap - sizes[fd]:
+            raise OutputTooLarge(f"a call printed more than {cap} bytes", stream)
+        chunks.append(block)
+        sizes[fd] += len(block)
 
 
 _current: Gateway = SystemGateway()
@@ -628,15 +685,18 @@ def run(
     term_grace: float = 0.0,
     on_start: Callable[[int], None] | None = None,
     signal_stop: SignalStop | None = None,
+    max_output_bytes: int | None = None,
 ) -> CompletedRun:
-    """``get_gateway().run(...)``: the entry point other modules call. ``on_start`` and
-    ``signal_stop`` are passed on only when given, so a gateway written before them keeps
-    working."""
+    """``get_gateway().run(...)``: the entry point other modules call. ``on_start``,
+    ``signal_stop`` and ``max_output_bytes`` are passed on only when given, so a gateway
+    written before them keeps working."""
     extra: dict[str, Any] = {}
     if on_start is not None:
         extra["on_start"] = on_start
     if signal_stop is not None:
         extra["signal_stop"] = signal_stop
+    if max_output_bytes is not None:
+        extra["max_output_bytes"] = max_output_bytes
     return get_gateway().run(
         argv, timeout=timeout, stdin=stdin, env=env, cwd=cwd, term_grace=term_grace, **extra
     )
