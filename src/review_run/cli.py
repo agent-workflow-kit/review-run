@@ -274,10 +274,15 @@ def _stub(name: str) -> Handler:
     return handler
 
 
+def _validate_config(args: argparse.Namespace) -> None:
+    """Read-only commands only validate the config (``config_invalid``, exit 2). The state root
+    follows the XDG rule and has no config key, so nothing is taken from it."""
+    load_config(None if args.config is None else Path(args.config))
+
+
 def _export(args: argparse.Namespace) -> int:
     """Print audit (or log) records as JSONL lines, no envelope."""
-    # TODO(#6): --config validation (config_invalid) is wired into this handler by #6; the state
-    # root stays default_state_root() until then.
+    _validate_config(args)
     root = default_state_root()
     try:
         for line in export_lines(root, log=args.log, since=args.since):
@@ -367,8 +372,7 @@ def _note_corrupt(count: int) -> None:
 
 def _list(args: argparse.Namespace) -> int:
     """``list``: read-only; no refresh."""
-    # TODO(#6): --config validation (config_invalid) is wired into this handler by #6; the state
-    # root stays default_state_root() until then.
+    _validate_config(args)
     with Store.open(default_state_root()) as store:
         result = runs_mod.list_runs(
             store,
@@ -396,6 +400,7 @@ def _refresh_failed(err: ReviewRunError) -> None:
 def _show(args: argparse.Namespace) -> int:
     """``show``: the run object (refreshed unless ``--no-refresh``), or with ``--draft`` the
     stored review.json as stored. Whatever it printed is exit 0."""
+    _validate_config(args)
     root = default_state_root()
     config_path = None if args.config is None else Path(args.config)
     if args.draft:

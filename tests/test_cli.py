@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from importlib import metadata
 
 import pytest
@@ -339,3 +340,45 @@ def test_decision_id_grammar_matches_the_schema() -> None:
     node = schema["$defs"]["decision_ids"]
     assert node["items"]["pattern"] == f"^{cli._DECISION_ID_RE.pattern}$"
     assert node["maxItems"] == cli.MAX_DECISION_IDS
+
+
+@pytest.mark.parametrize("command", [["list"], ["show", "rr-abcd2345"], ["export"]])
+def test_read_only_commands_refuse_an_unusable_config(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, command: list[str]
+) -> None:
+    missing = tmp_path / "nope.yaml"
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("nits: [unclosed\n", encoding="utf-8")
+    for path in (missing, bad):
+        res = run_cli(capsys, "--json", "--config", str(path), *command)
+        assert res.code == 2
+        env = res.envelope()
+        assert env["error"]["code"] == "config_invalid"
+        validate_against("cli/error.json", env)
+
+
+@pytest.mark.parametrize("command", [["list"], ["show", "rr-abcd2345", "--no-refresh"], ["export"]])
+def test_the_config_flag_may_follow_the_subcommand(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, command: list[str]
+) -> None:
+    res = run_cli(capsys, "--json", *command, "--config", str(tmp_path / "nope.yaml"))
+    assert (res.code, res.envelope()["error"]["code"]) == (2, "config_invalid")
+
+
+def test_a_valid_config_leaves_list_output_unchanged(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    plain = run_cli(capsys, "--json", "list")
+    good = tmp_path / "ok.yaml"
+    good.write_text("nits: true\n", encoding="utf-8")
+    with_config = run_cli(capsys, "--json", "--config", str(good), "list")
+    assert (with_config.code, with_config.out) == (plain.code, plain.out)
+
+
+def test_xdg_state_home_selects_the_state_root_for_list(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "elsewhere"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    assert run_cli(capsys, "--json", "list").code == 0
+    assert (state / "review-run").is_dir()
