@@ -995,3 +995,23 @@ def test_a_long_run_of_one_control_character_is_marked_quickly() -> None:
     out = sanitizer._mark("\x01" * n, "")
     assert time.monotonic() - start < 5
     assert out == "<U+0001>" * n
+
+
+def test_a_whitespace_only_folded_form_does_not_shred_output() -> None:
+    assert redact("a\n\n\n\nb", ["\r\n" * 4]) == "a\n\n\n\nb"
+
+
+def test_a_decoded_form_shorter_than_the_minimum_is_not_a_pattern() -> None:
+    assert redact("x����y", ["\udce2\udc82" * 4]) == "x����y"
+
+
+def test_a_folded_form_shorter_than_the_minimum_is_not_a_pattern() -> None:
+    assert redact("abcd\nefg", ["abcd\r\nefg\r\n"]) == "abcd\nefg"
+
+
+def test_the_trailing_cr_strip_of_a_long_value_still_redacts() -> None:
+    assert redact("k=abcdefg end", ["abcdefg\r"]) == "k=<redacted> end"
+
+
+def test_the_original_value_is_still_redacted_when_its_forms_are_dropped() -> None:
+    assert redact("x\r\n\r\n\r\n\r\ny", ["\r\n" * 4]) == "x<redacted>y"

@@ -15,9 +15,10 @@ Seams, each with its owner:
   raises ``internal``.
 * The code run (phase ``code_run``): the throwaway lifecycle is ``coderun`` (#32), the sandbox
   decision and profile are ``sandbox`` (#33), the runner is ``codeexec`` (#34, the default
-  ``Options.code_runner``: ``None``) and its output descriptor and final ``code-run.json`` formats
-  are TODO(#35). The sandbox skips (``sandbox_unavailable``, ``sandbox_unsupported``,
-  ``ro_bind_refused``, ``throwaway_failed``, ``sandbox_failed``) are real.
+  ``Options.code_runner``: ``None``; it reads the output through its pre-opened descriptor and
+  writes the final ``code-run.json`` and ``code-run.txt``, #35). The sandbox skips
+  (``sandbox_unavailable``, ``sandbox_unsupported``, ``ro_bind_refused``, ``throwaway_failed``,
+  ``sandbox_failed``) are real.
 * Signals (#27, ``signals``): ``cli`` installs the handlers for ``run``; a signal raises
   ``SignalExit`` at a safe point (store transactions, the terminal transaction, a process start and
   the finalize pipeline are deferred sections). Before the run record exists the unwinding ends

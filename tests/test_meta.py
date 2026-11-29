@@ -196,7 +196,7 @@ def test_bad_code_run_objects_are_internal(doc: Any) -> None:
 def test_code_run_constants_match_the_schema() -> None:
     schema = json.loads((Path(__file__).parent.parent / "schemas" / "defs.json").read_text())
     props = schema["$defs"]["code_run"]["properties"]
-    assert list(props) == list(meta.CODE_RUN_KEYS)
+    assert list(props) == [*meta.CODE_RUN_KEYS, *meta.CODE_RUN_OPTIONAL]
     assert [r for r in props["reason"]["enum"] if r] == list(meta.CODE_RUN_REASONS)
     assert schema["$defs"]["code_run_status"]["enum"] == list(meta.CODE_RUN_STATUSES)
 

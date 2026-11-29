@@ -475,6 +475,13 @@
             }
           ],
           "description": "SHA-256 of the sanitized output; null when it did not run."
+        },
+        "incomplete": {
+          "enum": [
+            "supervisor_lost",
+            "leaked"
+          ],
+          "description": "Optional, present only when the command's end is not a clean result: its supervisor ended without a final status, or descendants could not be ended (an unsandboxed command only). Then status is failed with neither an exit code nor a signal. Absent otherwise."
         }
       },
       "additionalProperties": false,
@@ -635,6 +642,26 @@
               },
               "timed_out": {
                 "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "incomplete"
+            ]
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "failed"
+              },
+              "exit_code": {
+                "type": "null"
+              },
+              "signal": {
+                "type": "null"
               }
             }
           }
