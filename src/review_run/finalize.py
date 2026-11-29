@@ -535,7 +535,8 @@ def _end_done(
         },
         summary=processed.summary,
         tools_checked=session.tools_checked,
-        tools_unexpected=session.tools_unexpected,
+        # a count, 0 when the tools were not checked (interactive, custom profile)
+        tools_unexpected=(session.tools_unexpected or 0) if session.tools_checked else 0,
     )
 
 
