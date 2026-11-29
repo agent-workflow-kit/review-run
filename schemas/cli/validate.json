@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "review-run/cli/validate.json",
   "title": "review-run validate --json",
-  "description": "The result of the offline, read-only checks of the config and the environment. A failure is the error envelope (cli/error.json) instead: config_invalid (exit 2), tool_missing, tool_too_old, lower_failed or state_unsafe (exit 12).",
+  "description": "The result of the offline, read-only checks of the config and the environment. A failure is the error envelope (cli/error.json) instead: config_invalid or skill_not_found (exit 2), tool_missing, tool_too_old, lower_failed or state_unsafe (exit 12).",
   "type": "object",
   "properties": {
     "schema_version": {
