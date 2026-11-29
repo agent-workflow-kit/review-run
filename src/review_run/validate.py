@@ -8,7 +8,11 @@ Checks, in order; the first failure ends the command with its error envelope:
    ``--version`` calls, the same check as ``run`` step 1 (b);
 3. the state root: ``state_unsafe`` (exit 12). Nothing is created;
 4. the plugin trees (the bundled plugin and every configured ``plugin_dirs`` entry): the run-time
-   walk, so a refused entry is ``config_invalid``.
+   walk, so a refused entry is ``config_invalid``;
+5. the skill of the config and of each repo entry, resolved as ``run`` does: ``skill_not_found``,
+   exit 2;
+6. ``wtctl`` when a repo configures a code run: present but failing ``--version`` is
+   ``lower_failed`` (exit 12).
 
 What is not a failure is a closed warning code: ``wtctl_missing`` (the code run would be skipped),
 ``sandbox_unavailable`` and ``sandbox_unsupported`` (a ``required`` code run would be skipped),
@@ -47,9 +51,14 @@ def _dotted(version: tuple[int, int, int] | None) -> str | None:
     return None if version is None else ".".join(map(str, version))
 
 
+def _repo_ids(config: Config) -> list[str]:
+    repos = config.file.get("repos", {})
+    return [key for key in sorted(repos) if isinstance(repos[key], dict)]
+
+
 def _repo_entries(config: Config) -> list[dict[str, Any]]:
     repos = config.file.get("repos", {})
-    return [repos[key] for key in sorted(repos) if isinstance(repos[key], dict)]
+    return [repos[key] for key in _repo_ids(config)]
 
 
 def _plugin_dirs(config: Config) -> list[str]:
@@ -62,11 +71,19 @@ def _plugin_dirs(config: Config) -> list[str]:
 def _sandbox_modes(config: Config) -> list[str]:
     """The ``run_pr_code.sandbox`` of every repo entry that configures a code run."""
     modes: set[str] = set()
-    for entry in _repo_entries(config):
-        code = entry.get("run_pr_code")
+    for repo in _repo_ids(config):
+        code = config.resolve(repo).values["run_pr_code"]  # the schema defaults are merged in
         if isinstance(code, dict):
-            modes.add(str(code.get("sandbox", "required")))
+            modes.add(str(code["sandbox"]))
     return sorted(modes)
+
+
+def _check_skills(config: Config) -> None:
+    """The skill of the global config and of each repo entry resolves as in ``run``
+    (``skill_not_found``, exit 2) over the bundled plugin and the effective ``plugin_dirs``."""
+    for repo in (None, *_repo_ids(config)):
+        values = config.resolve(repo).values
+        preflight.resolve_skill(str(values["skill"]), values["plugin_dirs"])
 
 
 def _check_plugins(config: Config) -> int:
@@ -145,6 +162,7 @@ def validate(
     root = default_state_root(env)
     preflight.check_state_root(root)
     plugins = _check_plugins(config)
+    _check_skills(config)
     modes = _sandbox_modes(config)
     warnings: set[str] = set()
     if any(version is None for version in versions.values()):

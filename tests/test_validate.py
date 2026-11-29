@@ -15,6 +15,7 @@ from tests.conftest import validate_against
 from tests.golden_harness import check_golden
 from tests.helpers import Result, run_cli
 from tests.run_helpers import World
+from tests.test_preflight import extra_plugin
 
 REPO = "github.com/o/r"
 
@@ -176,19 +177,20 @@ def test_the_output_is_deterministic(cli) -> None:  # type: ignore[no-untyped-de
     assert cli("--json", "validate").out == cli("--json", "validate").out
 
 
-def test_without_home_or_xdg_it_still_answers(
+def test_with_private_home_and_xdg_dirs_it_answers_and_creates_nothing(
     cli, monkeypatch: pytest.MonkeyPatch, world: World
 ) -> None:  # type: ignore[no-untyped-def]
-    monkeypatch.delenv("XDG_STATE_HOME")
-    monkeypatch.delenv("XDG_CONFIG_HOME")
-    monkeypatch.delenv("HOME")
+    home = world.tmp / "private-home"
+    for name, sub in (("XDG_CONFIG_HOME", "cfg"), ("XDG_STATE_HOME", "state")):
+        (home / sub).mkdir(parents=True)
+        monkeypatch.setenv(name, str(home / sub))
+    monkeypatch.setenv("HOME", str(home))
     res = cli("--json", "validate")
-    assert res.code in (0, 12)
+    assert res.code == 0
     doc = res.envelope()
-    if res.code == 0:
-        validate_against("cli/validate.json", doc)
-    else:
-        validate_against("cli/error.json", doc)
+    validate_against("cli/validate.json", doc)
+    assert doc["state_root"] == "absent"
+    assert not (home / "state" / "review-run").exists()
 
 
 def test_no_untrusted_text_is_echoed(cli, world: World) -> None:  # type: ignore[no-untyped-def]
@@ -197,3 +199,140 @@ def test_no_untrusted_text_is_echoed(cli, world: World) -> None:  # type: ignore
     assert res.code == 0
     assert "evil" not in res.out + res.err and "\x1b" not in res.out + res.err
     assert res.envelope()["warnings"] == ["tool_version_unknown"]
+
+
+# -- plugin trees, skills, sandbox defaults, check order, wtctl --------------------------------
+
+
+def refused_tree(tmp: Any, name: str) -> Any:
+    """A plugin tree the run-time walk refuses (a fifo is a special file)."""
+    base = extra_plugin(tmp, name)
+    os.mkfifo(base / "pipe")
+    return base
+
+
+def test_a_failing_global_plugin_dirs_tree_is_exit_2_plugin_dirs(cli, world: World) -> None:  # type: ignore[no-untyped-def]
+    tree = refused_tree(world.tmp, "bad")
+    res = cli("--json", "validate", config=f"plugin_dirs: [{tree}]\nskill: review-run:review-pr\n")
+    assert res.code == 2
+    error = res.envelope()["error"]
+    assert (error["code"], error["details"]["key"]) == ("config_invalid", "plugin_dirs")
+
+
+def test_a_failing_repo_plugin_dirs_tree_is_exit_2_plugin_dirs(cli, world: World) -> None:  # type: ignore[no-untyped-def]
+    tree = refused_tree(world.tmp, "bad")
+    res = cli("--json", "validate", config=f"repos:\n  {REPO}:\n    plugin_dirs: [{tree}]\n")
+    assert res.code == 2
+    error = res.envelope()["error"]
+    assert (error["code"], error["details"]["key"]) == ("config_invalid", "plugin_dirs")
+
+
+def test_plugins_counts_the_bundled_tree_and_each_distinct_extra_tree(cli, world: World) -> None:  # type: ignore[no-untyped-def]
+    one = extra_plugin(world.tmp, "one")
+    two = extra_plugin(world.tmp, "two")
+    config = (
+        f"plugin_dirs: [{one}]\nrepos:\n  {REPO}:\n    plugin_dirs: [{one}, {two}]\n"
+        "  github.com/o/s:\n    plugin_dirs: [" + str(two) + "]\n"
+    )
+    res = cli("--json", "validate", config=config)
+    assert res.code == 0
+    assert res.envelope()["plugins"] == 3  # bundled, one, two: duplicates count once
+    assert cli("--json", "validate").envelope()["plugins"] == 1
+
+
+def test_an_omitted_sandbox_defaults_to_required(cli, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: Probe("unavailable"))
+    res = cli("--json", "validate", config=CODE)
+    assert res.envelope()["warnings"] == ["sandbox_unavailable"]
+
+
+def test_required_and_preferred_repos_warn_together(cli, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: Probe("unavailable"))
+    config = (
+        f"repos:\n  {REPO}:\n    run_pr_code:\n      command: [make]\n      sandbox: required\n"
+        "  github.com/o/s:\n    run_pr_code:\n      command: [make]\n      sandbox: preferred\n"
+    )
+    res = cli("--json", "validate", config=config)
+    assert res.envelope()["warnings"] == ["sandbox_lowered", "sandbox_unavailable"]
+
+
+def test_a_wtctl_that_fails_its_version_call_is_exit_12_lower_failed(cli, world: World) -> None:  # type: ignore[no-untyped-def]
+    world.fb.script("wtctl", "--version", {"stdout_raw": "boom", "exit": 3})
+    res = cli("--json", "validate", config=CODE)
+    assert res.code == 12
+    error = res.envelope()["error"]
+    assert (error["reason"], error["tool"]) == ("lower_failed", "wtctl")
+
+
+def test_wtctl_is_not_called_without_a_code_run(cli, world: World) -> None:  # type: ignore[no-untyped-def]
+    world.fb.script("wtctl", "--version", {"stdout_raw": "boom", "exit": 3})
+    assert cli("--json", "validate").code == 0
+
+
+def test_the_config_is_checked_before_the_tools(
+    cli, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    hide(world, monkeypatch, "forgectl")
+    res = cli("--json", "validate", config="mode: sideways\n")
+    assert res.code == 2
+    assert res.envelope()["error"]["code"] == "config_invalid"
+
+
+def test_a_sibling_that_fails_its_version_call_is_lower_failed(cli, world: World) -> None:  # type: ignore[no-untyped-def]
+    world.fb.script("pr-comment", "--version", {"stdout_raw": "", "exit": 3})
+    res = cli("--json", "validate")
+    assert res.code == 12
+    error = res.envelope()["error"]
+    assert (error["reason"], error["tool"]) == ("lower_failed", "pr-comment")
+
+
+def test_an_existing_state_root_is_ok(cli, world: World) -> None:  # type: ignore[no-untyped-def]
+    (world.tmp / "xdg-state" / "review-run").mkdir(parents=True, mode=0o700)
+    res = cli("--json", "validate")
+    assert res.code == 0
+    assert res.envelope()["state_root"] == "ok"
+
+
+def test_human_mode_says_ok_with_warnings(
+    cli, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    hide(world, monkeypatch, "wtctl")
+    res = cli("validate", config=CODE)
+    assert res.code == 0
+    assert "warning: wtctl_missing" in res.out
+    assert res.out.splitlines()[-1] == "ok, with warnings"
+
+
+def test_an_unknown_skill_is_exit_2_skill_not_found(cli) -> None:  # type: ignore[no-untyped-def]
+    res = cli("--json", "validate", config="skill: nosuch:thing\n")
+    assert res.code == 2
+    assert res.envelope()["error"]["reason"] == "skill_not_found"
+
+
+def test_a_repos_unknown_skill_is_exit_2_skill_not_found(cli) -> None:  # type: ignore[no-untyped-def]
+    res = cli("--json", "validate", config=f"repos:\n  {REPO}:\n    skill: review-run:nosuch\n")
+    assert res.code == 2
+    assert res.envelope()["error"]["reason"] == "skill_not_found"
+
+
+def test_a_skill_of_a_configured_plugin_resolves(cli, world: World) -> None:  # type: ignore[no-untyped-def]
+    tree = extra_plugin(world.tmp, "other", "deep")
+    res = cli("--json", "validate", config=f"plugin_dirs: [{tree}]\nskill: other:deep\n")
+    assert res.code == 0
+
+
+def test_the_bundled_skill_is_ok(cli) -> None:  # type: ignore[no-untyped-def]
+    assert cli("--json", "validate", config="skill: review-run:review-pr\n").code == 0
+
+
+def test_the_sandbox_default_comes_from_the_config_module(
+    cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    from review_run import config as config_module
+
+    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: Probe("unavailable"))
+    monkeypatch.setattr(
+        config_module, "_run_pr_code_defaults", lambda: {"sandbox": "preferred", "command": []}
+    )
+    res = cli("--json", "validate", config=CODE)
+    assert res.envelope()["warnings"] == ["sandbox_lowered"]
