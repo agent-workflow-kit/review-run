@@ -2016,7 +2016,7 @@
             "object",
             "null"
           ],
-          "description": "Closed codes, ids and counts only (for example the tool name and its install command, the matching run ids of an ambiguous prefix)."
+          "description": "Closed codes, ids and counts only (for example the tool name and its install command, the matching run ids of an ambiguous prefix; for cron, kind: malformed_crontab or unsafe_value)."
         },
         "tool": {
           "enum": [

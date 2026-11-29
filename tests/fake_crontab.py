@@ -7,7 +7,9 @@ program outside the test's directory, and the tests put only ``bin`` on ``PATH``
 
 Switches (files next to the table): ``fail_write`` (``-`` and ``-r`` exit 1), ``fail_read``
 (``-l`` exits 1 with a secret on stderr), ``edit_once`` (its content is appended to the table
-after the first read, then the file is removed: another editor).
+after the first read, then the file is removed: another editor), ``edit_always`` (the same on
+every read, never removed), ``alter_write`` (``-`` stores a header line before the bytes it was
+given: a crontab that normalizes what it keeps).
 """
 
 from __future__ import annotations
@@ -36,9 +38,12 @@ if arg == "-l":
     data = open(table, "rb").read()
     sys.stdout.buffer.write(data)
     edit = os.path.join(here, "edit_once")
+    if flag("edit_always"):
+        edit = os.path.join(here, "edit_always")
     if os.path.exists(edit):
         extra = open(edit, "rb").read()
-        os.remove(edit)
+        if not flag("edit_always"):
+            os.remove(edit)
         with open(table, "ab") as out:
             out.write(extra)
     sys.exit(0)
@@ -53,6 +58,8 @@ if arg in ("-", "-r"):
         os.remove(table)
     else:
         with open(table, "wb") as out:
+            if flag("alter_write"):
+                out.write(b"# header\\n")
             out.write(sys.stdin.buffer.read())
     sys.exit(0)
 sys.exit(64)

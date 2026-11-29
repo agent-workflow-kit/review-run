@@ -22,16 +22,24 @@ Rules where the interface is silent (the conservative reading in each case):
   ``details.kind: malformed_crontab``).
 * A value that cannot go into the block safely is refused, never quoted or skipped: a directory
   of the ``PATH`` line or an XDG value must be an absolute path of ``[A-Za-z0-9._/+@-]`` (a
-  directory also without ``:``), and a directory writable by everyone is refused (``usage``,
-  ``details.kind: unsafe_value``). Messages never carry the offending value.
+  directory also without ``:``); an existing directory must be owned by root or the installing
+  user (under root: by root) and neither it nor an ancestor may be writable by everyone without
+  the sticky bit (``usage``, ``details.kind: unsafe_value``). Messages name the setting that was
+  refused, never its value.
 * ``XDG_CONFIG_HOME`` and ``XDG_STATE_HOME`` are written as an inline prefix of both entries when
-  set in the installing environment, so cron reads the config and state the interactive shell
-  does (they reach no other entry); unset, the entries carry none.
+  set to an absolute path in the installing environment (a relative value counts as unset, as in
+  the store and the config), so cron reads the config and state the interactive shell does (they
+  reach no other entry); unset, the entries carry none.
+* ``<HOME>/.local/bin`` is always in the ``PATH`` line when ``HOME`` is absolute, whether or not
+  it exists yet; only the system directories are left out when missing. Components of the
+  installing ``PATH`` that are not absolute are ignored when looking programs up.
 * The table is changed only through ``crontab -`` (stdin) or ``crontab -r`` (nothing left). It is
   read again just before the write (an edit in between starts over, three times at most) and read
   back after it. There is no lock and no backup file: the crontab program is the only writer.
 * The text of ``crontab``'s stderr is never put in an error (it can echo crontab lines).
-* A crontab larger than 1 MiB or holding a NUL byte is not touched (``failed``).
+* A crontab larger than 1 MiB or holding a NUL byte is not touched, and neither is one the block
+  would make larger than 1 MiB (``failed``, no reason). A write whose read-back differs is
+  reported as written but not verified (the byte comparison is exact).
 * ``install`` needs no sibling: a sibling that is not on ``PATH`` is left out of the ``PATH`` line
   (``awkit doctor`` reports it); ``uninstall`` needs nothing but ``crontab``.
 * The crontab program is started by absolute path (looked up on the installing ``PATH``) with a
@@ -43,6 +51,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -70,6 +79,7 @@ _SAFE_PATH: Final = re.compile(r"/[A-Za-z0-9._/+@-]*", re.ASCII)
 
 _isdir = os.path.isdir  # seams: tests patch these names, not the shared modules
 _stat = os.stat
+_geteuid = os.geteuid
 
 
 class _Unsafe(Exception):
@@ -87,7 +97,10 @@ def _need_path(what: str, text: str, *, colon_ok: bool = True) -> None:
     if not text.startswith("/"):
         raise _Unsafe(f"{what} is not an absolute path")
     if not _SAFE_PATH.fullmatch(text) or (not colon_ok and ":" in text):
-        raise _Unsafe(f"{what} has characters that cannot go in a crontab line")
+        raise _Unsafe(
+            f"{what} has characters that cannot go in a crontab line "
+            "(letters, digits and . _ / + @ - only)"
+        )
 
 
 def build_block(dirs: Sequence[str], xdg: Mapping[str, str]) -> list[str]:
@@ -129,44 +142,69 @@ def locate_binary(argv0: str, path_env: str) -> str:
     return os.path.abspath(found)
 
 
-def _refuse_world_writable(path: str) -> None:
-    """Anyone could plant a program in a world-writable directory that cron then trusts. Group
-    write stays allowed (Homebrew)."""
+def _refuse_unsafe_directory(path: str, what: str) -> None:
+    """Anyone able to write a directory of the cron ``PATH`` (or one above it) could plant a
+    program there that cron then runs. Group write stays allowed (Homebrew). A directory that
+    does not exist yet is only checked through its existing ancestors."""
     try:
-        mode = _stat(path).st_mode
+        leaf = _stat(path)
     except OSError:
-        return
-    if mode & 0o002:
-        raise _Unsafe("a directory of the cron PATH is writable by everyone")
+        leaf = None
+    if leaf is not None:
+        euid = _geteuid()
+        if leaf.st_uid != 0 and (euid == 0 or leaf.st_uid != euid):
+            raise _Unsafe(f"{what} is not owned by root or the installing user")
+    current = path
+    while True:
+        try:
+            mode = _stat(current).st_mode
+        except OSError:
+            mode = 0
+        if mode & 0o002 and not mode & stat.S_ISVTX:
+            raise _Unsafe(f"{what} or a directory above it is writable by everyone")
+        parent = os.path.dirname(current)
+        if parent == current:
+            return
+        current = parent
+
+
+def _absolute_only(path_env: str) -> str:
+    """``path_env`` without its empty and relative components: a lookup there would resolve
+    against the current directory and bake it into the crontab."""
+    return os.pathsep.join(p for p in path_env.split(os.pathsep) if os.path.isabs(p))
 
 
 def path_dirs(binary: str, path_env: str, home: str) -> list[str]:
     """The directories of the ``PATH=`` line: that of review-run, those of the siblings found on
     the installing ``PATH``, ``~/.local/bin`` and the system ones that exist; each once."""
-    dirs: list[str] = [os.path.dirname(binary)]
+    path_env = _absolute_only(path_env)
+    dirs: list[tuple[str, str]] = [(os.path.dirname(binary), "the directory of review-run")]
     for tool in SIBLINGS:
         found = shutil.which(tool, path=path_env)
         if found is not None:
-            dirs.append(os.path.dirname(os.path.abspath(found)))
+            dirs.append((os.path.dirname(os.path.abspath(found)), f"the directory of {tool}"))
+    local = ""
     if os.path.isabs(home):
-        dirs.append(f"{home.rstrip('/')}/.local/bin")
-    dirs.extend(SYSTEM_DIRS)
+        local = f"{home.rstrip('/')}/.local/bin"
+        dirs.append((local, "HOME/.local/bin"))
+    dirs.extend((path, "a system directory") for path in SYSTEM_DIRS)
     out: list[str] = []
-    for path in dirs:
+    for path, what in dirs:
         if path in out:
             continue
-        if (path in SYSTEM_DIRS or path.endswith("/.local/bin")) and not _isdir(path):
-            continue  # a default directory that does not exist is left out
-        _refuse_world_writable(path)
+        if path in SYSTEM_DIRS and not _isdir(path):
+            continue  # a system directory that does not exist is left out
+        _need_path(what, path, colon_ok=False)
+        _refuse_unsafe_directory(path, what)
         out.append(path)
     return out
 
 
 def plan_block(environ: Mapping[str, str], argv0: str) -> list[str]:
     """The block this environment would install."""
-    path_env = environ.get("PATH") or os.defpath
+    path_env = _absolute_only(environ.get("PATH") or os.defpath)
     try:
-        xdg = {n: environ[n] for n in XDG_NAMES if environ.get(n)}
+        xdg = {n: environ[n] for n in XDG_NAMES if os.path.isabs(environ.get(n, ""))}
         binary = locate_binary(argv0, path_env)
         dirs = path_dirs(binary, path_env, environ.get("HOME", ""))
         return build_block(dirs, xdg)
@@ -225,6 +263,14 @@ def _check_table(raw: bytes) -> None:
         raise ReviewRunError("failed", "the existing crontab contains a NUL byte; not touching it")
 
 
+def _check_size(result: bytes) -> bytes:
+    if len(result) > MAX_TABLE_BYTES:
+        raise ReviewRunError(
+            "failed", "the crontab with the block would exceed 1 MiB; not touching it"
+        )
+    return result
+
+
 def splice(table: bytes | None, block: Sequence[str]) -> bytes:
     """``table`` with the block appended, or replacing the present one in place."""
     raw = table or b""
@@ -233,11 +279,11 @@ def splice(table: bytes | None, block: Sequence[str]) -> bytes:
     new = [line.encode("utf-8") for line in block]
     where = locate(lines)
     if where is None:
-        return b"\n".join([*lines, *new]) + b"\n"
+        return _check_size(b"\n".join([*lines, *new]) + b"\n")
     start, end = where
     if lines[start : end + 1] == new:
         return raw  # already current: not even a final newline is added
-    return b"\n".join([*lines[:start], *new, *lines[end + 1 :]]) + b"\n"
+    return _check_size(b"\n".join([*lines[:start], *new, *lines[end + 1 :]]) + b"\n")
 
 
 def remove_block(table: bytes | None) -> bytes:
@@ -249,7 +295,9 @@ def remove_block(table: bytes | None) -> bytes:
     if where is None:
         return raw
     rest = [*lines[: where[0]], *lines[where[1] + 1 :]]
-    return b"\n".join(rest) + b"\n" if rest else b""
+    if all(not line.strip() for line in rest):
+        return b""  # only blank lines left: no crontab, not a lone newline
+    return b"\n".join(rest) + b"\n"
 
 
 # ---- the crontab program ------------------------------------------------------------------
@@ -274,7 +322,7 @@ class Crontab:
     @classmethod
     def find(cls, environ: Mapping[str, str]) -> Crontab:
         path_env = environ.get("PATH") or os.defpath
-        found = shutil.which("crontab", path=path_env)
+        found = shutil.which("crontab", path=_absolute_only(path_env))
         if found is None:
             raise ReviewRunError(
                 "failed",
@@ -305,7 +353,9 @@ class Crontab:
                 "the crontab command timed out; the crontab may have been changed: check it by hand"
             ) from None
         except gateway.OutputTooLarge:
-            raise _fail("the existing crontab is larger than 1 MiB; not touching it") from None
+            raise ReviewRunError(
+                "failed", "the existing crontab is larger than 1 MiB; not touching it"
+            ) from None
         except gateway.GatewayError:
             raise _fail("the crontab command cannot be run") from None
 
@@ -315,7 +365,9 @@ class Crontab:
         raw = result.stdout.encode("utf-8", "surrogateescape")
         if result.returncode == 0:
             if len(raw) > MAX_TABLE_BYTES:
-                raise _fail("the existing crontab is larger than 1 MiB; not touching it")
+                raise ReviewRunError(
+                    "failed", "the existing crontab is larger than 1 MiB; not touching it"
+                )
             return raw
         if result.returncode == 1 and "no crontab for" in result.stderr:
             return None
@@ -350,9 +402,12 @@ def commit(crontab: Crontab, compute: Callable[[bytes | None], bytes]) -> bool:
             continue  # edited meanwhile: compute again from what is there now
         crontab.write(after)
         if not _same(crontab.read(), after):
-            raise _fail("the crontab differs from what was written; check it by hand")
+            raise _fail(
+                "the crontab was written but could not be verified: what `crontab -l` returns "
+                "differs from what was sent; check it by hand"
+            )
         return True
-    raise _fail("the crontab keeps changing under us; run the command again")
+    raise _fail("the crontab keeps changing under us; nothing was written; run the command again")
 
 
 def preview(crontab: Crontab, compute: Callable[[bytes | None], bytes]) -> bool:

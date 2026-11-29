@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import types
 from pathlib import Path
 
 import pytest
@@ -142,7 +143,7 @@ def test_nul_byte_not_touched(fc: FakeCrontab) -> None:
     fc.set(b"a\0b\n")
     with pytest.raises(ReviewRunError) as exc:
         cron.run_cron("install", dry_run=False)
-    assert exc.value.code == "failed"
+    assert (exc.value.code, exc.value.reason) == ("failed", None)
     assert fc.table() == b"a\0b\n"
 
 
@@ -151,8 +152,20 @@ def test_oversize_table_not_touched(fc: FakeCrontab) -> None:
     fc.set(big)
     with pytest.raises(ReviewRunError) as exc:
         cron.run_cron("install", dry_run=False)
-    assert exc.value.code == "failed"
+    assert (exc.value.code, exc.value.reason) == ("failed", None)
     assert fc.table() == big
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_result_over_1_mib_is_refused_before_any_write(fc: FakeCrontab, dry_run: bool) -> None:
+    big = b"#" * 1_048_431 + b"\n"
+    fc.set(big)
+    with pytest.raises(ReviewRunError) as exc:
+        cron.run_cron("install", dry_run=dry_run)
+    assert (exc.value.code, exc.value.reason) == ("failed", None)
+    assert exc.value.exit_code == 12 and "1 MiB" in exc.value.message
+    assert fc.table() == big
+    assert not [c for c in fc.calls() if c in ("-", "-r")]
 
 
 def test_missing_crontab_program(
@@ -187,8 +200,7 @@ def test_concurrent_edit_starts_over_and_keeps_it(fc: FakeCrontab, private_home:
     fc.set(b"a\n")
     fc.flag("edit_once", b"b\n")
     cron.run_cron("install", dry_run=False)
-    table = fc.table() or b""
-    assert table.startswith(b"a\nb\n# review-run managed\n")
+    assert fc.table() == b"a\nb\n" + text(block_for(fc, private_home))
 
 
 def test_xdg_values_become_an_inline_prefix(
@@ -201,7 +213,7 @@ def test_xdg_values_become_an_inline_prefix(
     assert block[3].endswith(" review-run prune --quiet")
 
 
-@pytest.mark.parametrize("value", ["rel/path", "/a b", "/a'b", "/a;b", "/a%b", "/a$b", "/a\nb"])
+@pytest.mark.parametrize("value", ["/a b", "/a'b", "/a;b", "/a%b", "/a$b", "/a\nb"])
 def test_unsafe_xdg_value_refused(
     fc: FakeCrontab, monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
@@ -210,7 +222,17 @@ def test_unsafe_xdg_value_refused(
         cron.run_cron("install", dry_run=False)
     assert exc.value.details == {"kind": "unsafe_value"}
     assert value not in exc.value.message
+    assert "XDG_STATE_HOME" in exc.value.message
     assert fc.table() is None
+
+
+@pytest.mark.parametrize("value", ["rel/path", ".", "~/state"])
+def test_relative_xdg_value_is_treated_as_unset(
+    fc: FakeCrontab, monkeypatch: pytest.MonkeyPatch, private_home: Path, value: str
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", value)
+    monkeypatch.setenv("XDG_CONFIG_HOME", value)
+    assert cron.run_cron("install", dry_run=True).block == block_for(fc, private_home)
 
 
 def test_world_writable_directory_refused(fc: FakeCrontab) -> None:
@@ -269,6 +291,202 @@ def test_argv0_script_path_is_used(
 def test_no_home_means_no_local_bin(fc: FakeCrontab, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HOME")
     assert cron.run_cron("install", dry_run=True).block[1] == f"PATH={fc.bin}"
+
+
+def test_read_back_mismatch_says_written_but_not_verified(
+    fc: FakeCrontab, private_home: Path
+) -> None:
+    fc.set(b"keep\n")
+    fc.flag("alter_write")
+    with pytest.raises(ReviewRunError) as exc:
+        cron.run_cron("install", dry_run=False)
+    assert (exc.value.code, exc.value.exit_code) == ("failed", 12)
+    assert "was written" in exc.value.message and "verif" in exc.value.message
+    assert (fc.table() or b"").startswith(b"# header\n")
+
+
+def test_three_attempts_exhausted_writes_nothing(fc: FakeCrontab) -> None:
+    fc.set(b"a\n")
+    fc.flag("edit_always", b"b\n")
+    with pytest.raises(ReviewRunError) as exc:
+        cron.run_cron("install", dry_run=False)
+    assert (exc.value.code, exc.value.exit_code) == ("failed", 12)
+    assert "keeps changing" in exc.value.message and "nothing was written" in exc.value.message
+    assert "-" not in fc.calls()
+
+
+def test_local_bin_is_in_path_even_when_missing(
+    fc: FakeCrontab, private_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cron, "_isdir", lambda p: False)
+    assert cron.run_cron("install", dry_run=True).block == block_for(fc, private_home)
+
+
+def test_non_absolute_path_components_are_skipped(
+    fc: FakeCrontab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_home: Path
+) -> None:
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    tool = cwd / "forgectl"
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("PATH", f":.:rel:{fc.bin}:")
+    assert cron.run_cron("install", dry_run=True).block == block_for(fc, private_home)
+
+
+def make_tool(directory: Path, name: str = "forgectl") -> Path:
+    directory.mkdir(exist_ok=True)
+    tool = directory / name
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    return directory
+
+
+def test_world_writable_sibling_directory_refused(
+    fc: FakeCrontab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sib = make_tool(tmp_path / "sib")
+    sib.chmod(0o777)
+    monkeypatch.setenv("PATH", f"{fc.bin}:{sib}")
+    with pytest.raises(ReviewRunError) as exc:
+        cron.run_cron("install", dry_run=False)
+    assert exc.value.details == {"kind": "unsafe_value"} and "forgectl" in exc.value.message
+    assert fc.table() is None
+
+
+def test_directory_under_world_writable_parent_without_sticky_refused(
+    fc: FakeCrontab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    sib = make_tool(parent / "sib")
+    parent.chmod(0o777)
+    monkeypatch.setenv("PATH", f"{fc.bin}:{sib}")
+    with pytest.raises(ReviewRunError) as exc:
+        cron.run_cron("install", dry_run=False)
+    assert exc.value.details == {"kind": "unsafe_value"}
+
+
+def test_sticky_world_writable_parent_is_allowed(
+    fc: FakeCrontab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_home: Path
+) -> None:
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    sib = make_tool(parent / "sib")
+    parent.chmod(0o1777)
+    monkeypatch.setenv("PATH", f"{fc.bin}:{sib}")
+    assert f":{sib}:" in cron.run_cron("install", dry_run=True).block[1]
+
+
+def test_directory_owned_by_someone_else_refused(
+    fc: FakeCrontab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.stat
+
+    def fake_stat(path: str, *args: object, **kwargs: object) -> object:
+        st = real(path, *args, **kwargs)  # type: ignore[call-overload]
+        if str(path) == str(fc.bin):
+            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=os.geteuid() + 4242)
+        return st
+
+    monkeypatch.setattr(cron, "_stat", fake_stat)
+    with pytest.raises(ReviewRunError) as exc:
+        cron.run_cron("install", dry_run=False)
+    assert exc.value.details == {"kind": "unsafe_value"}
+
+
+def test_directory_owned_by_root_is_allowed_for_another_user(
+    fc: FakeCrontab, monkeypatch: pytest.MonkeyPatch, private_home: Path
+) -> None:
+    real = os.stat
+
+    def fake_stat(path: str, *args: object, **kwargs: object) -> object:
+        st = real(path, *args, **kwargs)  # type: ignore[call-overload]
+        if str(path) == str(fc.bin):
+            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=0)
+        return st
+
+    monkeypatch.setattr(cron, "_stat", fake_stat)
+    assert cron.run_cron("install", dry_run=True).block == block_for(fc, private_home)
+
+
+def test_percent_in_sibling_directory_refused(
+    fc: FakeCrontab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sib = make_tool(tmp_path / "s%b")
+    monkeypatch.setenv("PATH", f"{fc.bin}:{sib}")
+    with pytest.raises(ReviewRunError) as exc:
+        cron.run_cron("install", dry_run=False)
+    assert exc.value.details == {"kind": "unsafe_value"}
+    assert "%" not in exc.value.message
+
+
+def test_colon_in_a_path_directory_refused() -> None:
+    with pytest.raises(cron._Unsafe):
+        cron.build_block(["/a:b"], {})
+
+
+def test_home_with_a_space_names_the_setting(
+    fc: FakeCrontab, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "John Smith"))
+    with pytest.raises(ReviewRunError) as exc:
+        cron.run_cron("install", dry_run=False)
+    assert exc.value.details == {"kind": "unsafe_value"}
+    assert ".local/bin" in exc.value.message and "John" not in exc.value.message
+
+
+def test_uninstall_leaving_only_blank_lines_removes_the_crontab(
+    fc: FakeCrontab, private_home: Path
+) -> None:
+    fc.set(b"\n  \n" + text(block_for(fc, private_home)) + b"\t\n")
+    assert cron.run_cron("uninstall", dry_run=False).changed
+    assert fc.table() is None and "-r" in fc.calls()
+
+
+def test_uninstall_mid_table_with_crlf_markers_restores_the_original(
+    fc: FakeCrontab, private_home: Path
+) -> None:
+    original = b"MAILTO=x\r\n0 1 * * * a\r\n\r\n# tail\r\n"
+    block = b"# review-run managed\r\nPATH=/x\r\nj\r\n# review-run managed end\r\n"
+    fc.set(b"MAILTO=x\r\n0 1 * * * a\r\n" + block + b"\r\n# tail\r\n")
+    cron.run_cron("uninstall", dry_run=False)
+    assert fc.table() == original
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        b"  # review-run managed\n# review-run managed end\n",
+        b"# review-run managed\n# review-run managed end x\n",
+        b"# review-run\tmanaged\n# review-run managed end\n",
+        b"# review-run managed \r\nPATH=/x\r\n",
+        b"PATH=/x\r\n# review-run managed end \t\r\n",
+        b"# review-run managed end\n",
+    ],
+)
+def test_more_malformed_look_alikes_refused(fc: FakeCrontab, table: bytes) -> None:
+    fc.set(table)
+    for action in ("install", "uninstall"):
+        with pytest.raises(ReviewRunError) as exc:
+            cron.run_cron(action, dry_run=False)
+        assert exc.value.details == {"kind": "malformed_crontab"}
+    assert fc.table() == table
+
+
+def test_remove_failure_is_lower_failed_without_stderr(fc: FakeCrontab, private_home: Path) -> None:
+    cron.run_cron("install", dry_run=False)
+    fc.flag("fail_write")
+    with pytest.raises(ReviewRunError) as exc:
+        cron.run_cron("uninstall", dry_run=False)
+    assert (exc.value.code, exc.value.reason, exc.value.exit_code) == (
+        "failed",
+        "lower_failed",
+        12,
+    )
+    assert "SECRET" not in str(exc.value.envelope())
+    assert fc.table() == text(block_for(fc, private_home))
 
 
 # -- CLI ---------------------------------------------------------------------------------------
