@@ -934,7 +934,7 @@ def test_a_launcher_ended_by_the_gateway_with_an_envelope_in_launch_json_is_laun
     assert [c.argv[1] for c in agent_calls(world, "teardown")] == [agent_id]
 
 
-def test_a_repo_with_run_pr_code_logs_that_the_code_run_is_pending(
+def test_a_repo_with_run_pr_code_no_longer_logs_a_pending_code_run(
     world: World,
 ) -> None:
     world.config_text = f"repos:\n  {REPO}:\n    run_pr_code:\n      command: [make, test]\n"
@@ -942,7 +942,7 @@ def test_a_repo_with_run_pr_code_logs_that_the_code_run_is_pending(
     run = world.run()
     assert run.state == "escalated" and run.phase is None
     lines = [json.loads(x) for x in (world.root / "log.jsonl").read_text().splitlines()]
-    assert any(r["event"] == "warning" and r["code"] == "code_run_pending" for r in lines)
+    assert not any(r.get("code") == "code_run_pending" for r in lines)
 
 
 # -- the lease keeper -------------------------------------------------------------------------------

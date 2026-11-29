@@ -14,12 +14,10 @@ Seams, each with its owner:
   ``awaited_run`` stored, so ``show``, ``wait`` and ``reconcile`` can finalize it later) and
   raises ``internal``.
 * The code run (phase ``code_run``): the throwaway lifecycle is ``coderun`` (#32), the sandbox
-  decision and profile are ``sandbox`` (#33), the runner is TODO(#34) and its output and
-  ``code-run.json`` for a command that ran TODO(#35). The sandbox skips (``sandbox_unavailable``,
-  ``sandbox_unsupported``, ``ro_bind_refused``, ``throwaway_failed``) are real; until the runner
-  lands ``Options.code_runner`` is ``coderun.unimplemented_runner``, so a repo that configures
-  ``run_pr_code`` with a usable sandbox gets a throwaway, ``skipped(sandbox_unavailable)`` in
-  ``code-run.json`` and the prompt, the throwaway's removal, and a ``warning`` log record.
+  decision and profile are ``sandbox`` (#33), the runner is ``codeexec`` (#34, the default
+  ``Options.code_runner``: ``None``) and its output descriptor and final ``code-run.json`` formats
+  are TODO(#35). The sandbox skips (``sandbox_unavailable``, ``sandbox_unsupported``,
+  ``ro_bind_refused``, ``throwaway_failed``, ``sandbox_failed``) are real.
 * Signals (#27, ``signals``): ``cli`` installs the handlers for ``run``; a signal raises
   ``SignalExit`` at a safe point (store transactions, the terminal transaction, a process start and
   the finalize pipeline are deferred sections). Before the run record exists the unwinding ends
@@ -55,7 +53,6 @@ from .coderun import (
     StepDeps,
     not_configured_doc,
     run_step,
-    unimplemented_runner,
     write_code_run_file,
 )
 from .ending import Ender, run_inputs, valid_agent_id
@@ -139,7 +136,7 @@ class Options:
     no_wait: bool = False
     finalize: FinalizeFn = default_finalize
     seams: Seams = field(default_factory=production_seams)
-    code_runner: CodeRunner = unimplemented_runner
+    code_runner: CodeRunner | None = None  # None: the real runner (``codeexec``)
     shell: Sequence[str] = hooks.SHELL
     sleep: Callable[[float], None] = time.sleep
     lease_interval: float = float(LEASE_RENEW_SECONDS)
@@ -462,12 +459,6 @@ class _Flow(SessionFlow):
         if not self.store.advance_phase(self.run_id, run.key, "code_run", lease=self.lease):
             return self.canceled_row() or self.row()
         self.note("phase_change", "phase code_run", phase="code_run")
-        self.note(
-            "warning",
-            "run_pr_code is configured but the code runner is not implemented yet",
-            level="warn",
-            code="code_run_pending",
-        )
         deps = StepDeps(
             self.store,
             self.lease,

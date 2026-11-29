@@ -24,7 +24,17 @@ scenario (``scenario["bwrap"]``, set with ``FakeBin.install_bwrap``) knows:
 * ``version``: the version text (default ``0.10.0``),
 * ``usable``: ``false`` makes every run fail like a kernel without unprivileged user namespaces,
 * ``hide_flags``: flags left out of ``--help`` (an older bubblewrap),
-* ``exit``: the exit code of a command that is not ``true``.
+* ``exit``: the exit code of a command that is not ``true``,
+* ``execute``: really run the command (see ``_execute``; ``ignore_term`` too). Without it the
+  command is never run. Either way ``--json-status-fd`` gets ``{"child-pid": n}`` first and
+  ``{"exit-code": n}`` last, only after the command was launched (as upstream, which writes it just
+  before the exec; never written when the fake dies by a signal or for ``fail_after_pid``),
+* ``fail_after_pid``: a message; after the child-pid line the run prints ``bwrap: <message>`` on
+  stderr and exits 1, with no exit-code line (a mount, ``chdir`` or ``exec`` failure after the
+  clone).
+
+SIGTERM, SIGINT and SIGHUP end the fake by that signal (as a real ``bwrap`` without a
+handler dies), not by an exit code; ``ignore_term`` still ignores SIGTERM.
 
 ``check_fds`` (the default for a run) makes ``--*-fd`` flags fail with EBADF when the descriptor
 is not open in the fake, as the real program does.
@@ -32,8 +42,11 @@ is not open in the fake, as the real program does.
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import signal
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -232,10 +245,68 @@ def _help_text(hidden: set[str]) -> str:
     return "".join(line for line in lines if not any(line.startswith(f"    {h} ") for h in hidden))
 
 
+def _status(fd: int, doc: dict[str, int]) -> None:
+    try:
+        os.write(fd, (json.dumps(doc) + "\n").encode())
+    except OSError:
+        pass
+
+
+def _die_by_signal(call: Call, ignored: bool) -> Callable[[int], Out | None]:
+    """The handler of the fake: log the end, then die by the signal itself (default action)."""
+
+    def handler(signum: int) -> Out | None:
+        if ignored and signum == signal.SIGTERM:
+            return None
+        call.done = True
+        call._log(  # pyright: ignore[reportPrivateUsage]
+            {"ev": "end", "id": call.id, "exit": 128 + signum, "stdout": "", "stderr": "",
+             "stdin": call.stdin_text, "schema": None, "signal": signum}
+        )  # fmt: skip
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+        signal.pause()
+        return None
+
+    return handler
+
+
+def _execute(parsed: Parsed, status_fd: int | None, config: dict[str, object]) -> int:
+    """The ``execute`` scenario: really run the command (the host's, nothing is mounted), in
+    the ``--chdir`` directory, as a child that dies with this process (``--die-with-parent``);
+    ``bwrap`` exits with the command's code, or 128 plus its signal. ``ignore_term`` keeps this
+    outer process alive on SIGTERM (only SIGKILL ends it). No pid namespace is modeled: a
+    descendant that left the child's group outlives it (the real program ends it)."""
+    import ctypes
+
+    chdir = [args[0] for flag, args in parsed.ops if flag == "--chdir"]
+    pid = os.fork()
+    if pid == 0:
+        try:
+            ctypes.CDLL(None).prctl(1, int(signal.SIGKILL), 0, 0, 0)
+            if chdir:
+                os.chdir(chdir[-1])
+            os.execvp(parsed.command[0], parsed.command)
+        finally:
+            os._exit(127)
+    if config.get("ignore_term"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if status_fd is not None:
+        _status(status_fd, {"child-pid": pid})
+    _, st = os.waitpid(pid, 0)
+    code = 128 + os.WTERMSIG(st) if os.WIFSIGNALED(st) else os.WEXITSTATUS(st)
+    if status_fd is not None:
+        _status(status_fd, {"exit-code": code})
+    return code
+
+
 def main(argv: list[str]) -> None:
     call = Call(TOOL, argv)
-    call.arm()
     config = scenario(TOOL)
+    call.on_signal = _die_by_signal(call, bool(config.get("ignore_term")))
+    if config.get("ignore_term"):
+        call.ignored.add(signal.SIGTERM)
+    call.arm()
     try:
         try:
             parsed = parse(argv, check_fds=True)
@@ -259,7 +330,19 @@ def main(argv: list[str]) -> None:
             )
         if parsed.command == ["true"]:
             call.finish(Out(exit=0))
-        call.finish(Out(exit=int(config.get("exit", 0))))
+        status = [int(args[0]) for flag, args in parsed.ops if flag == "--json-status-fd"]
+        fd = status[-1] if status else None
+        if config.get("execute"):
+            call.finish(Out(exit=_execute(parsed, fd, config)))
+        if fd is not None:  # the real program reports its child before the command runs
+            _status(fd, {"child-pid": os.getpid()})
+        code = int(config.get("exit", 0))
+        message = config.get("fail_after_pid")
+        if message is not None:
+            code = 1
+        elif fd is not None:  # the command was launched: upstream reports its exit just then
+            _status(fd, {"exit-code": code})
+        call.finish(Out(exit=code, stderr=f"bwrap: {message}" if message is not None else ""))
     except SystemExit:
         raise
     except BaseException as exc:  # a bug in the fake must be loud

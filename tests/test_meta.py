@@ -157,6 +157,7 @@ OK_RUN = {
         code_run(**OK_RUN),
         code_run(**{**OK_RUN, "status": "failed", "exit_code": 1}),
         code_run(**{**OK_RUN, "status": "failed", "exit_code": None, "signal": "SIGKILL"}),
+        code_run(**{**OK_RUN, "status": "failed", "exit_code": None, "signal": None}),
         code_run(**{**OK_RUN, "status": "failed", "exit_code": None, "timed_out": True, "truncated": True}),
     ],
 )  # fmt: skip
