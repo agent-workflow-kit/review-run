@@ -73,6 +73,7 @@ class Routed:
         pass_fds: Sequence[int] = (),
         supervised: bool = False,
         limits: bool = False,
+        grace: float = 5.0,
     ) -> gw.CommandHandle:
         """The code run's command: a sandboxed one is the fake ``bwrap`` (its absolute path),
         started for real; an unsandboxed one is not started (``_NotFound``)."""
@@ -80,7 +81,7 @@ class Routed:
         if supervised:  # an unsandboxed command: never a real program under test
             return _NotFound()
         return gw.SystemGateway().start_command(
-            argv, env=env, out_fd=out_fd, cwd=cwd, pass_fds=pass_fds, limits=limits
+            argv, env=env, out_fd=out_fd, cwd=cwd, pass_fds=pass_fds, limits=limits, grace=grace
         )
 
     def run(

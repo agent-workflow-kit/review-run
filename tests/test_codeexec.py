@@ -11,9 +11,12 @@ the isolation: that is issue #36's suite against the real program.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import resource
 import signal
+import subprocess
 import sys
 import textwrap
 import time
@@ -22,8 +25,9 @@ from typing import Any
 
 import pytest
 
-from review_run import codeexec, coderun, gateway, sandbox, signals
+from review_run import codeexec, coderun, gateway, prompt, sandbox, signals
 from review_run.coderun import RunContext
+from review_run.errors import ReviewRunError
 from review_run.meta import code_run_of
 from review_run.prompt import CodeRunInput
 from tests.fakes import FakeBin
@@ -110,6 +114,25 @@ def gone(pid: int, seconds: float = 5.0) -> bool:
 
 def pid_of(path: Path) -> int:
     return int(wait_for(path))
+
+
+def expected_limit(res: int, want: int) -> tuple[int, int]:
+    """What a limit of ``want`` becomes under the hard limit this process runs under."""
+    hard = resource.getrlimit(res)[1]
+    value = want if hard == resource.RLIM_INFINITY else min(want, hard)
+    return (value, value)
+
+
+def base_of(env: Env) -> tuple[int, int]:
+    base = codeexec._free(str(env.work))  # pyright: ignore[reportPrivateUsage]
+    assert base is not None
+    return base
+
+
+def supervised(env: Env, cmd: list[str], out_fd: int) -> gateway.CommandHandle:
+    return gateway.start_command(
+        cmd, env={"PATH": "/usr/bin"}, out_fd=out_fd, cwd=str(env.work), supervised=True
+    )
 
 
 def run(env: Env, plan: sandbox.SandboxPlan | None, **kw: Any) -> CodeRunInput:
@@ -210,7 +233,9 @@ def test_unsandboxed_limits_are_lowered_for_the_command_only(env: Env) -> None:
     before = [resource.getrlimit(n) for n in names]
     result = run(env, env.plan_off(cmd))
     fsize, core, nofile = eval(result.output.strip())  # noqa: S307
-    assert fsize[1] <= 256 << 20 and core == (0, 0) and nofile[1] <= 1024
+    assert tuple(fsize) == expected_limit(resource.RLIMIT_FSIZE, 256 << 20)
+    assert tuple(core) == (0, 0)
+    assert tuple(nofile) == expected_limit(resource.RLIMIT_NOFILE, 1024)
     assert [resource.getrlimit(n) for n in names] == before
 
 
@@ -263,7 +288,9 @@ def test_output_exactly_at_the_cap_is_not_truncated(env: Env) -> None:
     assert not result.truncated and code_run_of(env.doc())["bytes"] == 1000
 
 
-def test_a_timeout_ends_a_sigterm_ignoring_setsid_grandchild(env: Env) -> None:
+def test_a_timeout_ends_a_sigterm_ignoring_setsid_grandchild(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     pids = env.tmp / "pids"
     cmd = script(
         env.tmp,
@@ -279,11 +306,13 @@ def test_a_timeout_ends_a_sigterm_ignoring_setsid_grandchild(env: Env) -> None:
             time.sleep(1)
         """,
     )
+    monkeypatch.setattr(codeexec, "GRACE", 1.5)  # reaches the supervisor (not a fixed 5 s)
     started = time.monotonic()
     result = run(env, env.plan_off(cmd), config={"timeout": "1s"})
+    elapsed = time.monotonic() - started
     grandchild = pid_of(pids)
     assert result.kind == "ran" and result.timed_out
-    assert result.signal == "SIGKILL" and time.monotonic() - started < 15
+    assert result.signal == "SIGKILL" and 2.5 <= elapsed < 15
     assert gone(grandchild), "the escaped grandchild must be ended"
     assert code_run_of(env.doc())["status"] == "failed"
 
@@ -310,9 +339,13 @@ def test_a_process_left_behind_by_a_normal_exit_is_ended(env: Env) -> None:
     assert gone(daemon)
 
 
-@pytest.mark.parametrize("lost", [(5000, 0), (0, 2_000_000)], ids=["workspace", "inodes"])
-def test_a_workspace_loss_or_an_inode_loss_stops_the_command(
-    env: Env, monkeypatch: pytest.MonkeyPatch, lost: tuple[int, int]
+@pytest.mark.parametrize(
+    ("lost", "reason"),
+    [((5000, 0), "workspace"), ((0, 2_000_000), "inodes")],
+    ids=["workspace", "inodes"],
+)
+def test_a_workspace_loss_or_an_inode_loss_stops_the_command_with_its_reason(
+    env: Env, monkeypatch: pytest.MonkeyPatch, lost: tuple[int, int], reason: str
 ) -> None:
     calls: list[int] = []
 
@@ -322,10 +355,55 @@ def test_a_workspace_loss_or_an_inode_loss_stops_the_command(
         return 10**9 - lost[0] * n, 10**9 - lost[1] * n
 
     monkeypatch.setattr(codeexec, "_free", fake_free)
-    cmd = script(env.tmp, "import time; time.sleep(60)")
-    result = run(env, env.plan_off(cmd), config={"max_workspace_bytes": 1000, "timeout": "60s"})
-    assert result.kind == "ran" and result.signal is not None and not result.timed_out
-    assert not result.truncated
+    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
+    handle = supervised(env, script(env.tmp, "import time; time.sleep(60)"), out_fd)
+    limits = codeexec.Limits(timeout=60, max_workspace_bytes=1000, poll=0.05, grace=1.0)
+    outcome = codeexec.monitor(lambda: handle, out_fd, str(env.work), limits, base=(10**9, 10**9))
+    os.close(out_fd)
+    assert outcome.stop_reason == reason
+    assert outcome.exit is not None and outcome.exit.signal is not None
+
+
+def test_a_loss_below_the_limit_or_a_gain_stops_nothing(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    free = [(10**9 - 50, 10**9 - 50), (10**9 + 5000, 10**9 + 5000)]
+    monkeypatch.setattr(codeexec, "_free", lambda path: free[int(time.monotonic() * 10) % 2])
+    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
+    handle = supervised(env, script(env.tmp, "import time; time.sleep(0.6)"), out_fd)
+    limits = codeexec.Limits(max_workspace_bytes=100, max_inodes_lost=100, poll=0.05)
+    outcome = codeexec.monitor(lambda: handle, out_fd, str(env.work), limits, base=(10**9, 10**9))
+    os.close(out_fd)
+    assert outcome.stop_reason is None
+    assert outcome.exit is not None and outcome.exit.code == 0
+
+
+def test_the_real_statvfs_sees_a_workspace_loss(env: Env) -> None:
+    cmd = script(
+        env.tmp,
+        f"""
+        import os, time
+        with open({str(env.work / "big")!r}, "wb") as f:
+            f.write(b"x" * (16 << 20)); f.flush(); os.fsync(f.fileno())
+        time.sleep(60)
+        """,
+    )
+    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
+    handle = supervised(env, cmd, out_fd)
+    limits = codeexec.Limits(timeout=60, max_workspace_bytes=4 << 20, poll=0.05, grace=1.0)
+    outcome = codeexec.monitor(lambda: handle, out_fd, str(env.work), limits, base=base_of(env))
+    os.close(out_fd)
+    assert outcome.stop_reason == "workspace"
+
+
+def test_no_free_space_baseline_means_nothing_runs(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = env.tmp / "ran"
+    monkeypatch.setattr(codeexec, "_free", lambda path: None)
+    result = run(env, env.plan_off(script(env.tmp, f"open({str(marker)!r}, 'w')")))
+    assert result == CodeRunInput.skipped("throwaway_failed")
+    assert not marker.exists() and not (env.run_dir / ".code-run.raw").exists()
 
 
 def test_a_signal_while_monitoring_ends_the_command_first(env: Env) -> None:
@@ -339,16 +417,21 @@ def test_a_signal_while_monitoring_ends_the_command_first(env: Env) -> None:
         """,
     )
     out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
-    handle = gateway.start_command(
-        cmd, env={"PATH": "/usr/bin"}, out_fd=out_fd, cwd=str(env.work), supervised=True
-    )
+    handle = supervised(env, cmd, out_fd)
     pid = pid_of(pidfile)
 
     def interrupt(_: float) -> None:
         raise signals.SignalExit(143, signal.SIGTERM)
 
     with pytest.raises(signals.SignalExit):
-        codeexec.monitor(handle, out_fd, str(env.work), codeexec.Limits(), sleep=interrupt)
+        codeexec.monitor(
+            lambda: handle,
+            out_fd,
+            str(env.work),
+            codeexec.Limits(),
+            base=base_of(env),
+            sleep=interrupt,
+        )
     os.close(out_fd)
     assert handle.poll() is not None
     assert gone(pid)
@@ -380,7 +463,8 @@ def test_start_command_refuses_a_standard_descriptor_as_output(env: Env) -> None
 def sandboxed(
     env: Env, fakebin: FakeBin, command: list[str], **scenario: Any
 ) -> sandbox.SandboxPlan:
-    path = fakebin.install_bwrap(execute=True, **scenario)
+    scenario.setdefault("execute", True)
+    path = fakebin.install_bwrap(**scenario)
     host: dict[str, str] = {"PATH": str(fakebin.bin)}
     probe = sandbox.Probe("ok", path, "0.10.0")
     cfg = {"command": command, "sandbox": "required"}
@@ -404,7 +488,9 @@ def test_a_sandboxed_run_wraps_the_command_and_reports_the_exit(env: Env, fakebi
     assert result.kind == "ran" and result.exit_code == 4 and "hi" in result.output
     core, fsize, nofile, nproc = eval(result.output.splitlines()[-1])  # noqa: S307
     assert core == (0, 0)
-    assert fsize[1] <= 256 << 20 and nofile[1] <= 1024 and nproc[1] <= 2000
+    assert tuple(fsize) == expected_limit(resource.RLIMIT_FSIZE, 256 << 20)
+    assert tuple(nofile) == expected_limit(resource.RLIMIT_NOFILE, 1024)
+    assert tuple(nproc) == expected_limit(resource.RLIMIT_NPROC, 2000)
     assert code_run_of(env.doc())["sandbox"] == "required"
     (call,) = [c for c in fakebin.all_calls() if c.tool == "bwrap"]
     argv = call.argv
@@ -441,11 +527,7 @@ def test_a_sandboxed_timeout_ends_the_outer_process_and_its_child(
     )
     plan = sandboxed(env, fakebin, cmd)
     result = run(env, plan, config={"timeout": "1s"})
-    # the fake ends with 143 (its call recorder handles SIGTERM); the real bwrap dies by the signal
-    assert result.timed_out and (result.exit_code, result.signal) in {
-        (143, None),
-        (None, "SIGTERM"),
-    }
+    assert result.timed_out and (result.exit_code, result.signal) == (None, "SIGTERM")
     assert gone(pid_of(pidfile))
 
 
@@ -470,7 +552,9 @@ def test_a_sandbox_that_ignores_sigterm_is_killed_after_the_grace(
     assert gone(pid_of(pidfile))
 
 
-def test_a_signal_while_sandboxed_kills_without_grace(env: Env, fakebin: FakeBin) -> None:
+def test_a_signal_while_sandboxed_sends_sigterm_then_sigkill_after_the_grace(
+    env: Env, fakebin: FakeBin
+) -> None:
     pidfile = env.tmp / "pid"
     cmd = script(
         env.tmp,
@@ -489,9 +573,18 @@ def test_a_signal_while_sandboxed_kills_without_grace(env: Env, fakebin: FakeBin
     def interrupt(_: float) -> None:
         raise signals.SignalExit(130, signal.SIGINT)
 
+    started = time.monotonic()
     with pytest.raises(signals.SignalExit):
-        codeexec.monitor(handle, out_fd, str(env.work), codeexec.Limits(), sleep=interrupt)
+        codeexec.monitor(
+            lambda: handle,
+            out_fd,
+            str(env.work),
+            codeexec.Limits(grace=0.5),
+            base=base_of(env),
+            sleep=interrupt,
+        )
     os.close(out_fd)
+    assert time.monotonic() - started >= 0.5, "SIGTERM first, SIGKILL only after the grace"
     assert gone(pid)
 
 
@@ -522,3 +615,394 @@ def test_the_wrapper_passes_the_argv_verbatim_after_the_double_dash(
 
 def test_the_default_runner_of_the_step_is_the_real_one() -> None:
     assert coderun._default_runner() is codeexec.run_in_throwaway  # pyright: ignore[reportPrivateUsage]
+
+
+# -- review round 1: output, cap and redaction ----------------------------------------------------
+
+
+def test_control_bytes_within_the_raw_cap_are_neither_cut_nor_truncated(env: Env) -> None:
+    cmd = script(env.tmp, 'import sys; sys.stdout.write("\\x01" * 30 + "x" * 70)')
+    result = run(env, env.plan_off(cmd), config={"max_output_bytes": 100})
+    assert not result.truncated, "truncated means the raw size is over the cap"
+    assert result.output == "<U+0001>" * 30 + "x" * 70 and "omitted" not in result.output
+    stored = (env.run_dir / "code-run.txt").read_text()
+    assert stored == result.output
+    assert env.doc()["output_sha256"] == hashlib.sha256(stored.encode()).hexdigest()
+    # the prompt applies its one budgeted pass to the stored text: one omitted line, no stray "["
+    text = prompt._code_run_text(result, 100)  # pyright: ignore[reportPrivateUsage]
+    assert text.count("omitted") == 1 and text.count("[") == 1 and text.count("]") == 1
+    assert "\n[... " in text and " bytes omitted ...]\n" in text
+
+
+def test_a_secret_straddling_the_cap_leaks_no_prefix(env: Env) -> None:
+    secret = "SECRETVALUE123"
+    cmd = script(env.tmp, f'import sys; sys.stdout.write("x" * 96 + {secret!r} + "tail\\n")')
+    result = run(env, env.plan_off(cmd), config={"max_output_bytes": 100}, host_env={"S": secret})
+    assert result.truncated
+    assert "SECR" not in result.output and secret not in result.output
+    assert result.output == "x" * 96
+    meta = code_run_of(env.doc())
+    assert meta["bytes"] == 100 and meta["truncated"] is True
+
+
+def test_the_cut_never_splits_a_redaction_token_or_a_character() -> None:
+    secret = "SECRETVALUE123"
+    raw = ("x" * 3 + secret + "é").encode()
+    for cap in range(1, len(raw)):
+        text = codeexec.output_text(raw, cap, [secret])
+        assert "SECR" not in text and "�" not in text
+        assert "<" not in text.replace("<redacted>", "")
+
+
+def test_one_byte_over_the_cap_is_truncated(env: Env) -> None:
+    cmd = script(env.tmp, 'import sys; sys.stdout.write("y" * 1001)')
+    result = run(env, env.plan_off(cmd), config={"max_output_bytes": 1000})
+    assert result.truncated and result.output == "y" * 1000
+    assert code_run_of(env.doc())["bytes"] == 1000
+
+
+def test_the_output_cap_is_bounded(env: Env) -> None:
+    assert codeexec.limits_of({"max_output_bytes": 10**12}).max_output_bytes == 256 << 20
+    assert codeexec.limits_of({"max_output_bytes": 5000}).max_output_bytes == 5000
+
+
+# -- review round 1: limits of the wrapper ---------------------------------------------------------
+
+
+def test_the_prlimit_options_are_clamped_to_the_inherited_hard_limits() -> None:
+    def low(res: int) -> tuple[int, int]:
+        return {
+            resource.RLIMIT_NOFILE: (512, 512),
+            resource.RLIMIT_NPROC: (100, 100),
+            resource.RLIMIT_FSIZE: (resource.RLIM_INFINITY, resource.RLIM_INFINITY),
+            resource.RLIMIT_CORE: (0, 0),
+        }[res]
+
+    assert codeexec.limit_options(low) == (
+        "--core=0",
+        f"--fsize={256 << 20}",
+        "--nofile=512",
+        "--nproc=100",
+        "--",
+    )
+
+
+def test_an_unsandboxed_plan_of_a_required_decision_is_refused(env: Env) -> None:
+    marker = env.tmp / "ran"
+    cmd = script(env.tmp, f"open({str(marker)!r}, 'w')")
+    decision = sandbox.Decision("required", sandboxed=False)
+    plan = sandbox.SandboxPlan(decision, str(env.work), tuple(cmd), None, sandbox.build_env({}, []))
+    assert run(env, plan) == CodeRunInput.skipped("sandbox_unavailable")
+    assert not marker.exists()
+
+
+# -- review round 1: signals and the start -------------------------------------------------------
+
+
+def test_a_signal_right_after_the_start_stops_the_command(env: Env) -> None:
+    pidfile = env.tmp / "pid"
+    cmd = script(
+        env.tmp,
+        f"""
+        import os, time
+        open({str(pidfile)!r}, "w").write(str(os.getpid()) + "\\n")
+        time.sleep(300)
+        """,
+    )
+    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
+    holder: list[gateway.CommandHandle] = []
+
+    def start() -> gateway.CommandHandle:
+        holder.append(supervised(env, cmd, out_fd))
+        pid_of(pidfile)  # the command runs
+        os.kill(os.getpid(), signal.SIGTERM)  # arrives in the section: raised once it ends
+        return holder[0]
+
+    base = base_of(env)
+    with signals.install(), pytest.raises(signals.SignalExit):
+        codeexec.monitor(
+            start,
+            out_fd,
+            str(env.work),
+            codeexec.Limits(grace=2.0),
+            base=base,
+            sleep=lambda _: None,
+        )
+    os.close(out_fd)
+    assert holder[0].poll() is not None
+    assert gone(pid_of(pidfile))
+
+
+def test_a_sigterm_trapping_command_exits_cleanly_within_the_grace_on_a_signal(env: Env) -> None:
+    ready, done = env.tmp / "ready", env.tmp / "done"
+    cmd = script(
+        env.tmp,
+        f"""
+        import signal, sys, time
+        def term(*_):
+            open({str(done)!r}, "w").write("term\\n")
+            sys.exit(0)
+        signal.signal(signal.SIGTERM, term)
+        open({str(ready)!r}, "w").write("1\\n")
+        time.sleep(300)
+        """,
+    )
+    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
+    handle = supervised(env, cmd, out_fd)
+
+    def interrupt(_: float) -> None:
+        wait_for(ready)
+        raise signals.SignalExit(143, signal.SIGTERM)
+
+    started = time.monotonic()
+    with pytest.raises(signals.SignalExit):
+        codeexec.monitor(
+            lambda: handle,
+            out_fd,
+            str(env.work),
+            codeexec.Limits(grace=5.0),
+            base=base_of(env),
+            sleep=interrupt,
+        )
+    os.close(out_fd)
+    assert wait_for(done) == "term", "SIGTERM first: the command got to exit by itself"
+    assert time.monotonic() - started < 4.5
+
+
+def test_a_sigterm_trapping_command_is_not_killed_within_the_grace_on_a_timeout(env: Env) -> None:
+    done = env.tmp / "done"
+    cmd = script(
+        env.tmp,
+        f"""
+        import signal, sys, time
+        def term(*_):
+            open({str(done)!r}, "w").write("term\\n")
+            sys.exit(0)
+        signal.signal(signal.SIGTERM, term)
+        time.sleep(300)
+        """,
+    )
+    started = time.monotonic()
+    result = run(env, env.plan_off(cmd), config={"timeout": "1s"})
+    assert result.timed_out and result.exit_code == 0 and result.signal is None
+    assert wait_for(done) == "term" and time.monotonic() - started < 4.5
+
+
+# -- review round 1: the supervisor ----------------------------------------------------------------
+
+
+def run_supervisor(
+    env: Env, cmd: list[str], *, parent: int | None = None, source: str | None = None
+) -> dict[str, Any] | None:
+    """Run the supervisor program directly (this test is its parent) and read its final status."""
+    r, w = os.pipe()
+    args = [sys.executable, "-I", "-c", source or gateway._COMMAND_SUPERVISOR]  # pyright: ignore[reportPrivateUsage]
+    args += [str(w), "1", str(os.getpid() if parent is None else parent), "-", *cmd]
+    proc = subprocess.Popen(
+        args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        pass_fds=(w,),
+        start_new_session=True,
+        cwd=str(env.work),
+    )
+    os.close(w)
+    try:
+        proc.wait(timeout=30)
+        data = os.read(r, 4096)
+    finally:
+        os.close(r)
+    return json.loads(data) if data else None
+
+
+def test_a_supervisor_whose_runner_is_already_dead_never_starts_the_command(env: Env) -> None:
+    marker = env.tmp / "ran"
+    cmd = script(env.tmp, f"open({str(marker)!r}, 'w')")
+    assert run_supervisor(env, cmd, parent=1 << 30) is None
+    assert not marker.exists()
+
+
+def test_a_killed_supervisor_takes_the_command_with_it_and_is_reported_lost(env: Env) -> None:
+    pidfile = env.tmp / "pid"
+    cmd = script(
+        env.tmp,
+        f"""
+        import os, time
+        open({str(pidfile)!r}, "w").write(str(os.getpid()) + "\\n")
+        time.sleep(300)
+        """,
+    )
+    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
+    handle = supervised(env, cmd, out_fd)
+    command = pid_of(pidfile)
+    os.kill(handle.pid, signal.SIGKILL)  # the exact PID this test started
+    assert gone(command), "PR_SET_PDEATHSIG ends the command with its supervisor"
+    end = time.monotonic() + 10
+    result = handle.poll()
+    while result is None and time.monotonic() < end:
+        time.sleep(0.02)
+        result = handle.poll()
+    os.close(out_fd)
+    assert result is not None
+    assert result.incomplete == "supervisor_lost" and result.signal == signal.SIGKILL
+
+
+def test_a_lost_supervisor_is_a_failed_result_without_a_command_exit_code(env: Env) -> None:
+    cmd = script(
+        env.tmp, "import os, signal, time; os.kill(os.getppid(), signal.SIGKILL); time.sleep(60)"
+    )
+    result = run(env, env.plan_off(cmd))
+    assert result.kind == "ran" and result.exit_code is None and result.signal == "SIGKILL"
+    assert code_run_of(env.doc())["status"] == "failed"
+
+
+def test_a_killed_runner_takes_the_supervisor_and_the_command_with_it(env: Env) -> None:
+    pidfile, runner = env.tmp / "pid", env.tmp / "runner.py"
+    command = script(
+        env.tmp,
+        f"""
+        import os, time
+        open({str(pidfile)!r}, "w").write(str(os.getpid()) + "\\n")
+        time.sleep(300)
+        """,
+    )
+    runner.write_text(
+        textwrap.dedent(
+            f"""
+            import os, sys, time
+            from review_run import gateway
+            fd = os.open({str(env.tmp / "out")!r}, os.O_RDWR | os.O_CREAT, 0o600)
+            h = gateway.start_command({command!r}, env={{"PATH": "/usr/bin"}}, out_fd=fd,
+                                      cwd={str(env.work)!r}, supervised=True)
+            print(h.pid, flush=True)
+            time.sleep(300)
+            """
+        ),
+        encoding="utf-8",
+    )
+    private = {"HOME": str(env.tmp), "XDG_CONFIG_HOME": str(env.tmp), "PATH": os.environ["PATH"]}
+    proc = subprocess.Popen([sys.executable, str(runner)], env=private, stdout=subprocess.PIPE)
+    try:
+        assert proc.stdout is not None
+        supervisor = int(proc.stdout.readline())
+        child = pid_of(pidfile)
+        proc.kill()  # the runner: the exact process this test started
+        proc.wait()
+        assert gone(child), "the command must not outlive its runner"
+        assert gone(supervisor)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if proc.stdout is not None:
+            proc.stdout.close()
+
+
+def test_descendants_that_cannot_be_ended_are_reported_not_hidden(env: Env) -> None:
+    """Without a usable pidfd nothing is signaled (never ``os.kill``): the supervisor must say so."""
+    pids = env.tmp / "pids"
+    source = (
+        gateway._COMMAND_SUPERVISOR.replace('hasattr(os, "pidfd_open")', "False")  # pyright: ignore[reportPrivateUsage]
+        .replace("elif libc is not None:\n            pfd", "elif False:\n            pfd")
+        .replace("range(500)", "range(5)")
+    )
+    assert "elif False" in source and "if False" in source
+    cmd = script(
+        env.tmp,
+        f"""
+        import os, time
+        if os.fork() == 0:
+            os.setsid()
+            open({str(pids)!r}, "w").write(str(os.getpid()) + "\\n")
+            time.sleep(300)
+        while not os.path.exists({str(pids)!r}) or not open({str(pids)!r}).read().endswith("\\n"):
+            time.sleep(0.01)
+        """,
+    )
+    status = run_supervisor(env, cmd, source=source)
+    straggler = pid_of(pids)
+    try:
+        assert status == {"code": 0, "leaked": True}
+        assert alive(straggler), "no pidfd: the process is left alone, not os.kill-ed"
+    finally:
+        os.kill(straggler, signal.SIGKILL)  # the exact PID this test's command wrote
+
+
+# -- review round 1: the start and the sandbox ---------------------------------------------------
+
+
+def test_a_gateway_that_cannot_start_a_command_is_an_internal_error(env: Env) -> None:
+    previous = gateway.set_gateway(object())  # pyright: ignore[reportArgumentType]
+    try:
+        with pytest.raises(ReviewRunError) as raised:
+            run(env, env.plan_off(script(env.tmp, "pass")))
+    finally:
+        gateway.set_gateway(previous)
+    assert raised.value.code == "internal"
+    assert not (env.run_dir / ".code-run.raw").exists()
+
+
+def test_an_unsandboxed_command_that_cannot_be_started_is_throwaway_failed(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(**_: object) -> str:
+        raise OSError("no space")
+
+    monkeypatch.setattr(codeexec.tempfile, "mkdtemp", boom)
+    result = run(env, env.plan_off(script(env.tmp, "pass")))
+    assert result == CodeRunInput.skipped("throwaway_failed")
+    assert not (env.run_dir / ".code-run.raw").exists()
+
+
+def test_a_bwrap_error_after_the_child_pid_is_sandbox_failed(env: Env, fakebin: FakeBin) -> None:
+    marker = env.tmp / "ran"
+    cmd = script(env.tmp, f"open({str(marker)!r}, 'w').write('x')")
+    plan = sandboxed(
+        env, fakebin, cmd, execute=False, fail_after_pid="execvp prlimit: No such file"
+    )
+    assert run(env, plan) == CodeRunInput.skipped("sandbox_failed")
+    assert not marker.exists()
+    assert not (env.run_dir / "code-run.txt").exists()
+
+
+def test_a_command_that_exits_1_with_its_own_output_is_a_result(env: Env, fakebin: FakeBin) -> None:
+    cmd = script(env.tmp, 'import sys; print("oops"); sys.exit(1)')
+    result = run(env, sandboxed(env, fakebin, cmd))
+    assert result.kind == "ran" and result.exit_code == 1 and "oops" in result.output
+
+
+def test_a_process_group_leader_cannot_be_the_sandbox_process(env: Env, fakebin: FakeBin) -> None:
+    """The fake's ``--new-session`` does ``setsid()`` and fails (EPERM) for a group leader, so a
+    regression to ``start_new_session=True`` for a sandboxed command fails here."""
+    plan = sandboxed(env, fakebin, script(env.tmp, "pass"))
+    assert plan.argv is not None
+    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
+    proc = subprocess.Popen(
+        plan.argv,
+        env=plan.env,
+        stdout=out_fd,
+        stderr=out_fd,
+        start_new_session=True,
+        pass_fds=plan.pass_fds,
+    )
+    assert proc.wait(timeout=30) == 1
+    os.close(out_fd)
+    assert "setsid: Operation not permitted" in (env.tmp / "out").read_text()
+
+
+def test_a_process_holding_the_throwaway_is_never_signaled_without_a_sandbox(env: Env) -> None:
+    other = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(300)"],
+        cwd=env.work,
+        env={"PATH": os.environ["PATH"]},
+        stdin=subprocess.DEVNULL,
+    )
+    try:
+        result = run(env, env.plan_off(script(env.tmp, "print('hi')")))
+        assert result.kind == "ran" and result.exit_code == 0
+        assert other.poll() is None, "nothing found in the throwaway is signaled"
+        assert os.readlink(f"/proc/{other.pid}/cwd") == str(env.work)
+    finally:
+        other.kill()  # the exact process this test started
+        other.wait()

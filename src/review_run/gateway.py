@@ -67,7 +67,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from . import signals
@@ -87,6 +87,10 @@ class GatewayError(Exception):
     (``failure.lower_code``); the exception text is trusted (argv0 and numbers only)."""
 
     lower_code = "failed"
+
+
+class CommandUnsupported(GatewayError):
+    """The installed gateway has no ``start_command``: an internal error, never a skip."""
 
 
 class CallTimeout(GatewayError):
@@ -260,16 +264,20 @@ class Gateway(Protocol):
 @dataclass(frozen=True)
 class CommandExit:
     """How a started command ended: ``code`` (its exit status) or ``signal`` (the signal that
-    ended it), never both."""
+    ended it), never both. ``incomplete`` is set when the end is not a clean command result:
+    ``supervisor_lost`` (the supervisor ended without its final status, so ``code`` and ``signal``
+    are the supervisor's, never the command's; the command dies with its supervisor) or
+    ``leaked`` (the supervisor could not end every descendant of the command)."""
 
     code: int | None = None
     signal: int | None = None
+    incomplete: str | None = None
 
 
 @runtime_checkable
 class CommandGateway(Protocol):
     """The part of a gateway that starts the code run's command (a gateway written before it
-    need not have it: ``start_command`` raises ``GatewayError`` for one that has not)."""
+    need not have it: ``start_command`` raises ``CommandUnsupported`` for one that has not)."""
 
     def start_command(
         self,
@@ -281,11 +289,13 @@ class CommandGateway(Protocol):
         pass_fds: Sequence[int] = (),
         supervised: bool = False,
         limits: bool = False,
+        grace: float = 5.0,
     ) -> CommandHandle:
         """Start ``argv`` with ``env`` as its complete environment, stdin ``/dev/null`` and
         stdout and stderr ``out_fd``. ``supervised`` runs it under the subreaper supervisor (the
         unsandboxed code run; ``limits`` lowers its ``RLIMIT_FSIZE``, ``RLIMIT_NOFILE`` and
-        ``RLIMIT_CORE`` there); otherwise ``argv[0]`` leads and is stopped by its exact PID."""
+        ``RLIMIT_CORE`` there; ``grace`` is the supervisor's SIGTERM-to-SIGKILL time);
+        otherwise ``argv[0]`` leads and is stopped by its exact PID."""
         ...
 
 
@@ -618,9 +628,9 @@ class SystemGateway:
         pass_fds: Sequence[int] = (),
         supervised: bool = False,
         limits: bool = False,
+        grace: float = 5.0,
     ) -> CommandHandle:
         return _start_command(
-            self,
             argv,
             env=env,
             out_fd=out_fd,
@@ -628,6 +638,7 @@ class SystemGateway:
             pass_fds=pass_fds,
             supervised=supervised,
             limits=limits,
+            grace=grace,
         )
 
 
@@ -744,9 +755,12 @@ def _drain(
 # fork, a ``setsid``) is re-parented to it, not to init, and stays its descendant. Arguments:
 # status fd, SIGTERM grace, the parent's PID, "limits" or "-", then the command. SIGTERM: SIGTERM to
 # the group, SIGKILL for every descendant after the grace; SIGUSR1 (also the parent's death):
-# SIGKILL at once. Descendants are found by walking ``ppid`` in /proc and are signaled through a
-# pidfd after their start time was re-read, so a reused PID is never hit. When the command is gone,
-# the leftovers are killed and reaped, and the status is written: {"code": n} or {"signal": n}.
+# SIGKILL at once. The command itself gets PR_SET_PDEATHSIG SIGKILL, so it dies with its
+# supervisor even when that is killed. Descendants are found by walking ``ppid`` in /proc and are
+# signaled through a pidfd after their start time was re-read, so a reused PID is never hit (a
+# platform without pidfds signals nothing and the leftovers are reported). When the command is
+# gone, the leftovers are killed and reaped until no child is left, and the status is written:
+# {"code": n} or {"signal": n}, plus "leaked": true when descendants remained after the bound.
 _COMMAND_SUPERVISOR = r"""
 import ctypes, json, os, resource, signal, subprocess, sys, time
 fd, grace, parent, lim = int(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
@@ -799,22 +813,30 @@ def tree():
             todo.append(c)
     return out
 def hit(pid, start):
-    # pidfd_open (434) and pidfd_send_signal (424): not every Python build exposes them
+    # A pidfd pins the process: the start time is re-read after it was opened, and the signal goes
+    # through the descriptor. Without a working pidfd nothing is signaled (never os.kill: the PID
+    # could have been reused), so the scan simply finds the process again.
     pfd = -1
-    if libc is not None:
-        pfd = libc.syscall(434, pid, 0)
-    s = stat(pid)
     try:
+        if hasattr(os, "pidfd_open"):
+            pfd = os.pidfd_open(pid)
+        elif libc is not None:
+            pfd = libc.syscall(434, pid, 0)
+    except OSError:
+        return
+    if pfd < 0:
+        return
+    try:
+        s = stat(pid)
         if s and s[1] == start:
-            if pfd >= 0:
+            if hasattr(signal, "pidfd_send_signal"):
+                signal.pidfd_send_signal(pfd, signal.SIGKILL)
+            elif libc is not None:
                 libc.syscall(424, pfd, int(signal.SIGKILL), None, 0)
-            else:
-                os.kill(pid, signal.SIGKILL)
     except OSError:
         pass
     finally:
-        if pfd >= 0:
-            os.close(pfd)
+        os.close(pfd)
 def kill_all():
     if child:
         try:
@@ -823,9 +845,17 @@ def kill_all():
             pass
     for pid, start in tree():
         hit(pid, start)
+def die_with_supervisor():
+    if libc is not None:
+        libc.prctl(1, int(signal.SIGKILL), 0, 0, 0)
+        if os.getppid() != me:
+            os._exit(127)
 child = 0
+if mode[0] == "kill":
+    os._exit(1)
 try:
-    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, close_fds=True, process_group=0).pid
+    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, close_fds=True, process_group=0,
+                             preexec_fn=die_with_supervisor).pid
 except OSError:
     os.write(fd, b'{"code": 127}')
     os._exit(0)
@@ -836,9 +866,9 @@ def reap():
         try:
             pid, st = os.waitpid(-1, os.WNOHANG)
         except ChildProcessError:
-            return
+            return True
         if pid == 0:
-            return
+            return False
         if pid == child and result is None:
             if os.WIFSIGNALED(st):
                 result = {"signal": os.WTERMSIG(st)}
@@ -858,12 +888,15 @@ while True:
         kill_all()
     time.sleep(0.02)
 child = 0
+leaked = True
 for _ in range(500):
-    reap()
-    if not tree():
-        break
     kill_all()
+    if reap():
+        leaked = False
+        break
     time.sleep(0.02)
+if leaked:
+    result["leaked"] = True
 os.write(fd, json.dumps(result).encode())
 os._exit(0)
 """
@@ -943,13 +976,16 @@ class _SupervisedCommand:
             doc = json.loads(data)
             if isinstance(doc, dict):
                 sig, status = doc.get("signal"), doc.get("code")  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+                leaked = "leaked" if doc.get("leaked") is True else None  # pyright: ignore[reportUnknownMemberType]
                 if isinstance(sig, int) and not isinstance(sig, bool) and sig > 0:
-                    return CommandExit(signal=sig)
+                    return CommandExit(signal=sig, incomplete=leaked)
                 if isinstance(status, int) and not isinstance(status, bool):
-                    return CommandExit(code=status)
+                    return CommandExit(code=status, incomplete=leaked)
         except ValueError:
             pass
-        return _decode_exit(code)  # no status: the supervisor itself was ended
+        # No final status: the supervisor itself was ended (killed, out of memory). What it
+        # reports is its own end, never the command's; the command died with it.
+        return replace(_decode_exit(code), incomplete="supervisor_lost")
 
     def poll(self) -> CommandExit | None:
         if self._done is None and _leader_exited(self._proc):
@@ -974,7 +1010,6 @@ class _SupervisedCommand:
 
 
 def _start_command(
-    gw: SystemGateway,
     argv: Sequence[str],
     *,
     env: Mapping[str, str],
@@ -983,8 +1018,8 @@ def _start_command(
     pass_fds: Sequence[int],
     supervised: bool,
     limits: bool,
+    grace: float,
 ) -> CommandHandle:
-    del gw
     check_call(argv, 1.0, env=env, cwd=cwd)
     args = list(argv)
     if isinstance(out_fd, bool) or not isinstance(out_fd, int) or out_fd < 3:
@@ -999,7 +1034,7 @@ def _start_command(
         if supervised:
             read_end, write_end = os.pipe()
             args = [
-                sys.executable, "-I", "-c", _COMMAND_SUPERVISOR, str(write_end), "5",
+                sys.executable, "-I", "-c", _COMMAND_SUPERVISOR, str(write_end), repr(float(grace)),
                 str(os.getpid()), "limits" if limits else "-", *args,
             ]  # fmt: skip
             fds += (write_end,)
@@ -1121,11 +1156,12 @@ def start_command(
     pass_fds: Sequence[int] = (),
     supervised: bool = False,
     limits: bool = False,
+    grace: float = 5.0,
 ) -> CommandHandle:
     """``get_gateway().start_command(...)`` (the code run's one entry point to a process)."""
     current = get_gateway()
     if not isinstance(current, CommandGateway):  # pyright: ignore[reportUnnecessaryIsInstance]
-        raise GatewayError("this gateway cannot start a command")
+        raise CommandUnsupported("this gateway cannot start a command")
     return current.start_command(
         argv,
         env=env,
@@ -1134,4 +1170,5 @@ def start_command(
         pass_fds=pass_fds,
         supervised=supervised,
         limits=limits,
+        grace=grace,
     )

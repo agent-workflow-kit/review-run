@@ -148,6 +148,7 @@ class FakeGateway:
         pass_fds: Sequence[int] = (),
         supervised: bool = False,
         limits: bool = False,
+        grace: float = 5.0,
     ) -> gw.CommandHandle:
         raise AssertionError(f"unscripted start_command: {argv[0]!r}")
 

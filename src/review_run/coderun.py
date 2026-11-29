@@ -213,9 +213,13 @@ def _default_runner() -> CodeRunner:
     return run_in_throwaway
 
 
+def run_ok(exit_code: int | None, signal: str | None, timed_out: bool) -> bool:
+    """The one rule for ``status: ok``: exit 0, no signal, no timeout."""
+    return exit_code == 0 and signal is None and not timed_out
+
+
 def _ran_status(result: CodeRunInput) -> str:
-    ok = result.exit_code == 0 and result.signal is None and not result.timed_out
-    return "ok" if ok else "failed"
+    return "ok" if run_ok(result.exit_code, result.signal, result.timed_out) else "failed"
 
 
 def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInput:

@@ -19,12 +19,19 @@ This executes untrusted code, so every path fails closed:
   free inodes on the throwaway's file system, and the wall-clock timeout, and ends the command:
   SIGTERM, SIGKILL after 5 s (the sandbox's pid namespace ends every process with the outer
   ``bwrap``; an unsandboxed command runs under a subreaper supervisor that ends exactly its own
-  descendants).
+  descendants). The free-space baseline is taken before the command starts (no baseline: nothing
+  runs); a later poll whose ``statvfs`` fails is skipped.
 * ``bwrap --json-status-fd`` tells whether the command ever started: a ``bwrap`` that ends without
   reporting a child is ``skipped(sandbox_failed)`` and its output is dropped (it holds host text).
   The status is a hint only; the command can reach the descriptor but gains nothing by forging it.
+  A ``bwrap`` error (``bwrap: ...`` as the first output, exit 1) after the child's pid line is the
+  same ``skipped(sandbox_failed)``.
 * A non-zero exit, a signal, a timeout or truncation is a result, never an error. A signal or an
-  error in the monitor ends the command first (SIGKILL, no grace) and then propagates.
+  error in the monitor ends the command first (SIGTERM, SIGKILL after the same grace, as on a
+  timeout) and then propagates; the start of the command and the entry into the monitor are one
+  section a signal cannot cut, so the command is never left running.
+* A supervisor that ended without its final status, or left descendants it could not end, is a
+  ``failed`` result without the command's own exit code (the command dies with its supervisor).
 
 The output is sanitized and redacted here (``sanitizer``) and stored as ``code-run.txt`` with
 ``code-run.json``. TODO(#35): the output descriptor and the final file formats.
@@ -35,22 +42,24 @@ from __future__ import annotations
 import errno
 import hashlib
 import os
+import resource
 import shutil
 import signal
 import tempfile
 import time
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
 from . import gateway, sandbox, signals
-from .coderun import RunContext, skipped_doc, write_code_run_file
+from .coderun import RunContext, run_ok, write_code_run_file
 from .durations import DurationError, parse_duration
 from .errors import ReviewRunError
 from .fsmodes import write_private_file
 from .prompt import CodeRunInput
-from .sanitizer import redact, sanitize
+from .sanitizer import REDACT_MIN_LENGTH, REDACTED, redact, sanitize
 
 CODE_RUN_TEXT_NAME: Final = "code-run.txt"
 RAW_NAME: Final = ".code-run.raw"  # unlinked as soon as it is open
@@ -62,22 +71,38 @@ DEFAULT_MAX_WORKSPACE: Final = 2 * 1024**3
 MAX_INODES_LOST: Final = 1_000_000
 _STATUS_MAX: Final = 4096
 
-#: ``prlimit`` options, in front of ``--`` and the command (soft and hard value both set).
-LIMIT_OPTIONS: Final = (
-    "--core=0",
-    f"--fsize={256 * 1024 * 1024}",
-    "--nofile=1024",
-    "--nproc=2000",
-    "--",
+#: ``prlimit`` limits: option name, resource, value (soft and hard both set).
+LIMITS: Final = (
+    ("core", resource.RLIMIT_CORE, 0),
+    ("fsize", resource.RLIMIT_FSIZE, 256 * 1024 * 1024),
+    ("nofile", resource.RLIMIT_NOFILE, 1024),
+    ("nproc", resource.RLIMIT_NPROC, 2000),
 )
 PRLIMIT_PATHS: Final = ("/usr/bin/prlimit", "/bin/prlimit")
+#: The most output the runner holds in memory: the ``RLIMIT_FSIZE`` bound, whatever
+#: ``max_output_bytes`` says.
+MAX_OUTPUT_CEILING: Final = 256 * 1024 * 1024
+
+
+def limit_options(
+    getrlimit: Callable[[int], tuple[int, int]] = resource.getrlimit,
+) -> tuple[str, ...]:
+    """The ``prlimit`` options: each limit clamped to the hard limit review-run itself runs
+    under (``prlimit`` cannot raise a hard limit, and a request above it fails)."""
+    options: list[str] = []
+    for name, res, want in LIMITS:
+        hard = getrlimit(res)[1]
+        if hard != resource.RLIM_INFINITY:
+            want = min(want, hard)
+        options.append(f"--{name}={want}")
+    return (*options, "--")
 
 
 def limit_wrapper(exists: Callable[[str], bool] = os.path.exists) -> tuple[str, ...] | None:
     """The command that sets the limits and runs the rest of the argv, or None without prlimit."""
     for path in PRLIMIT_PATHS:
         if exists(path):
-            return (path, *LIMIT_OPTIONS)
+            return (path, *limit_options())
     return None
 
 
@@ -110,7 +135,7 @@ def limits_of(config: Mapping[str, Any]) -> Limits:
 
     return Limits(
         timeout,
-        number("max_output_bytes", DEFAULT_MAX_OUTPUT),
+        min(number("max_output_bytes", DEFAULT_MAX_OUTPUT), MAX_OUTPUT_CEILING),
         number("max_workspace_bytes", DEFAULT_MAX_WORKSPACE),
         poll=POLL,
         grace=GRACE,
@@ -142,9 +167,7 @@ def _read_status(fd: int, buf: bytes) -> bytes:
             if not block:
                 break
             buf += block
-    except (BlockingIOError, InterruptedError):
-        pass
-    except OSError:
+    except OSError:  # nothing more to read now (BlockingIOError) or a closed pipe
         pass
     return buf
 
@@ -154,26 +177,37 @@ def _child_seen(buf: bytes) -> bool:
 
 
 def monitor(
-    handle: gateway.CommandHandle,
+    start: Callable[[], gateway.CommandHandle],
     out_fd: int,
     workdir: str,
     limits: Limits,
     *,
+    base: tuple[int, int],
     status_fd: int | None = None,
     on_started: Callable[[], None] = lambda: None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Outcome:
-    """Poll ``handle`` until it ends or a limit does; end it then. A signal or any error ends the
-    command at once (SIGKILL) before it propagates. ``status_fd`` is the read end of bwrap's
-    ``--json-status-fd`` pipe; ``on_started`` is called once, when the command is known to run."""
-    began = clock()
-    base = _free(workdir)
+    """Start the command with ``start`` and poll it until it ends or a limit does; end it then.
+    ``base`` is the (free bytes, free inodes) of the throwaway's file system taken before the
+    command exists; a poll whose ``statvfs`` fails is skipped. A signal or any error ends the
+    command (SIGTERM, SIGKILL after ``limits.grace``) before it propagates; the start and the
+    entry into the ``try`` form one deferred section, so a signal cannot leave the command running.
+    ``status_fd`` is the read end of bwrap's ``--json-status-fd`` pipe; ``on_started`` is called
+    once, when the command is known to run."""
+    section = ExitStack()
+    section.enter_context(signals.deferred(raise_on_exit=False))
+    handle: gateway.CommandHandle | None = None
+    began = 0.0
     started = status_fd is None
     seen = b""
     reason: str | None = None
     result: gateway.CommandExit | None = None
     try:
+        handle = start()
+        began = clock()
+        section.close()
+        signals.checkpoint()  # a signal that came during the start is raised here, inside the try
         if started:
             on_started()
         while True:
@@ -190,7 +224,7 @@ def monitor(
                 reason = "timeout"
             elif os.fstat(out_fd).st_size > limits.max_output_bytes:
                 reason = "output"
-            elif base is not None and (cur := _free(workdir)) is not None:
+            elif (cur := _free(workdir)) is not None:
                 if base[0] - cur[0] > limits.max_workspace_bytes:
                     reason = "workspace"
                 elif base[1] - cur[1] > limits.max_inodes_lost:
@@ -205,10 +239,12 @@ def monitor(
             if started:
                 on_started()
     except BaseException as exc:
+        section.close()
         with signals.deferred(raise_on_exit=False):
             if isinstance(exc, signals.SignalExit):
                 signals.notify(exc)
-            handle.stop(0.0)
+            if handle is not None:
+                handle.stop(limits.grace)
         raise
     return Outcome(
         started,
@@ -247,9 +283,9 @@ def _open_output(run_dir: Path) -> int:
     return fd
 
 
-def _read_output(fd: int, size: int, cap: int) -> bytes:
-    """The first ``min(size, cap)`` bytes, through the descriptor only."""
-    want = min(size, cap)
+def _read_output(fd: int, size: int, want: int) -> bytes:
+    """The first ``min(size, want)`` bytes, through the descriptor only."""
+    want = min(size, want)
     data = bytearray()
     while len(data) < want:
         block = os.pread(fd, want - len(data), len(data))
@@ -291,63 +327,101 @@ def signal_name(number: int) -> str:
         return f"SIG{number}"
 
 
+class _StartFailed(Exception):
+    """The command could not be started: ``reason`` is the skip reason."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _slack(values: list[str]) -> int:
+    """The longest value the redaction looks for, in bytes: the output is read this far past its
+    cap so that a secret that straddles the cap is found whole."""
+    sizes = [
+        len(v.encode("utf-8", "surrogateescape")) for v in values if len(v) >= REDACT_MIN_LENGTH
+    ]
+    return max(sizes, default=0)
+
+
 def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
     """The ``CodeRunner`` of the flow. Returns ``ran`` (output sanitized and redacted, files
-    written) or ``skipped``; never raises for what the command does."""
+    written) or ``skipped``; never raises for what the command does. A gateway that cannot start
+    a command is an internal error (``ReviewRunError``), not a skip."""
     plan = ctx.sandbox
     if plan is None:  # no profile was prepared: never run anything unsandboxed by accident
         return CodeRunInput.skipped("sandbox_unavailable")
+    sandboxed = plan.argv is not None
+    if not sandboxed and plan.decision.mode not in ("off", "preferred"):
+        # an unsandboxed plan exists only for a decision that allows it: fail closed
+        return CodeRunInput.skipped("sandbox_unavailable")
     wrapper = limit_wrapper()
-    if plan.argv is not None and wrapper is None:  # the limits cannot be set: nothing runs
+    if sandboxed and wrapper is None:  # the limits cannot be set: nothing runs
         return CodeRunInput.skipped("sandbox_unavailable")
     limits = limits_of(ctx.config)
+    base = _free(plan.workdir)
+    if base is None:  # the workspace limits cannot be enforced: nothing runs
+        return CodeRunInput.skipped("throwaway_failed")
+    host = os.environ if ctx.host_env is None else ctx.host_env
+    values = list(host.values())
     out_fd = _open_output(ctx.run_dir)
     status_r = status_w = -1
-    home: Path | None = None
-    try:
+    home: list[Path] = []
+
+    def start() -> gateway.CommandHandle:
+        nonlocal status_w
         try:
-            if plan.argv is not None:
-                status_r, status_w = os.pipe()
-                os.set_blocking(status_r, False)
-                assert wrapper is not None
-                handle = gateway.start_command(
-                    sandboxed_argv(plan, status_w, wrapper),
-                    env=plan.env,
-                    out_fd=out_fd,
-                    pass_fds=(*plan.pass_fds, status_w),
-                )
-                monitor_status: int | None = status_r
-            else:
-                home = Path(tempfile.mkdtemp(prefix=".code-run-home-", dir=ctx.run_dir))
-                handle = gateway.start_command(
+            try:
+                if plan.argv is not None:
+                    assert wrapper is not None
+                    return gateway.start_command(
+                        sandboxed_argv(plan, status_w, wrapper),
+                        env=plan.env,
+                        out_fd=out_fd,
+                        pass_fds=(*plan.pass_fds, status_w),
+                        grace=limits.grace,
+                    )
+                home.append(Path(tempfile.mkdtemp(prefix=".code-run-home-", dir=ctx.run_dir)))
+                return gateway.start_command(
                     list(plan.command),
-                    env=_unsandboxed_env(plan, home),
+                    env=_unsandboxed_env(plan, home[0]),
                     out_fd=out_fd,
                     cwd=plan.workdir,
                     supervised=True,
                     limits=True,
+                    grace=limits.grace,
                 )
-                monitor_status = None
-        except (gateway.GatewayError, ValueError, OSError):
-            return CodeRunInput.skipped(
-                "sandbox_failed" if plan.argv is not None else "throwaway_failed"
-            )
+            except gateway.CommandUnsupported:
+                raise ReviewRunError("internal", "the gateway cannot start a command") from None
+            except (gateway.GatewayError, ValueError, OSError):
+                raise _StartFailed("sandbox_failed" if sandboxed else "throwaway_failed") from None
         finally:
             if status_w >= 0:
                 os.close(status_w)
                 status_w = -1
-        outcome = monitor(
-            handle,
-            out_fd,
-            plan.workdir,
-            limits,
-            status_fd=monitor_status,
-            on_started=ctx.started,
-        )
+
+    try:
+        if sandboxed:
+            status_r, status_w = os.pipe()
+            os.set_blocking(status_r, False)
+        try:
+            outcome = monitor(
+                start,
+                out_fd,
+                plan.workdir,
+                limits,
+                base=base,
+                status_fd=status_r if sandboxed else None,
+                on_started=ctx.started,
+            )
+        except _StartFailed as failed:
+            return CodeRunInput.skipped(failed.reason)
         if not outcome.started or outcome.exit is None:
             return CodeRunInput.skipped("sandbox_failed")  # bwrap ended before the command
-        raw = _read_output(out_fd, outcome.size, limits.max_output_bytes)
-        return _finish(ctx, plan, limits, outcome, raw)
+        raw = _read_output(out_fd, outcome.size, limits.max_output_bytes + _slack(values))
+        if sandboxed and outcome.exit.code == 1 and raw.startswith(b"bwrap: "):
+            return CodeRunInput.skipped("sandbox_failed")  # bwrap failed after it made the child
+        return _finish(ctx, plan, limits, outcome, raw, values)
     finally:
         for fd in (out_fd, status_r, status_w):
             if fd >= 0:
@@ -355,8 +429,40 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
                     os.close(fd)
                 except OSError:
                     pass
-        if home is not None:
-            shutil.rmtree(home, ignore_errors=True)
+        for path in home:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def _common_prefix(a: str, b: str) -> int:
+    """The length of the longest common prefix, compared in blocks (linear, no per-char loop over
+    equal text)."""
+    block, n = 65536, min(len(a), len(b))
+    i = 0
+    while i < n and a[i : i + block] == b[i : i + block]:
+        i += block
+    i = min(i, n)
+    if i >= n:
+        return n
+    while i < n and a[i] == b[i]:
+        i += 1
+    return i
+
+
+def output_text(raw: bytes, cap: int, values: list[str]) -> str:
+    """The sanitized, redacted text of ``raw`` (which may hold bytes past ``cap``, see
+    ``_slack``). Sanitized without a budget (the prompt applies its single budgeted pass later).
+    Past the cap the text is cut where it equals the text of the first ``cap`` bytes alone: the
+    redaction saw the bytes after the cap, so a secret that straddles it is gone whole, and the
+    cut is never inside a character or a ``<redacted>`` token."""
+    full = redact(sanitize(raw), values)
+    if len(raw) <= cap:
+        return full
+    head = redact(sanitize(raw[:cap]), values)
+    n = _common_prefix(full, head)
+    token = full.rfind(REDACTED, max(0, n - len(REDACTED) + 1), n + len(REDACTED) - 1)
+    if token != -1 and token < n < token + len(REDACTED):
+        n = token
+    return full[:n]
 
 
 def _finish(
@@ -365,25 +471,26 @@ def _finish(
     limits: Limits,
     outcome: Outcome,
     raw: bytes,
+    values: list[str],
 ) -> CodeRunInput:
     assert outcome.exit is not None
-    exit_code = outcome.exit.code
+    cap = limits.max_output_bytes
+    # An incomplete end (supervisor lost, descendants leaked) is no clean command result.
+    exit_code = None if outcome.exit.incomplete else outcome.exit.code
     sig = None if outcome.exit.signal is None else signal_name(outcome.exit.signal)
     timed_out = outcome.stop_reason == "timeout"
-    truncated = outcome.size > limits.max_output_bytes
-    host = os.environ if ctx.host_env is None else ctx.host_env
-    text = redact(sanitize(raw, budget=limits.max_output_bytes), list(host.values()))
+    truncated = outcome.size > cap
+    text = output_text(raw, cap, values)
     sha = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
-    ok = exit_code == 0 and sig is None and not timed_out
+    ok = outcome.exit.incomplete is None and run_ok(exit_code, sig, timed_out)
     doc: dict[str, Any] = {
-        **skipped_doc("sandbox_unavailable"),
         "status": "ok" if ok else "failed",
         "reason": None,
         "exit_code": exit_code,
         "signal": sig,
         "timed_out": timed_out,
         "truncated": truncated,
-        "bytes": len(raw),
+        "bytes": min(len(raw), cap),
         "duration_ms": outcome.duration_ms,
         "sandbox": plan.decision.mode,
         "output_sha256": sha,
@@ -400,4 +507,13 @@ def _finish(
     )
 
 
-__all__ = ["LIMIT_OPTIONS", "Limits", "Outcome", "limits_of", "monitor", "run_in_throwaway"]
+__all__ = [
+    "LIMITS",
+    "Limits",
+    "Outcome",
+    "limit_options",
+    "limits_of",
+    "monitor",
+    "output_text",
+    "run_in_throwaway",
+]
