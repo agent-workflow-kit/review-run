@@ -410,6 +410,45 @@ def test_a_configured_code_run_reports_an_unknown_probe_and_no_skip(world: World
     }
 
 
+def test_the_dry_run_knows_a_missing_wtctl_and_a_full_leak_cap(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    """R7: ``would_skip`` for what is knowable now, with no run row or audit record written."""
+    from tests.test_coderun import seed_leaks
+
+    world.config_text += "repos:\n  github.com/o/r:\n    run_pr_code:\n      command: [x]\n"
+    world.config()
+    world.fb.script("wtctl", "--version", {"version": "1.2.0"})  # bypass the router's shortcut
+    world.router.missing.add("wtctl")
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["would_skip"] == "wtctl_missing"
+    assert doc["code_run_plan"]["sandbox_probe"] == "unknown"  # the probe stays TODO(#41)
+    world.router.missing.clear()
+    with Store.open(state_root(world)) as store:
+        seed_leaks(store, 5, state="escalated")
+    before = state_listing(state_root(world))
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["would_skip"] == "throwaway_leaks"
+    with Store.open(state_root(world)) as store:
+        assert len(store.list_run_ids()[0]) == 5  # no run id was allocated
+    assert not (state_root(world) / "audit.jsonl").exists()
+    assert state_listing(state_root(world)) == before
+    world.router.missing.add("wtctl")  # both: the leak cap is checked first, as a real run does
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    assert doc["code_run_plan"]["would_skip"] == "throwaway_leaks"
+
+
+def test_four_leaks_and_wtctl_present_would_not_skip(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    from tests.test_coderun import seed_leaks
+
+    world.config_text += "repos:\n  github.com/o/r:\n    run_pr_code:\n      command: [x]\n"
+    world.config()
+    with Store.open(state_root(world)) as store:
+        seed_leaks(store, 4)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    assert doc["code_run_plan"]["would_skip"] is None
+
+
 def test_the_guidelines_file_is_in_the_prompt(
     world: World, cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # type: ignore[no-untyped-def]
@@ -474,3 +513,24 @@ def test_human_mode_shows_would_fail_skips_tools_probe_and_warnings(world: World
     assert "bwrap /usr/bin/bwrap 0.9" in text
     assert "warning: code_run_pending" in text
     assert "probe unknown" in text and "would skip sandbox_unavailable" in text
+
+
+def test_a_store_error_in_the_leak_check_gives_no_would_skip(
+    world: World,
+    cli,  # type: ignore[no-untyped-def]
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlite3
+
+    world.config_text += "repos:\n  github.com/o/r:\n    run_pr_code:\n      command: [x]\n"
+    world.config()
+    with Store.open(state_root(world)):
+        pass  # state.db exists
+
+    def broken(*args: Any, **kw: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Store, "open", broken)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["would_skip"] is None

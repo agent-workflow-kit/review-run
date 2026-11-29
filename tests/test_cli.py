@@ -1,5 +1,6 @@
 import json
 from importlib import metadata
+from pathlib import Path
 
 import pytest
 
@@ -8,16 +9,6 @@ from review_run.cli import build_parser, main
 from tests.conftest import SCHEMAS, validate_against
 from tests.golden_harness import check_golden
 from tests.helpers import run_cli
-
-COMMANDS: list[list[str]] = [
-    ["cron", "install"],
-    ["cron", "uninstall"],
-]
-# `export` (tests/test_audit.py), `list` and `show` (tests/test_runs.py) are implemented and
-# `run` has its own tests (tests/test_preflight.py: its checks reach sibling tools); the others
-# are stubs of later issues (`reconcile`: tests/test_reconcile.py; `resume`: tests/test_resume.py;
-# `cancel`: tests/test_cancel.py;
-# `wait` and the refresh of `show`: tests/test_outcome.py).
 
 
 def test_version_prints_version_and_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
@@ -79,25 +70,6 @@ def test_hostile_argument_is_not_echoed_unsanitized(capsys: pytest.CaptureFixtur
     assert res.code == 2
     assert "\x1b" not in res.err and "\u202e" not in res.err
     assert len(res.err.splitlines()) == 1
-
-
-@pytest.mark.parametrize("argv", COMMANDS, ids=lambda a: " ".join(a[:2]))
-def test_every_command_is_a_stub_exiting_1_with_internal_envelope(
-    capsys: pytest.CaptureFixture[str], argv: list[str]
-) -> None:
-    res = run_cli(capsys, "--json", *argv)
-    assert res.code == 1
-    doc = res.envelope()
-    validate_against("cli/error.json", doc)
-    assert doc["error"]["code"] == "internal"
-    assert res.err.count("\n") == 1
-
-
-def test_stub_human_mode_prints_one_line_to_stderr(capsys: pytest.CaptureFixture[str]) -> None:
-    res = run_cli(capsys, "cron", "install")
-    assert res.code == 1
-    assert res.out == ""
-    assert res.err.startswith("review-run: internal: ")
 
 
 def test_global_flags_accepted_before_and_after_the_subcommand() -> None:
@@ -319,8 +291,15 @@ def test_valid_since_values_reach_list(capsys: pytest.CaptureFixture[str], since
     assert run_cli(capsys, "--json", "list", "--since", since).code == 0
 
 
-def test_internal_envelope_golden(capsys: pytest.CaptureFixture[str]) -> None:
+def test_internal_envelope_golden(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(cli, "run_cron", boom)
     res = run_cli(capsys, "--json", "cron", "install")
+    assert "secret" not in res.err + res.out
     assert res.code == 1
     check_golden("internal.json", "cli/error.json", res.envelope())
 
@@ -336,3 +315,59 @@ def test_decision_id_grammar_matches_the_schema() -> None:
     node = schema["$defs"]["decision_ids"]
     assert node["items"]["pattern"] == f"^{cli._DECISION_ID_RE.pattern}$"
     assert node["maxItems"] == cli.MAX_DECISION_IDS
+
+
+@pytest.mark.parametrize("command", [["list"], ["export"]])
+def test_read_only_commands_refuse_an_unusable_config(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, command: list[str]
+) -> None:
+    missing = tmp_path / "nope.yaml"
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("nits: [unclosed\n", encoding="utf-8")
+    for path in (missing, bad):
+        res = run_cli(capsys, "--json", "--config", str(path), *command)
+        assert res.code == 2
+        env = res.envelope()
+        assert env["error"]["code"] == "config_invalid"
+        validate_against("cli/error.json", env)
+
+
+@pytest.mark.parametrize("command", [["list"], ["export"]])
+def test_the_config_flag_may_follow_the_subcommand(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, command: list[str]
+) -> None:
+    res = run_cli(capsys, "--json", *command, "--config", str(tmp_path / "nope.yaml"))
+    assert (res.code, res.envelope()["error"]["code"]) == (2, "config_invalid")
+
+
+def test_a_valid_config_leaves_list_output_unchanged(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    plain = run_cli(capsys, "--json", "list")
+    good = tmp_path / "ok.yaml"
+    good.write_text("nits: true\n", encoding="utf-8")
+    with_config = run_cli(capsys, "--json", "--config", str(good), "list")
+    assert (with_config.code, with_config.out) == (plain.code, plain.out)
+
+
+def test_a_valid_config_leaves_export_output_unchanged(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    plain = run_cli(capsys, "--json", "export")
+    good = tmp_path / "ok.yaml"
+    good.write_text("nits: true\n", encoding="utf-8")
+    with_config = run_cli(capsys, "--json", "--config", str(good), "export")
+    assert (with_config.code, with_config.out) == (plain.code, plain.out)
+
+
+def test_xdg_state_home_selects_the_state_root_for_list(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "elsewhere"
+    home = tmp_path / "fakehome"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    assert run_cli(capsys, "--json", "list").code == 0
+    assert (state / "review-run").is_dir()
+    assert list(home.iterdir()) == []

@@ -873,15 +873,6 @@ def test_load_refuses_a_non_finite_number(tmp_path: Path, plugin: Path) -> None:
     assert exc.value.code == "internal"
 
 
-def test_reject_non_finite_looks_inside_containers() -> None:
-    rs.reject_non_finite({"a": [1, 2.5, {"b": None}]})
-    for bad in (float("inf"), [float("nan")], {"a": {"b": [float("-inf")]}}):
-        with pytest.raises(ValueError):
-            rs.reject_non_finite(bad)
-    with pytest.raises(ValueError):
-        rs.strict_finite_json('{"a": 1e999}')
-
-
 def test_a_custom_profile_with_a_non_finite_number_is_refused(tmp_path: Path) -> None:
     custom = tmp_path / "p.json"
     custom.write_text('{"x": 1e999}', encoding="utf-8")

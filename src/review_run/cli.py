@@ -18,6 +18,7 @@ from . import runs as runs_mod
 from .audit import Caller, export_lines
 from .cancel import CancelOptions, cancel_run
 from .config import load_config
+from .cron import run_cron
 from .durations import DurationError, parse_duration, parse_since
 from .errors import DECISION_ID_RE, MAX_DECISION_IDS, PROG, ExitCode, ReviewRunError, printable
 from .fsmodes import apply_umask
@@ -290,17 +291,15 @@ Handler = Callable[[argparse.Namespace], int]
 _CLOCK = Clock()  # the sleep and clock of ``wait``; tests substitute them
 
 
-def _stub(name: str) -> Handler:
-    def handler(args: argparse.Namespace) -> int:
-        raise ReviewRunError("internal", f"{name} is not implemented yet")
-
-    return handler
+def _validate_config(args: argparse.Namespace) -> None:
+    """Read-only commands only validate the config (``config_invalid``, exit 2). The state root
+    follows the XDG rule and has no config key, so nothing is taken from it."""
+    load_config(None if args.config is None else Path(args.config))
 
 
 def _export(args: argparse.Namespace) -> int:
     """Print audit (or log) records as JSONL lines, no envelope."""
-    # TODO(#6): --config validation (config_invalid) is wired into this handler by #6; the state
-    # root stays default_state_root() until then.
+    _validate_config(args)
     root = default_state_root()
     try:
         for line in export_lines(root, log=args.log, since=args.since):
@@ -390,8 +389,7 @@ def _note_corrupt(count: int) -> None:
 
 def _list(args: argparse.Namespace) -> int:
     """``list``: read-only; no refresh."""
-    # TODO(#6): --config validation (config_invalid) is wired into this handler by #6; the state
-    # root stays default_state_root() until then.
+    _validate_config(args)
     with Store.open(default_state_root()) as store:
         result = runs_mod.list_runs(
             store,
@@ -419,6 +417,8 @@ def _refresh_failed(err: ReviewRunError) -> None:
 def _show(args: argparse.Namespace) -> int:
     """``show``: the run object (refreshed unless ``--no-refresh``), or with ``--draft`` the
     stored review.json as stored. Whatever it printed is exit 0."""
+    # No config validation here: a config that does not load only defers the hooks and skips the
+    # escalation expiry (interface.md, show), it never fails ``show``.
     root = default_state_root()
     config_path = None if args.config is None else Path(args.config)
     if args.draft:
@@ -519,6 +519,16 @@ def _prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cron(args: argparse.Namespace) -> int:
+    """``cron install|uninstall``: the tagged crontab block."""
+    result = run_cron(args.action, dry_run=args.dry_run)
+    if args.json:
+        _write_stdout(runs_mod.dump(result.as_json()))
+    elif not args.quiet:
+        _write_stdout(result.human())
+    return 0
+
+
 # Each command is replaced by its owning issue's implementation.
 _HANDLERS: dict[str, Handler] = {
     # run, resume and wait run under the signal handlers (#27): from the first resolve to the
@@ -531,7 +541,7 @@ _HANDLERS: dict[str, Handler] = {
     "reconcile": _reconcile,
     "prune": _prune,
     "cancel": _cancel,
-    "cron": _stub("cron"),  # TODO(#38): cron install and uninstall
+    "cron": _cron,
     "export": _export,
 }
 

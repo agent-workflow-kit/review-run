@@ -135,3 +135,22 @@ def test_scripted_output_over_the_cap_raises_like_the_real_gateway(
         gw.run(["big"], timeout=1)
     fake_gateway.script("fine", CompletedRun(("fine",), 0, "x" * 10, "y" * 10))
     assert gw.run(["fine"], timeout=1).returncode == 0
+
+
+def test_the_per_call_cap_applies_on_the_fake_and_is_recorded(fake_gateway: FakeGateway) -> None:
+    fake_gateway.script("big", CompletedRun(("big",), 0, "x" * 20, ""))
+    with pytest.raises(OutputTooLarge):
+        gw.run(["big"], timeout=1, max_output_bytes=19)
+    assert gw.run(["big"], timeout=1, max_output_bytes=20).returncode == 0
+    assert fake_gateway.calls[-1].max_output_bytes == 20
+    gw.run(["big"], timeout=1)
+    assert fake_gateway.calls[-1].max_output_bytes is None
+
+
+@pytest.mark.parametrize("bad", [0, -5, True, gw.MAX_OUTPUT_HARD + 1])
+def test_an_invalid_per_call_cap_raises_on_the_fake_too(
+    fake_gateway: FakeGateway, bad: int
+) -> None:
+    fake_gateway.script("x", ok())
+    with pytest.raises(ValueError):
+        gw.run(["x"], timeout=1, max_output_bytes=bad)

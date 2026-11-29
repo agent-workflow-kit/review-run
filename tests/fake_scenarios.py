@@ -286,17 +286,39 @@ def remove_busy() -> Scenario:
 
 
 @scenario("wtctl")
+def remove_busy_always() -> Scenario:
+    return {"remove": [_err(12, "busy", "another wtctl holds the record's lease")]}
+
+
+@scenario("wtctl")
+def remove_unlinked() -> Scenario:
+    """Exit 20 ``unlinked``: wtctl's own ``reconcile`` or ``forget`` is needed, never a retry."""
+    return {"remove": [_err(20, "refused", "the record is unlinked", reason="unlinked")]}
+
+
+@scenario("wtctl")
 def remove_partial() -> Scenario:
+    """The record becomes ``partial`` and part of the tree is gone, as wtctl leaves it."""
     return {
         "remove": [
-            _err(
-                1,
-                "partial",
-                "the removal deleted part of the tree",
-                details={"remaining_path": "/tmp/fake-throwaway", "remaining": []},
-            )
+            {
+                **_err(
+                    1,
+                    "partial",
+                    "the removal deleted part of the tree",
+                    details={"remaining_path": "/tmp/fake-throwaway", "remaining": []},
+                ),
+                "partial": True,
+            }
         ]
     }
+
+
+@scenario("wtctl")
+def create_failed_partial() -> Scenario:
+    """``create_failed`` (exit 12) after wtctl wrote a record that stays ``partial``."""
+    step = _err(12, "create_failed", "the create failed half way")
+    return {"create": [{**step, "leave_state": "partial"}]}
 
 
 @scenario("wtctl", "hang")

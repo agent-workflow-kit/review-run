@@ -189,6 +189,7 @@ class FakeBin:
         stdin: str | None = None,
         timeout: float = 30,
         env: dict[str, str] | None = None,
+        max_output_bytes: int | None = None,
     ) -> CompletedRun:
         """Run a fake through the real gateway (the way review-run will)."""
         return gw.SystemGateway().run(
@@ -197,6 +198,7 @@ class FakeBin:
             stdin=stdin,
             env=self.env() if env is None else env,
             cwd=str(self.dir),
+            max_output_bytes=max_output_bytes,
         )
 
     # ---- the call log ------------------------------------------------------------------------
