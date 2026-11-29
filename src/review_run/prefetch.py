@@ -150,8 +150,8 @@ class Prefetch:
     draft_id: str
     anchor: Anchor
     files: tuple[FileEntry, ...]
-    # TODO(#14): the diff may contain lone surrogates; it must go through sanitize before any
-    # UTF-8 write or send
+    # Invariant: the diff may hold lone surrogates; size it and encode it only with
+    # ``errors="surrogatepass"`` (manifest, dry run) or after ``sanitize``.
     diff: str
     ci: Ci
     attempts: int

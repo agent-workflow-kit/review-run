@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import importlib.resources
 import json
-import math
 import os
 import re
 import stat
@@ -78,31 +77,9 @@ class ProfilePlan:
     sha256: str
 
 
-def reject_non_finite(value: object) -> None:
-    """Raise ``ValueError`` when a parsed JSON value holds a float that is not finite (``1e999``
-    parses to infinity; ``strict_json`` only refuses the ``Infinity`` and ``NaN`` words)."""
-    pending = [value]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, float):
-            if not math.isfinite(item):
-                raise ValueError("non-finite number")
-        elif isinstance(item, dict):
-            pending.extend(item.values())
-        elif isinstance(item, list):
-            pending.extend(item)
-
-
-def strict_finite_json(text: str) -> Any:
-    """``strict_json`` that also refuses non-finite numbers (``ValueError``)."""
-    doc = strict_json(text)
-    reject_non_finite(doc)
-    return doc
-
-
 def _json_object(data: bytes) -> dict[str, Any]:
     try:
-        doc = strict_finite_json(data.decode("utf-8"))
+        doc = strict_json(data.decode("utf-8"))
     except (ValueError, RecursionError):
         raise ValueError("not strict JSON") from None
     if not isinstance(doc, dict):
@@ -352,7 +329,7 @@ _REQUIRED: Final = {
 
 def _parse_settings(data: bytes) -> RunSettings:
     try:
-        doc = strict_finite_json(data.decode("utf-8"))
+        doc = strict_json(data.decode("utf-8"))
     except (ValueError, RecursionError):
         raise _corrupt() from None
     if not isinstance(doc, dict) or set(doc) != _TOP_KEYS or not _is_int(doc["schema_version"]):

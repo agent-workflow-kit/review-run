@@ -750,6 +750,57 @@ def test_a_lone_surrogate_in_the_diff_never_escapes_as_an_encoding_error(
     assert fetch().diff == "a\ud800b"  # surrogatepass accepts it
 
 
+@pytest.mark.parametrize("text", ["1e999", "-1e999", '{"a": [1e999]}', '{"a": 1e400}'])
+def test_strict_json_refuses_a_float_that_overflows(text: str) -> None:
+    with pytest.raises(ValueError):
+        pf.strict_json(text)
+
+
+def test_strict_json_still_parses_ordinary_floats() -> None:
+    assert pf.strict_json('{"a": [1.5, -2e3, 0.0]}') == {"a": [1.5, -2000.0, 0.0]}
+
+
+def test_a_forgectl_reply_with_an_overflowing_number_is_invalid_output(
+    fake_gateway: FakeGateway,
+) -> None:
+    script_all_ok(fake_gateway)
+    text = json.dumps({**fg.default_diff(fg_default_show()), "n": 123456789}).replace(
+        "123456789", "1e999"
+    )
+    assert "1e999" in text
+    override(fake_gateway, "diff", lambda: CompletedRun(("x",), 0, text, ""))
+    assert failure_of().lower_code == "invalid_output"
+
+
+def test_a_lone_surrogate_diff_is_counted_with_surrogatepass_at_the_ceiling(
+    fake_gateway: FakeGateway,
+) -> None:
+    script_all_ok(fake_gateway, diff="a\ud800b")
+    size = len("a\ud800b".encode("utf-8", errors="surrogatepass"))
+    assert size == 5
+    assert fetch(ceiling=size).diff == "a\ud800b"
+    assert failure_of(ceiling=size - 1).lower_code == "hard_ceiling"
+
+
+def test_every_consumer_of_the_diff_copes_with_a_lone_surrogate(
+    fake_gateway: FakeGateway,
+) -> None:
+    from review_run.manifest import build_manifest
+
+    script_all_ok(fake_gateway, diff=fg.DIFF_TEXT.replace("+", "+\ud800", 1))
+    fetched = fetch()
+    assert "\ud800" in fetched.diff
+    manifest = build_manifest(
+        fetched.files,
+        fetched.diff,
+        max_file_bytes=10**6,
+        max_total_bytes=10**6,
+        max_files=100,
+        hard_ceiling_bytes=CEILING,
+    )
+    assert manifest is not None  # no UnicodeEncodeError on the way
+
+
 def test_a_diff_over_the_gateway_output_cap_is_too_large(fake_gateway: FakeGateway) -> None:
     script_all_ok(fake_gateway)
     override(fake_gateway, "diff", lambda: gw.OutputTooLarge("t"))
