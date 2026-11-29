@@ -556,9 +556,10 @@ def _communicate(
 ) -> tuple[bytes, bytes]:
     """Feed ``data``; collect stdout and stderr with a per-stream cap and a deadline.
 
-    When the leader exits, what is already buffered in the pipes is drained once (bounded, never
-    raising: a call whose leader exited returns) and no EOF is awaited, so a group member that
-    inherited the pipes cannot hold the call past the leader's exit.
+    When the leader exits, what is already buffered in the pipes is drained once (bounded by
+    _DRAIN_BUDGET; more than the cap raises OutputTooLarge, as it does while the leader runs) and
+    no EOF is awaited, so a group member that inherited the pipes cannot hold the call past the
+    leader's exit.
     """
     deadline = time.monotonic() + timeout
     assert proc.stdout is not None and proc.stderr is not None
