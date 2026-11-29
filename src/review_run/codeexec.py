@@ -65,7 +65,7 @@ from .durations import DurationError, parse_duration
 from .errors import ReviewRunError
 from .fsmodes import write_private_file
 from .prompt import CodeRunInput
-from .sanitizer import REDACT_MIN_LENGTH, REDACTED, redact, sanitize
+from .sanitizer import REDACT_MIN_LENGTH, REDACTED, _marker_span, redact, sanitize
 
 CODE_RUN_TEXT_NAME: Final = "code-run.txt"
 RAW_NAME: Final = ".code-run.raw"  # unlinked as soon as it is open
@@ -85,10 +85,10 @@ LIMITS: Final = (
     ("nproc", resource.RLIMIT_NPROC, 2000),
 )
 PRLIMIT_PATHS: Final = ("/usr/bin/prlimit", "/bin/prlimit")
-#: The most output the runner holds in memory, whatever ``max_output_bytes`` says: the
-#: sanitizer expands a control byte up to 8 times and runs unbudgeted over it. Smaller than
-#: ``RLIMIT_FSIZE`` (a per-file overshoot bound).
-MAX_OUTPUT_CEILING: Final = 32 * 1024 * 1024
+#: The most output the runner sanitizes in memory, whatever ``max_output_bytes`` says: the
+#: sanitizer expands output up to 11 times and the pipeline peaks at about 150 times the output.
+#: Smaller than ``RLIMIT_FSIZE`` (a per-file overshoot bound).
+MAX_OUTPUT_CEILING: Final = 4 * 1024 * 1024
 
 
 def limit_options(
@@ -352,9 +352,12 @@ class _StartFailed(Exception):
 
 def _slack(values: list[str]) -> int:
     """The longest value the redaction looks for, in bytes: the output is read this far past its
-    cap so that a secret that straddles the cap is found whole."""
+    cap so that a secret that straddles the cap is found whole. Each newline of a value counts
+    once more: the output may hold it as CRLF, which the sanitizer folds to LF."""
     sizes = [
-        len(v.encode("utf-8", "surrogateescape")) for v in values if len(v) >= REDACT_MIN_LENGTH
+        len(v.encode("utf-8", "surrogateescape")) + v.count("\n")
+        for v in values
+        if len(v) >= REDACT_MIN_LENGTH
     ]
     return max(sizes, default=0)
 
@@ -467,21 +470,47 @@ def _common_prefix(a: str, b: str) -> int:
     return i
 
 
-def output_text(raw: bytes, cap: int, values: list[str]) -> str:
-    """The sanitized, redacted text of ``raw`` (which may hold bytes past ``cap``, see
-    ``_slack``). Sanitized without a budget (the prompt applies its single budgeted pass later).
-    Past the cap the text is cut where it equals the text of the first ``cap`` bytes alone: the
-    redaction saw the bytes after the cap, so a secret that straddles it is gone whole, and the
-    cut is never inside a character or a ``<redacted>`` token."""
-    full = redact(sanitize(raw), values)
+def _cut_to_cap(text: str, cap: int) -> str:
+    """``text`` cut to at most ``cap`` UTF-8 bytes, on a character boundary and never inside a
+    ``<U+XXXX>`` marker or a ``<redacted>`` token (the cut backs up to its start)."""
+    raw = text.encode("utf-8", "surrogatepass")
     if len(raw) <= cap:
-        return full
-    head = redact(sanitize(raw[:cap]), values)
-    n = _common_prefix(full, head)
-    token = full.rfind(REDACTED, max(0, n - len(REDACTED) + 1), n + len(REDACTED) - 1)
+        return text
+    n = len(raw[:cap].decode("utf-8", "ignore"))
+    span = _marker_span(text, n)
+    if span is not None:
+        n = span[0]
+    token = text.rfind(REDACTED, max(0, n - len(REDACTED) + 1), n + len(REDACTED) - 1)
     if token != -1 and token < n < token + len(REDACTED):
         n = token
-    return full[:n]
+    return text[:n]
+
+
+def _stored(raw: bytes, cap: int, values: list[str]) -> tuple[str, bool]:
+    """The stored text and whether any cut shortened it (``output_text`` explains the cuts)."""
+    full = redact(sanitize(raw), values)
+    cut = False
+    if len(raw) > cap:
+        head = redact(sanitize(raw[:cap]), values)
+        n = _common_prefix(full, head)
+        token = full.rfind(REDACTED, max(0, n - len(REDACTED) + 1), n + len(REDACTED) - 1)
+        if token != -1 and token < n < token + len(REDACTED):
+            n = token
+        full = full[:n]
+        cut = True
+    bounded = _cut_to_cap(full, cap)
+    return bounded, cut or len(bounded) < len(full)
+
+
+def output_text(raw: bytes, cap: int, values: list[str]) -> str:
+    """The sanitized, redacted text of ``raw`` (which may hold bytes past ``cap``, see
+    ``_slack``). Past the cap the text is cut where it equals the text of the first ``cap``
+    bytes alone: the redaction saw the bytes after the cap, so a secret that straddles it is
+    gone whole, and the cut is never inside a character or a ``<redacted>`` token. Last, the
+    text is cut to at most ``cap`` UTF-8 bytes (the sanitizer expands control bytes up to 11
+    times), on a character boundary and never inside a ``<U+XXXX>`` marker or a ``<redacted>``
+    token; redaction is final by then, so that cut cannot split a secret."""
+    return _stored(raw, cap, values)[0]
 
 
 def _finish(
@@ -503,8 +532,8 @@ def _finish(
     exit_code = None if incomplete else outcome.exit.code
     sig = None if incomplete or outcome.exit.signal is None else signal_name(outcome.exit.signal)
     timed_out = outcome.stop_reason == "timeout"
-    truncated = outcome.size > cap
-    text = output_text(raw, cap, values)
+    text, cut = _stored(raw, cap, values)
+    truncated = outcome.size > cap or cut
     sha = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
     ok = outcome.exit.incomplete is None and run_ok(exit_code, sig, timed_out)
     doc: dict[str, Any] = {

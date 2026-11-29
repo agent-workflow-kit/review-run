@@ -208,8 +208,10 @@ def test_an_incomplete_that_breaks_its_rules_is_refused_on_write_and_on_load(
         meta.code_run_of(doc)
 
 
-def test_a_null_incomplete_is_the_same_as_absent() -> None:
-    assert "incomplete" not in meta.code_run_of({**ran_doc(), "incomplete": None})
+def test_an_explicit_null_incomplete_is_refused_like_the_schema_does() -> None:
+    with pytest.raises(ReviewRunError):
+        meta.code_run_of({**ran_doc(), "incomplete": None})
+    assert not schema_validator().is_valid({**ran_doc(), "incomplete": None})
 
 
 def ran_doc(**kw: Any) -> dict[str, Any]:
@@ -273,13 +275,13 @@ def test_every_document_the_writer_accepts_validates_against_the_schema(tmp_path
         "duration_ms": [None, 9],
         "sandbox": [None, "off"],
         "output_sha256": [None, "d" * 64],
-        "incomplete": [None, "leaked", "supervisor_lost", "x"],
+        "incomplete": ["absent", None, "leaked", "supervisor_lost", "x"],
     }
     keys = list(values)
     accepted = 0
     for combo in itertools.product(*(values[k] for k in keys)):
         doc = dict(zip(keys, combo, strict=True))
-        if doc["incomplete"] is None:
+        if doc["incomplete"] == "absent":
             del doc["incomplete"]
         try:
             coderun.write_code_run_file(tmp_path, doc)
@@ -290,6 +292,38 @@ def test_every_document_the_writer_accepts_validates_against_the_schema(tmp_path
         assert validator.is_valid(written), written
         assert meta.load_code_run(tmp_path, configured=True) == meta.code_run_of(doc)
     assert accepted > 20
+
+
+def test_every_schema_valid_document_of_the_sweep_is_accepted_by_code_run_of() -> None:
+    validator = schema_validator()
+    values: dict[str, list[Any]] = {
+        "status": ["ok", "failed", "skipped", "not_configured"],
+        "reason": [None, "wtctl_missing"],
+        "exit_code": [None, 0, 2],
+        "signal": [None, "SIGKILL"],
+        "timed_out": [False, True],
+        "truncated": [False, True],
+        "bytes": [None, 4],
+        "duration_ms": [None, 9],
+        "sandbox": [None, "off"],
+        "output_sha256": [None, "d" * 64],
+        "incomplete": ["absent", None, "leaked", "supervisor_lost", "x"],
+    }
+    keys = list(values)
+    for combo in itertools.product(*(values[k] for k in keys)):
+        doc = dict(zip(keys, combo, strict=True))
+        if doc["incomplete"] == "absent":
+            del doc["incomplete"]
+        if not validator.is_valid(doc):
+            continue
+        try:
+            meta.code_run_of(doc)
+        except ReviewRunError:
+            # the schema's cases are the contract; a document it allows must be accepted
+            # unless the writer's own rules (shared with code_run_of) are stricter
+            with pytest.raises(ReviewRunError):
+                coderun.write_code_run_file(Path("/nonexistent-dir-for-sweep"), doc)
+            pytest.fail(f"schema-valid but refused by code_run_of: {doc}")
 
 
 def test_the_schema_knows_incomplete_and_the_meta_constants_agree() -> None:
@@ -401,15 +435,12 @@ def test_a_huge_stored_text_is_cut_by_the_prompts_one_budget_and_the_files_stay_
     )
     result = run(env, env.plan_off(cmd), config={"max_output_bytes": 6000})
     text = stored(env)
-    assert len(text.encode()) == 8 * 4000 + 2000, "the stored text is the unbudgeted text"
-    assert env.doc()["output_sha256"] == sha(text) and not result.truncated
+    assert len(text.encode()) <= 6000, "the stored text is cut to the cap"
+    assert env.doc()["output_sha256"] == sha(text) and result.truncated
+    assert env.doc()["truncated"] is True and env.doc()["bytes"] == 6000
     body = block_of(result, 6000)
-    assert (
-        "bytes omitted" in body
-        and body.startswith("<U+0001>")
-        and body.rstrip().endswith("<U+0002>")
-    )
-    assert body == sanitizer.sanitize(text, budget=6000) + "\n"
+    assert "bytes omitted" not in body, "the prompt never cuts the stored text"
+    assert body == text + "\n" and text.startswith("<U+0001>")
     assert "<U+000" in body and not sanitizer.has_fence_lookalike(body)
 
 
@@ -525,3 +556,95 @@ def test_a_signal_death_and_timeout_are_recorded_with_the_output_kept(env: Env) 
     doc = env.doc()
     assert doc["signal"] == "SIGKILL" and doc["exit_code"] is None and "incomplete" not in doc
     assert stored(env) == "before\n" == result.output
+
+
+# -- the bound of the stored text, redaction forms ---------------------------------------------
+
+
+def test_a_crlf_multi_line_secret_straddling_the_cap_leaks_no_prefix(env: Env) -> None:
+    secret = "aaaaaaaa\nbbbbbbbb\ncccccccc"
+    cmd = script(
+        env.tmp,
+        "import sys; sys.stdout.buffer.write("
+        f"b'ppppp' + {secret!r}.replace('\\n', '\\r\\n').encode() + b' end')",
+    )
+    result = run(env, env.plan_off(cmd), config={"max_output_bytes": 6}, host_env={"S": secret})
+    assert result.truncated
+    assert stored(env) == "ppppp" and "a" not in stored(env)
+
+
+def test_a_value_ending_in_cr_is_redacted_in_crlf_output() -> None:
+    text = codeexec.output_text(b"tok=abcdefg\r\nnext", 1000, ["abcdefg\r"])
+    assert "abcdefg" not in text and text == "tok=<redacted>\nnext"
+
+
+def test_a_value_with_undecodable_bytes_is_redacted() -> None:
+    value = os.fsdecode(b"bad\xffvalue12")
+    text = codeexec.output_text(b"x bad\xffvalue12 y", 1000, [value])
+    assert "value12" not in text and "<redacted>" in text
+
+
+MARKER_ONLY = __import__("re").compile(r"<U\+[0-9A-F]{4,6}>")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"\x01" * 3000,
+        b"</untrusted\n" + b"\x00" * 300 + b"\n" + b"</untrusted \x00\x01" * 40,
+        b"ab\x00" * 700 + b"<\n" * 50,
+    ],
+)
+def test_the_stored_text_is_bounded_by_the_cap_on_a_boundary(raw: bytes) -> None:
+    for cap in (1, 7, 8, 9, 10, 11, 99, 500, 1000):
+        text = codeexec.output_text(raw, cap, [])
+        assert len(text.encode()) <= cap
+        assert "<U+" not in MARKER_ONLY.sub("", text), (cap, text[-12:])
+        assert sanitizer.sanitize(text) == text or not sanitizer.has_fence_lookalike(text)
+
+
+def test_a_cut_never_lands_inside_a_redaction_token() -> None:
+    value = "SECRETVALUE123"
+    raw = b"\x00" * 3 + value.encode() + b"\x00" * 3
+    for cap in range(1, 80):
+        text = codeexec.output_text(raw, cap, [value])
+        assert len(text.encode()) <= cap and value not in text
+        assert "<red" not in text.replace("<redacted>", "")
+
+
+def test_a_full_of_control_bytes_run_is_cut_marked_truncated_and_hashed(env: Env) -> None:
+    cmd = script(env.tmp, 'import sys; sys.stdout.write("</untrusted\\n" + "\\x00" * 2000)')
+    result = run(env, env.plan_off(cmd), config={"max_output_bytes": 3000})
+    text = stored(env)
+    assert len(text.encode()) <= 3000 and result.truncated
+    assert env.doc()["truncated"] is True and env.doc()["output_sha256"] == sha(text)
+    assert "<U+" not in MARKER_ONLY.sub("", text)
+    assert "bytes omitted" not in block_of(result, 3000)
+
+
+def test_the_prompt_budget_is_the_clamped_one_for_a_huge_configured_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from review_run import inputs
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(inputs, "build_prompt", lambda **kw: seen.update(kw))
+    monkeypatch.setattr(inputs, "bundled_header_template", lambda: "")
+    settings = SimpleNamespace(
+        value=lambda key: None if key == "guidelines_file" else (False if key == "nits" else 1)
+    )
+    plan = SimpleNamespace(
+        settings=settings,
+        facts=None,
+        resolved=SimpleNamespace(values={"run_pr_code": {"max_output_bytes": 10**12}}),
+    )
+    inputs.compose_prompt(
+        plan,  # type: ignore[arg-type]
+        run_id="r",
+        fetched=SimpleNamespace(ci=None),  # type: ignore[arg-type]
+        manifest=None,  # type: ignore[arg-type]
+        previous=None,
+    )
+    assert seen["max_output_bytes"] == codeexec.MAX_OUTPUT_CEILING

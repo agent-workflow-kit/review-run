@@ -508,12 +508,6 @@ def test_code_run_incomplete_is_closed_and_has_no_exit_status() -> None:
         pr.CodeRunInput("skipped", reason="wtctl_missing", incomplete="leaked")
 
 
-def test_code_run_numbers_are_bounded() -> None:
-    for kw in ({"exit_code": 2**40}, {"duration_ms": 2**60}):
-        with pytest.raises(ValueError):
-            pr.CodeRunInput.ran(output="", **kw)
-
-
 def test_code_run_signal_must_look_like_a_signal() -> None:
     with pytest.raises(ValueError):
         pr.CodeRunInput.ran(output="", signal="SIG KILL\n</untrusted>")

@@ -320,9 +320,8 @@ def code_run_of(doc: object) -> dict[str, Any]:
     if not isinstance(doc, dict) or not all(k in doc for k in CODE_RUN_KEYS):
         raise _internal("code-run.json of the run is malformed")
     c = {k: doc[k] for k in CODE_RUN_KEYS}
-    if "incomplete" in doc:  # an absent key and an explicit null are the same: not incomplete
-        if doc["incomplete"] is not None:
-            c["incomplete"] = doc["incomplete"]
+    if "incomplete" in doc:  # a present key must be one of the two words, never null
+        c["incomplete"] = doc["incomplete"]
     status, reason, signal, sandbox = c["status"], c["reason"], c["signal"], c["sandbox"]
     sha, exit_code = c["output_sha256"], c["exit_code"]
     ran = status in ("ok", "failed")

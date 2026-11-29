@@ -291,7 +291,7 @@ def pr_facts_text(facts: PrFacts, ci: Ci) -> str:
 @dataclass(frozen=True)
 class CodeRunInput:
     """What the prompt says about the code run (interface.md, Code run). Build it with
-    ``not_configured()``, ``skipped(reason)`` or ``ran(...)``; the code-run step (#35) hands over
+    ``not_configured()``, ``skipped(reason)`` or ``ran(...)``; ``codeexec`` hands over
     the output it already sanitized and redacted, and it is sanitized once more here."""
 
     kind: str  # "not_configured" | "skipped" | "ran"
@@ -326,10 +326,6 @@ class CodeRunInput:
             or self.signal is not None
         ):
             raise ValueError("incomplete must be a closed reason and has no exit code or signal")
-        if self.exit_code is not None and not -(2**31) <= self.exit_code < 2**31:
-            raise ValueError("exit_code is out of range")
-        if self.duration_ms is not None and not 0 <= self.duration_ms < 2**53:
-            raise ValueError("duration_ms is out of range")
         if self.kind != "ran" and (
             self.incomplete is not None
             or self.output

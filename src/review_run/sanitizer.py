@@ -317,6 +317,21 @@ def _match_spans(text: str, pattern: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _variants(value: str) -> set[str]:
+    """The forms of ``value`` the output can hold: as is; with CRLF folded to LF as the
+    sanitizer does, and a trailing CR dropped (it was the CR of a CRLF); and, for an environment
+    value with undecodable bytes (surrogateescape), as the replacement characters they decode
+    to in the output."""
+    forms = {value}
+    folded = value.replace("\r\n", "\n")
+    forms.update((folded, folded.removesuffix("\r")))
+    try:
+        forms.add(value.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
+    except UnicodeEncodeError:  # a lone surrogate that is not an escaped byte: nothing to add
+        pass
+    return forms
+
+
 def redact(text: str, values: Iterable[str]) -> str:
     """Replace every occurrence of each value of at least 8 characters with ``<redacted>``.
 
@@ -335,10 +350,11 @@ def redact(text: str, values: Iterable[str]) -> str:
     patterns: set[str] = set()
     for value in values:
         if len(value) >= REDACT_MIN_LENGTH:
-            for form in (value, sanitize(value)):
-                patterns.add(form)
-                # sanitize rewrites every "<"-like char of a neutralized line to "&lt;".
-                patterns.add(_LT_CHAR.sub("&lt;", form))
+            for variant in _variants(value):
+                for form in (variant, sanitize(variant)):
+                    patterns.add(form)
+                    # sanitize rewrites every "<"-like char of a neutralized line to "&lt;".
+                    patterns.add(_LT_CHAR.sub("&lt;", form))
     patterns.discard("")
     if not patterns or not text:
         return text
