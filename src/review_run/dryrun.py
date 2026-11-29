@@ -2,8 +2,9 @@
 
 Run order steps 1 and 2 already ran (``preflight.plan_run``). This module adds the pre-fetch reads,
 the manifest and the prompt, built by the same functions a real run uses (``inputs``), and the
-document of ``schemas/cli/run-dry-run.json``. It is read-only by contract: no run id, no run row, no
-audit or log record, no hook, no launch and no code run. The prompt and inputs go to a private
+document of ``schemas/cli/run-dry-run.json``. It writes no run row or audit record by
+contract (no run id,
+no log record, no hook, no launch and no code run). The prompt and inputs go to a private
 directory under ``<state root>/tmp/`` that is removed whatever happens.
 
 A failure of the pre-fetch or the manifest (``prefetch_failed``, ``stale_head``, ``too_large``) is
@@ -22,6 +23,7 @@ the readiness facts land (TODO(#41)); ``would_skip`` already knows ``throwaway_l
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -47,12 +49,15 @@ _EMPTY_SIZES = {"files": 0, "diff_bytes": 0, "provided_bytes": 0, "provided_file
 
 def _would_skip(plan: RunPlan, root: Path) -> str | None:
     """The skip reasons knowable without running anything, in a real run's order: the leak cap
-    (read-only store access, only when ``state.db`` exists; no run id or audit record) and a
-    missing ``wtctl`` (found by preflight)."""
+    (store access that writes no run row or audit record, only when ``state.db`` exists; a
+    ``sqlite3.Error`` means unknown, so no reason) and a missing ``wtctl`` (found by preflight)."""
     if (root / "state.db").exists():
-        with Store.open(root) as store:
-            if store.leaked_throwaway_count() >= LEAK_LIMIT:
-                return "throwaway_leaks"
+        try:
+            with Store.open(root) as store:
+                if store.leaked_throwaway_count() >= LEAK_LIMIT:
+                    return "throwaway_leaks"
+        except sqlite3.Error:  # an unreadable store: the leak count is unknown, not a skip
+            return None
     return "wtctl_missing" if plan.wtctl_missing else None
 
 

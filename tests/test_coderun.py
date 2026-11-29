@@ -313,6 +313,34 @@ def test_a_record_of_ours_that_fails_a_check_is_removed_by_id_and_skipped(
     assert code_run_audit(world)["inputs"]["throwaway_id"] == doc["record"]["id"]  # R9
 
 
+@pytest.mark.parametrize("failure", ["signal", "store_error"])
+def test_a_failure_storing_the_id_of_an_unusable_record_still_removes_it(
+    code_world: World, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Round 2: the ``CreateSkip`` handler's own store call is inside the removal path."""
+    world = code_world
+    doc = make_real_record(world, "rr-aaaaaaaa", "owner=review-run", "run=rr-aaaaaaaa")
+    doc["record"]["ref"] = "d" * 40  # fails the verification: a skip that carries the id
+    world.fb.script("wtctl", "create", {"json": doc, "exit": 0, "schema": None})
+    real = store_mod.Store.set_throwaway
+
+    def failing(self: Any, run_id: str, value: Any, **kw: Any) -> bool:
+        if value == doc["record"]["id"]:
+            if failure == "signal":
+                raise signals.SignalExit(143, signal.SIGTERM)
+            raise OSError("disk full")
+        return real(self, run_id, value, **kw)
+
+    monkeypatch.setattr(store_mod.Store, "set_throwaway", failing)
+    with monkeypatch.context() as mp:
+        mp.setattr(store_mod, "generate_run_id", lambda: "rr-aaaaaaaa")
+        run = world.run()
+    reason = "canceled" if failure == "signal" else "internal"
+    assert (run.state, run.reason) == ("failed", reason)
+    assert records(world)[doc["record"]["id"]]["state"] == "removed"
+    assert code_run_audit(world)["result"] == {"status": "failed", "reason": reason}
+
+
 def test_a_symlinked_directory_is_refused(code_world: World, tmp_path: Path) -> None:
     world = code_world
     doc = make_real_record(world, "rr-aaaaaaaa", "owner=review-run", "run=rr-aaaaaaaa")

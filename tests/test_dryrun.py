@@ -411,7 +411,7 @@ def test_a_configured_code_run_reports_an_unknown_probe_and_no_skip(world: World
 
 
 def test_the_dry_run_knows_a_missing_wtctl_and_a_full_leak_cap(world: World, cli) -> None:  # type: ignore[no-untyped-def]
-    """R7: ``would_skip`` for what is knowable now, read-only and without a run id or audit."""
+    """R7: ``would_skip`` for what is knowable now, with no run row or audit record written."""
     from tests.test_coderun import seed_leaks
 
     world.config_text += "repos:\n  github.com/o/r:\n    run_pr_code:\n      command: [x]\n"
@@ -513,3 +513,24 @@ def test_human_mode_shows_would_fail_skips_tools_probe_and_warnings(world: World
     assert "bwrap /usr/bin/bwrap 0.9" in text
     assert "warning: code_run_pending" in text
     assert "probe unknown" in text and "would skip sandbox_unavailable" in text
+
+
+def test_a_store_error_in_the_leak_check_gives_no_would_skip(
+    world: World,
+    cli,  # type: ignore[no-untyped-def]
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlite3
+
+    world.config_text += "repos:\n  github.com/o/r:\n    run_pr_code:\n      command: [x]\n"
+    world.config()
+    with Store.open(state_root(world)):
+        pass  # state.db exists
+
+    def broken(*args: Any, **kw: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Store, "open", broken)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["would_skip"] is None

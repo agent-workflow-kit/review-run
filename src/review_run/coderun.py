@@ -236,13 +236,21 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
         # The id is stored as soon as create returned.
         deps.store.set_throwaway(run.run_id, made.id, lease=deps.lease)
     except CreateSkip as skip:
-        if skip.found is not None:  # a record that is ours but unusable: remove exactly that id
-            deps.store.set_throwaway(run.run_id, skip.found, lease=deps.lease)
-            _remove_recorded(deps, run, skip.found, decision_ids)
-        elif skip.orphan_possible:
-            _remove_by_label(deps, run, decision_ids)
-        else:
-            deps.store.set_throwaway(run.run_id, None, lease=deps.lease, only_if=PENDING)
+        try:
+            if skip.found is not None:  # a record that is ours but unusable: remove exactly that id
+                deps.store.set_throwaway(run.run_id, skip.found, lease=deps.lease)
+                _remove_recorded(deps, run, skip.found, decision_ids)
+            elif skip.orphan_possible:
+                _remove_by_label(deps, run, decision_ids)
+            else:
+                deps.store.set_throwaway(run.run_id, None, lease=deps.lease, only_if=PENDING)
+        except BaseException as exc:  # a store error or a signal: the labeled record must go
+            if skip.found is not None:
+                _remove_recorded(deps, run, skip.found, decision_ids)
+            else:
+                _remove_by_label(deps, run, decision_ids)
+            failed(skip.found, exc)
+            raise
         return finish_skip(skip.reason, skip.found, attempted=skip.reason != "wtctl_missing")
     except BaseException as exc:  # a signal, an unexpected error: the call may have left a record
         if made is not None:
