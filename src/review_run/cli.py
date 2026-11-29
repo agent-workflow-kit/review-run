@@ -31,6 +31,7 @@ from .reconcile import reconcile as reconcile_state
 from .resume import ResumeOptions, resume_run
 from .runner import Interrupted, Options, run_review
 from .store import Store, default_state_root
+from .validate import validate as validate_environment
 from .waiting import Clock, refresh_for_show, show_refreshed, wait_run
 
 DESCRIPTION = "Run a review skill on a pull request and store the resulting review draft."
@@ -270,6 +271,7 @@ _COMMANDS: dict[str, tuple[str, Callable[[argparse.ArgumentParser], None]]] = {
     "cancel": ("end a run without an answer", _register_cancel),
     "cron": ("install or remove the crontab block", _register_cron),
     "export": ("print audit or log records", _register_export),
+    "validate": ("check the config and the environment, read-only", lambda parser: None),
 }
 
 
@@ -529,6 +531,17 @@ def _cron(args: argparse.Namespace) -> int:
     return 0
 
 
+def _validate(args: argparse.Namespace) -> int:
+    """``validate``: offline and read-only; a failure is the error envelope (exit 2 for the
+    config, 12 for a tool or the state root)."""
+    result = validate_environment(None if args.config is None else Path(args.config))
+    if args.json:
+        _write_stdout(runs_mod.dump(result.as_json()))
+    elif not args.quiet:
+        _write_stdout(result.human())
+    return 0
+
+
 # Each command is replaced by its owning issue's implementation.
 _HANDLERS: dict[str, Handler] = {
     # run, resume and wait run under the signal handlers (#27): from the first resolve to the
@@ -543,6 +556,7 @@ _HANDLERS: dict[str, Handler] = {
     "cancel": _cancel,
     "cron": _cron,
     "export": _export,
+    "validate": _validate,  # #55
 }
 
 
