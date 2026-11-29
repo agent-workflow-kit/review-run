@@ -361,6 +361,30 @@ def test_ro_binds_system_locations_are_refused(path: str) -> None:
     assert keys_of(binds(path)) == [ro_key()]
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["/tmp", "/var/tmp", "/var", "/usr", "/usr/lib", "/usr/lib/wsl", "/mnt/wsl", "/run/user"],
+)
+def test_ro_binds_that_equal_contain_or_lie_inside_a_socket_holding_root_are_refused(
+    path: str, strict_temp_roots: None
+) -> None:
+    if not Path(path).exists():
+        pytest.skip(f"{path} does not exist here")
+    assert keys_of(binds(path)) == [ro_key()]
+
+
+def test_ro_binds_below_tmp_and_a_symlink_to_tmp_are_refused(
+    tmp_path: Path, strict_temp_roots: None
+) -> None:
+    child = tmp_path / "tools"
+    child.mkdir()
+    link = tmp_path / "to-tmp"
+    link.symlink_to("/tmp")
+    if str(tmp_path.resolve()).startswith("/tmp/"):
+        assert keys_of(binds(child)) == [ro_key()]
+    assert keys_of(binds(link)) == [ro_key()]
+
+
 def test_ro_binds_home_and_ancestors_are_refused() -> None:
     home = Path.home()
     assert keys_of(binds(home)) == [ro_key()]

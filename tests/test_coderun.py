@@ -991,7 +991,7 @@ def test_a_platform_that_is_not_linux_skips_as_unsupported_unless_lowered(
 
     world = code_world
     real = sandbox.probe
-    monkeypatch.setattr(sandbox, "probe", lambda: real("darwin"))
+    monkeypatch.setattr(sandbox, "probe", lambda **kw: real("darwin", **kw))
     seen: list[RunContext] = []
     run = world.run(code_runner=capture(seen))
     assert (
@@ -1004,6 +1004,29 @@ def test_a_platform_that_is_not_linux_skips_as_unsupported_unless_lowered(
         run = world.run(code_runner=capture(seen))
         assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_failed"
     assert [c.sandbox is not None and c.sandbox.argv is None for c in seen] == [True, True]
+
+
+def test_the_probe_looks_for_bwrap_in_the_environment_given_to_the_step(
+    code_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_run import runner, sandbox
+    from review_run.coderun import StepDeps
+
+    world = code_world
+    given = {"PATH": "/only/here"}
+    seen_env: list[Any] = []
+
+    def recording(platform: str | None = None, host_env: Any = None) -> sandbox.Probe:
+        seen_env.append(host_env)
+        return sandbox.Probe("unavailable")
+
+    def deps_with_env(*args: Any, **kw: Any) -> StepDeps:
+        return StepDeps(*args, **kw, host_env=given)
+
+    monkeypatch.setattr(sandbox, "probe", recording)
+    monkeypatch.setattr(runner, "StepDeps", deps_with_env)
+    world.run(code_runner=capture([]))
+    assert seen_env == [given]
 
 
 def test_preferred_without_a_sandbox_runs_unsandboxed_with_the_warning_only_when_it_ran(
@@ -1056,7 +1079,7 @@ def test_a_refused_ro_bind_skips_and_the_throwaway_is_removed(
 
     world = code_world
 
-    def refuse(entries: Any, env: Any = None) -> Any:
+    def refuse(entries: Any, env: Any = None, workdir: Any = None) -> Any:
         raise sandbox.RoBindRefused("refused location")
 
     monkeypatch.setattr(sandbox, "open_ro_binds", refuse)

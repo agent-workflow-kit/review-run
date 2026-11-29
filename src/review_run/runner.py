@@ -13,10 +13,12 @@ Seams, each with its owner:
   is missing the default leaves the run ``running`` in phase ``session`` (its agent and
   ``awaited_run`` stored, so ``show``, ``wait`` and ``reconcile`` can finalize it later) and
   raises ``internal``.
-* The code run (phase ``code_run``): the throwaway lifecycle is ``coderun`` (#32); the sandbox is
-  TODO(#33), the runner TODO(#34) and its output and ``code-run.json`` for a command that ran
-  TODO(#35). Until then ``Options.code_runner`` is ``coderun.unimplemented_runner``: a repo that
-  configures ``run_pr_code`` gets a throwaway, ``skipped(sandbox_unavailable)`` in
+* The code run (phase ``code_run``): the throwaway lifecycle is ``coderun`` (#32), the sandbox
+  decision and profile are ``sandbox`` (#33), the runner is TODO(#34) and its output and
+  ``code-run.json`` for a command that ran TODO(#35). The sandbox skips (``sandbox_unavailable``,
+  ``sandbox_unsupported``, ``ro_bind_refused``, ``throwaway_failed``) are real; until the runner
+  lands ``Options.code_runner`` is ``coderun.unimplemented_runner``, so a repo that configures
+  ``run_pr_code`` with a usable sandbox gets a throwaway, ``skipped(sandbox_unavailable)`` in
   ``code-run.json`` and the prompt, the throwaway's removal, and a ``warning`` log record.
 * Signals (#27, ``signals``): ``cli`` installs the handlers for ``run``; a signal raises
   ``SignalExit`` at a safe point (store transactions, the terminal transaction, a process start and

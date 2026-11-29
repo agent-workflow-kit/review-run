@@ -61,6 +61,23 @@ def no_real_bwrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def temp_roots_not_reserved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test's directories live in ``/tmp``, which ``ro_binds`` refuses (it holds host
+    sockets): the refusal of the temporary roots is switched off, and ``strict_temp_roots`` (the
+    tests of the refusal itself) switches it back on."""
+    from review_run import config_semantic
+
+    monkeypatch.setattr(config_semantic, "_TEMP_BIND_ROOTS", ())
+
+
+@pytest.fixture
+def strict_temp_roots(monkeypatch: pytest.MonkeyPatch) -> None:
+    from review_run import config_semantic
+
+    monkeypatch.setattr(config_semantic, "_TEMP_BIND_ROOTS", ("/tmp", "/var/tmp"))  # noqa: S108
+
+
+@pytest.fixture(autouse=True)
 def restore_umask() -> Iterator[None]:
     """`main()` sets umask 077 for the process; give every test the original back."""
     original = os.umask(0o022)

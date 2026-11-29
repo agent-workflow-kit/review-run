@@ -5,20 +5,21 @@ removes it on every path out (a returned result, a skip, any exception, a signal
 the outcome. Only the lifecycle lives here; what runs in the throwaway is the runner's business:
 
 * The sandbox check and profile (``sandbox``, #33): the ``required`` / ``preferred`` / ``off``
-  decision and the skips ``sandbox_unavailable``, ``sandbox_unsupported`` and ``ro_bind_refused``
-  are made here before the runner is called, which receives the ready ``SandboxPlan``
-  (argv, environment, descriptors). TODO(#34): ``sandbox_failed`` (bwrap started but failed before
-  the command ran) belongs to the runner.
+  decision and the skips ``sandbox_unavailable``, ``sandbox_unsupported``, ``ro_bind_refused`` and
+  ``throwaway_failed`` (a throwaway path or command the sandbox refuses) are made here before the
+  runner is called, which receives the ready ``SandboxPlan`` (argv, environment, descriptors).
+  TODO(#34): ``sandbox_failed`` (bwrap started but failed before the command ran) belongs to the
+  runner.
 * TODO(#34): the runner itself (argv-only command, environment, limits, process tree).
 * TODO(#35): the output descriptor, the sanitizer, ``code-run.txt`` and ``code-run.json`` for a
   command that ran. This step writes ``code-run.json`` for a skip; the runner of the flow writes
   the ``not_configured`` file (``not_configured_doc``) for a repo without ``run_pr_code``.
 
 Until those land the default runner (``unimplemented_runner``) reports the step as
-``skipped(sandbox_unavailable)`` even when the sandbox decision was positive: no command ever
-runs, the prompt tells the session that no test output exists, and the run no longer ends
-``internal`` for a missing ``code-run.json``. The throwaway is still created and removed, so the
-lifecycle is exercised.
+``skipped(sandbox_unavailable)`` once the sandbox decision is positive (a negative decision has
+already skipped with its own reason): no command ever runs, the prompt tells the session that no
+test output exists, and the run no longer ends ``internal`` for a missing ``code-run.json``. The
+throwaway is still created and removed, so the lifecycle is exercised.
 
 Nothing inside the throwaway is read, listed, executed or followed here.
 """
@@ -69,7 +70,7 @@ class CodeRunner(Protocol):
 
 
 def unimplemented_runner(ctx: RunContext) -> CodeRunInput:
-    """The runner until #33 and #34 land: nothing can be sandboxed, so nothing runs."""
+    """The runner until #34 lands: the sandbox profile exists but nothing executes it."""
     return CodeRunInput.skipped("sandbox_unavailable")
 
 
@@ -269,9 +270,14 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
     try:
         try:
             with sandbox.prepare(
-                config, str(made.path), probe_fn=deps.probe or sandbox.probe, host_env=deps.host_env
+                config,
+                str(made.path),
+                probe_fn=deps.probe or (lambda: sandbox.probe(host_env=deps.host_env)),
+                host_env=deps.host_env,
             ) as plan:
                 result = deps.runner(RunContext(made, config, deps.run_dir, run.run_id, plan))
+                # TODO(#34): record sandbox_lowered once the command has started (a "started"
+                # signal from the runner contract); an interrupted run loses the warning until then.
                 if result.kind == "ran" and plan.decision.lowered:
                     deps.store.add_warning(run.run_id, "sandbox_lowered", lease=deps.lease)
                     _note(
