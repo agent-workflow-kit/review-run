@@ -78,15 +78,17 @@ def _too_many() -> ReviewRunError:
 
 
 def _split(labels: Sequence[str]) -> tuple[str, ...]:
-    """The checked labels, each once, in argument order (``check_labels`` validates the grammar,
-    the reserved keys and the count of the arguments)."""
-    return tuple(dict.fromkeys(check_labels(tuple(labels))))
+    """The checked labels, each once, in argument order (repeated arguments count once, so
+    they are dropped before ``check_labels`` validates the grammar, the reserved keys and the
+    count)."""
+    return check_labels(tuple(dict.fromkeys(labels)))
 
 
 def _apply(
     store: Store, run_id: str, op: Op, wanted: tuple[str, ...], *, write: bool
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Inside one transaction: re-read the run, decide, and write when ``write``."""
+) -> tuple[tuple[str, ...], tuple[str, ...], Run]:
+    """Inside one transaction: re-read the run, decide, and write when ``write``. The run is
+    read in the same transaction, so a prune right after the commit cannot lose it."""
     with store.transaction() as conn:
         row = conn.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
         if row is None:
@@ -120,7 +122,10 @@ def _apply(
                     "DELETE FROM labels WHERE run_id = ? AND key = ? AND value = ?",
                     [(run_id, *(label.partition("=")[0::2])) for label in applied],
                 )
-    return applied, skipped
+        run = store.get_run(run_id)  # the same connection: it sees this transaction's writes
+        if run is None:  # unreachable: the row was read above under the write lock
+            raise ReviewRunError("not_found", "no such run")
+    return applied, skipped, run
 
 
 def change_labels(
@@ -134,10 +139,7 @@ def change_labels(
         raise ReviewRunError("usage", "at least one label is required")
     with Store.open(root) as store:
         run_id = store.resolve_run_id(ref)
-        applied, skipped = _apply(store, run_id, op, wanted, write=not options.dry_run)
-        run = store.get_run(run_id)
-    if run is None:
-        raise ReviewRunError("not_found", "no such run")
+        applied, skipped, run = _apply(store, run_id, op, wanted, write=not options.dry_run)
     result = LabelResult(run, op, applied, skipped, options.dry_run)
     if applied and not options.dry_run:
         try:
@@ -172,9 +174,16 @@ def render_label(result: LabelResult, *, as_json: bool) -> Rendered:
             "dry_run": result.dry_run,
         }
         return Rendered(runs.dump(document), 0)
-    head = "dry run: would " if result.dry_run else ""
-    lines = [f"{head}action: {result.op}", f"changed: {'yes' if result.changed else 'no'}"]
-    for name, items in (("applied", result.applied), ("skipped", result.skipped)):
+    lines = [f"action: {result.op}"]
+    if result.dry_run:
+        lines.append("dry run: yes")
+    lines.append(f"changed: {'yes' if result.changed else 'no'}")
+    names = (
+        (("would apply", result.applied), ("would skip", result.skipped))
+        if result.dry_run
+        else (("applied", result.applied), ("skipped", result.skipped))
+    )
+    for name, items in names:
         for item in items:
             lines.append(f"{name}: {sanitize_inline(item)}")
     return Rendered(runs.human_run(obj) + "\n".join(lines) + "\n", 0)

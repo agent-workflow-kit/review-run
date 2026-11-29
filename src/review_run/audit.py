@@ -50,6 +50,7 @@ AUDIT_NAME: Final = "audit.jsonl"
 LOG_NAME: Final = "log.jsonl"
 MAX_LINE_BYTES: Final = 64 * 1024
 MAX_STRING: Final = 300
+MAX_LABEL: Final = 64 + 1 + 256  # a label: key, '=' and value at their grammar's longest
 LOCK_WAIT_SECONDS: Final = 10.0
 MAX_DEPTH: Final = 32
 
@@ -379,6 +380,25 @@ def _check_inputs_result(action: str, inputs: Mapping[str, Any], result: Mapping
             raise ValueError("deleted_runs is a non-negative integer")
 
 
+def _label_lists(record: Mapping[str, Any]) -> list[object]:
+    """The lists whose items are labels (up to ``MAX_LABEL`` characters, not ``MAX_STRING``):
+    the caller's ``labels`` and the ``labels`` input of a ``label`` record."""
+    found: list[object] = [record["labels"]]
+    inputs = record["inputs"]
+    if record["action"] == "label" and isinstance(inputs, Mapping) and "labels" in inputs:
+        found.append(inputs["labels"])
+    return found
+
+
+def _without_labels(record: Mapping[str, Any]) -> dict[str, Any]:
+    """``record`` with its label lists emptied (they are checked on their own)."""
+    out: dict[str, Any] = {**record, "labels": []}
+    inputs = record["inputs"]
+    if record["action"] == "label" and isinstance(inputs, Mapping) and "labels" in inputs:
+        out["inputs"] = {**inputs, "labels": []}
+    return out
+
+
 def validate_audit_record(record: Mapping[str, Any]) -> None:
     """Raise ``ValueError`` unless ``record`` is a record of ``schemas/audit.json``: the closed
     key sets, the value grammars (patterns, types, enums) and the per-action rules (the
@@ -387,7 +407,17 @@ def validate_audit_record(record: Mapping[str, Any]) -> None:
     so the writer never writes a record that ``export`` or the schema would drop."""
     if set(record) != _RECORD_KEYS:
         raise ValueError("audit record keys are not the closed set")
-    _check_strings(record, "audit")
+    _check_strings(_without_labels(record), "audit")
+    for items in _label_lists(record):
+        if not isinstance(items, list):
+            raise ValueError("labels is a list")
+        for item in items:
+            if (
+                not isinstance(item, str)
+                or len(item) > MAX_LABEL
+                or not all(" " <= ch <= "~" for ch in item)
+            ):
+                raise ValueError("audit: a label is a short printable ASCII string")
     action = record["action"]
     if not isinstance(action, str) or action not in _INPUT_KEYS:
         raise ValueError("unknown audit action")

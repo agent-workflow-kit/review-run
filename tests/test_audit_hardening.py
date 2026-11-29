@@ -111,6 +111,16 @@ def base_record(action: str = "run") -> dict[str, Any]:
             result={"status": "ok", "reason": None},
             now=clock,
         )
+    if action == "label":
+        return make_audit_record(
+            "label",
+            caller=CALLER,
+            run_id=RUN,
+            pr=PR,
+            inputs={"op": "add", "labels": ["a=1", "b=2"]},
+            result={"status": "done", "applied": 2},
+            now=clock,
+        )
     raise AssertionError(action)
 
 
@@ -203,6 +213,17 @@ BAD_AUDIT: list[tuple[str, tuple[str, ...], Any]] = [
     ("code_run", ("inputs", "throwaway_id"), 5),
     ("code_run", ("inputs", "throwaway_id"), "x" * 129),
     ("code_run", ("target", "run_id"), None),
+    ("label", ("inputs", "op"), "bogus"),
+    ("label", ("inputs", "op"), None),
+    ("label", ("inputs", "labels"), []),
+    ("label", ("inputs", "labels"), ["Bad=1"]),
+    ("label", ("inputs", "labels"), ["a=" + "x" * 257]),
+    ("label", ("inputs", "labels"), [f"k{i}=v" for i in range(61)]),
+    ("label", ("inputs", "labels"), "a=1"),
+    ("label", ("result", "applied"), 1),
+    ("label", ("result", "applied"), True),
+    ("label", ("result", "status"), "failed"),
+    ("label", ("target", "run_id"), None),
 ]
 
 
@@ -629,3 +650,15 @@ def test_export_keeps_a_long_non_ascii_line_under_the_raw_cap(root: Path) -> Non
     (root / "audit.jsonl").write_bytes(raw + b"\n")
     (out,) = list(export_lines(root, now=lambda: dt.datetime(2026, 1, 2, tzinfo=dt.UTC)))
     assert json.loads(out)["x"] == text and out.isascii()
+
+
+def test_the_longest_legal_label_is_accepted_by_the_validator_and_the_schema() -> None:
+    longest = "k" * 64 + "=" + "v" * 256
+    for action in ("label", "run"):
+        rec = base_record(action)
+        if action == "label":
+            rec["inputs"]["labels"] = [longest, "a=1"]
+            rec["result"]["applied"] = 2
+        rec["labels"] = [longest]
+        validate_audit_record(rec)
+        validate_against("audit.json", rec)

@@ -947,7 +947,20 @@ class Store:
                 return False
             if warning is not None:
                 _append_warning(conn, run_id, warning)
+            held = [
+                f"{k}={v}"
+                for k, v in conn.execute(
+                    "SELECT key, value FROM labels WHERE run_id = ? ORDER BY position", (run_id,)
+                )
+            ]
             for event in events:
+                # a ``label`` change may have committed since the payload was built: the labels
+                # in the payload are those held in this transaction
+                payload = (
+                    {**event.payload, "labels": held}
+                    if "labels" in event.payload
+                    else event.payload
+                )
                 conn.execute(
                     "INSERT INTO events (event_id, run_id, hook, payload, audit, created_at)"
                     " VALUES (?, ?, ?, ?, ?, ?)",
@@ -955,7 +968,7 @@ class Store:
                         event.event_id,
                         run_id,
                         event.hook,
-                        json.dumps(event.payload),
+                        json.dumps(payload),
                         json.dumps(list(event.audit)),
                         now,
                     ),

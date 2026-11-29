@@ -314,33 +314,161 @@ def test_human_output_names_the_action_and_whether_it_changed(
     again = run_cli(capsys, "label", "add", rid, "k=v")
     assert "changed: no" in again.out and "skipped: k=v" in again.out
     dry = run_cli(capsys, "label", "add", rid, "z=1", "--dry-run")
-    assert "dry run: would action: add" in dry.out
+    assert "action: add" in dry.out and "dry run: yes" in dry.out and "changed: no" in dry.out
+    assert "would apply: z=1" in dry.out and "applied:" not in dry.out.replace("would apply:", "")
+    dry_skip = run_cli(capsys, "label", "add", rid, "k=v", "--dry-run")
+    assert "would skip: k=v" in dry_skip.out and "dry run: would" not in dry_skip.out
 
 
 def test_the_agent_labels_and_run_row_are_not_touched_and_no_sibling_is_called(
-    state: Path, capsys: pytest.CaptureFixture[str]
+    state: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # no fake tools are installed and PATH is not consulted: the command runs on the store alone
+    import subprocess
+
+    import review_run.hooks as hooks_mod
+
+    def forbidden(*a: object, **k: object) -> None:
+        raise AssertionError("a sibling tool or a hook was called")
+
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    monkeypatch.setattr(hooks_mod, "deliver_pending", forbidden)
     rid = make(state, state="escalated")
+    with Store.open(state) as store:
+        before = store.get_run(rid)
+        events_before = store.pending_events()
     assert run_cli(capsys, "label", "add", rid, "k=v").code == 0
     with Store.open(state) as store:
         run = store.get_run(rid)
-    assert run is not None and (run.state, run.reason, run.exit_code) == (
-        "escalated",
-        "needs_input",
-        13,
+        events_after = store.pending_events()
+    assert (
+        before is not None
+        and run is not None
+        and (run.state, run.reason, run.exit_code)
+        == (
+            "escalated",
+            "needs_input",
+            13,
+        )
     )
+    assert {**run.__dict__, "labels": ()} == {**before.__dict__, "labels": ()}
+    assert events_before == events_after == []
 
 
 def test_prune_deletes_the_labels_with_the_run(
     state: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rid = make(state, "a=1")
-    run_cli(capsys, "label", "add", rid, "b=2")
+    import datetime as dt
+
+    from review_run.prune import PruneOptions, prune
+
+    live = make(state, "a=1")
+    rid = make(state, "a=1", state="done")
+    with Store.open(state) as store:
+        assert store.get_run(rid) is not None
+    # an escalated run keeps taking labels; the done run is aged and pruned for real
+    run_cli(capsys, "label", "add", live, "b=2")
+    later = dt.datetime(2026, 9, 1, tzinfo=dt.UTC)
+    result = prune(state, PruneOptions(dt.timedelta(days=30), "30d", now=lambda: later))
+    assert result.deleted == 1
+    with Store.open(state) as store:
+        assert store.get_run(rid) is None
+        assert store.get_run(live) is not None
+        left = store._conn.execute("SELECT run_id, COUNT(*) FROM labels GROUP BY run_id").fetchall()
+    assert [tuple(r) for r in left] == [(live, 2)]
+
+
+def test_dry_run_on_a_terminal_run_is_refused_with_exit_20(
+    state: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rid = make(state, "a=1", state="done")
+    assert run_cli(capsys, "--json", "label", "add", rid, "b=2", "--dry-run").code == 20
+    assert stored(state, rid) == ["a=1"]
+
+
+def test_dry_run_exceeding_60_is_too_many_labels(
+    state: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rid = make(state, *(f"k{i}=v" for i in range(59)))
+    res = run_cli(capsys, "--json", "label", "add", rid, "x=1", "y=2", "--dry-run")
+    assert res.code == 2 and res.envelope()["error"]["reason"] == "too_many_labels"
+    assert len(stored(state, rid)) == 59
+
+
+def test_removing_makes_room_for_a_following_add(
+    state: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rid = make(state, *(f"k{i}=v" for i in range(60)))
+    assert run_cli(capsys, "label", "add", rid, "x=1").code == 2
+    assert run_cli(capsys, "label", "remove", rid, "k0=v").code == 0
+    assert run_cli(capsys, "label", "add", rid, "x=1").code == 0
+    assert len(stored(state, rid)) == 60 and stored(state, rid)[-1] == "x=1"
+
+
+def test_a_terminal_runs_stored_outbox_payload_is_unchanged(
+    state: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rid = make(state, "a=1", state="done")
+    payload = json.dumps({"labels": ["a=1"], "state": "done"})
     with Store.open(state) as store, store.transaction() as conn:
-        conn.execute("DELETE FROM runs WHERE run_id = ?", (rid,))
-        left = conn.execute("SELECT COUNT(*) FROM labels WHERE run_id = ?", (rid,)).fetchone()[0]
-    assert left == 0
+        conn.execute(
+            "INSERT INTO events (event_id, run_id, hook, payload, audit, created_at) VALUES (?, ?, 'post-run', ?, '[]', '2026-06-01T00:00:00.000Z')",
+            (f"{rid}-post-run-1", rid, payload),
+        )
+    assert run_cli(capsys, "label", "add", rid, "b=2").code == 20
+    assert run_cli(capsys, "label", "remove", rid, "a=1").code == 20
+    with Store.open(state) as store:
+        row = store._conn.execute("SELECT payload FROM events WHERE run_id = ?", (rid,)).fetchone()
+    assert row[0] == payload
+
+
+def test_an_oserror_or_valueerror_from_the_audit_writer_exits_12_and_keeps_the_change(
+    state: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import review_run.labels as mod
+
+    for exc in (OSError("disk full"), ValueError("bad record")):
+
+        def boom(*a: object, _exc: Exception = exc, **k: object) -> str:
+            raise _exc
+
+        monkeypatch.setattr(mod.AuditWriter, "record", boom)
+        rid = make(state)
+        res = run_cli(capsys, "--json", "label", "add", rid, "k=v")
+        assert res.code == 12
+        validate_against("cli/label.json", json.loads(res.out))
+        assert stored(state, rid) == ["k=v"]
+
+
+def test_61_identical_arguments_are_one_label(
+    state: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rid = make(state)
+    res = run_cli(capsys, "--json", "label", "add", rid, *(["k=v"] * 61))
+    assert res.code == 0 and json.loads(res.out)["applied"] == ["k=v"]
+    assert stored(state, rid) == ["k=v"]
+
+
+def test_a_run_pruned_right_after_the_commit_is_still_audited(
+    state: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import review_run.labels as mod
+
+    real = mod._apply
+
+    def apply_then_prune(*a: Any, **k: Any) -> Any:
+        out = real(*a, **k)
+        with Store.open(state) as store, store.transaction() as conn:
+            conn.execute("DELETE FROM labels WHERE run_id = ?", (a[1],))
+            conn.execute("DELETE FROM runs WHERE run_id = ?", (a[1],))
+        return out
+
+    monkeypatch.setattr(mod, "_apply", apply_then_prune)
+    rid = make(state)
+    res = run_cli(capsys, "--json", "label", "add", rid, "k=v")
+    assert res.code == 0
+    (record,) = label_records(state)
+    assert record["inputs"]["labels"] == ["k=v"]
 
 
 def _worker(root: str, rid: str, label: str, barrier: Any) -> None:
@@ -384,3 +512,14 @@ def test_a_run_that_ends_while_labels_change_is_refused_not_edited(
         )
     assert run_cli(capsys, "label", "add", rid, "k=v").code == 20
     assert stored(state, rid) == []
+
+
+def test_the_longest_legal_label_is_added_and_audited(
+    state: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    longest = "k" * 64 + "=" + "v" * 256
+    rid = make(state)
+    assert run_cli(capsys, "label", "add", rid, longest).code == 0
+    (record,) = label_records(state)
+    assert record["inputs"]["labels"] == [longest]
+    validate_against("audit.json", record)
