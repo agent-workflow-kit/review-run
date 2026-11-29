@@ -574,10 +574,10 @@ def test_a_failed_last_byte_read_raises_instead_of_skipping(
     def boom(*_args: Any) -> bytes:
         raise OSError(5, "boom")
 
-    monkeypatch.setattr(os, "pread", boom)
-    with pytest.raises(OSError):
-        writer.append(base_record("prune"))
-    monkeypatch.undo()
+    with monkeypatch.context() as failing:  # ends only this patch, never the autouse isolation
+        failing.setattr(os, "pread", boom)
+        with pytest.raises(OSError):
+            writer.append(base_record("prune"))
     assert len(lines_of(writer.path)) == 1
 
 

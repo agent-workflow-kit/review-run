@@ -49,6 +49,93 @@ def private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pa
     yield home
 
 
+class IsolationLeak(BaseException):
+    """A test reached the real state root, config or HOME. A BaseException so no ``except
+    Exception`` in the code under test can swallow it."""
+
+
+# The test directory the guard enforces; None outside a test (the wrappers then pass through).
+_PRIVATE_ROOT: Path | None = None
+
+
+def _check_private(what: str, path: object) -> None:
+    if _PRIVATE_ROOT is None:
+        return
+    resolved = os.path.realpath(os.fspath(path))  # type: ignore[arg-type]
+    base = os.path.realpath(_PRIVATE_ROOT)
+    if resolved != base and not resolved.startswith(base + os.sep):
+        raise IsolationLeak(
+            f"{what} resolves to {resolved}, outside the test's directory {base}: "
+            "HOME / XDG_* isolation was lost (monkeypatch.undo()? delenv?)"
+        )
+
+
+def _wrapped(real: Any, what: str, *, path_arg: bool, env_arg: int | None) -> Any:
+    def guard(*args: Any, **kwargs: Any) -> Any:
+        if path_arg:
+            _check_private(what, args[0] if args else next(iter(kwargs.values())))
+        result = real(*args, **kwargs)
+        # a resolver run on the process environment (no explicit mapping) must stay private
+        if env_arg is not None and len(args) <= env_arg and kwargs.get("env") is None:
+            _check_private(what, result)
+        return result
+
+    return guard
+
+
+@pytest.fixture(scope="session", autouse=True)
+def real_dirs_guard_installed() -> Iterator[None]:
+    """Wrap, once per session, every function that opens the state root, audit/log files or the
+    default config path, so it fails with ``IsolationLeak`` before touching a directory outside
+    the running test's own.
+
+    The wrappers are not ``monkeypatch`` patches: a test's ``monkeypatch.undo()`` (which restores
+    whatever was there before the test, i.e. the wrapper) cannot remove them, and patches a test
+    makes on the same names undo in any order. Explicit config files (``--config``, repo
+    fixtures) are plain inputs and not guarded; the default config path is.
+    """
+    from review_run import audit, cli, config, preflight, store, validate
+
+    saved: list[tuple[Any, str, Any]] = []
+
+    def put(module: Any, name: str, what: str, **how: Any) -> None:
+        if hasattr(module, name):
+            real = module.__dict__[name]
+            saved.append((module, name, real))
+            setattr(module, name, _wrapped(real, what, **how))
+
+    for mod in (store, audit, preflight):
+        put(mod, "ensure_state_root", "the state root", path_arg=True, env_arg=None)
+    put(audit, "_open_root", "the audit/log root", path_arg=True, env_arg=None)
+    for mod in (store, cli, preflight, validate):
+        put(mod, "default_state_root", "the default state root", path_arg=False, env_arg=0)
+    put(config, "default_config_path", "the default config path", path_arg=False, env_arg=0)
+    real_open = store.Store.open.__func__  # type: ignore[attr-defined]
+
+    def guarded_open(cls: Any, root: Path | str, *args: Any, **kwargs: Any) -> Any:
+        _check_private("the store root", root)
+        return real_open(cls, root, *args, **kwargs)
+
+    saved.append((store.Store, "open", store.Store.__dict__["open"]))
+    store.Store.open = classmethod(guarded_open)  # type: ignore[method-assign,assignment]
+    try:
+        yield
+    finally:
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+
+
+@pytest.fixture(autouse=True)
+def real_dirs_guard(tmp_path: Path, real_dirs_guard_installed: None) -> Iterator[None]:
+    """Arm the guard for this test: only paths under its ``tmp_path`` may be opened."""
+    global _PRIVATE_ROOT  # noqa: PLW0603
+    _PRIVATE_ROOT = tmp_path
+    try:
+        yield
+    finally:
+        _PRIVATE_ROOT = None
+
+
 @pytest.fixture(autouse=True)
 def no_real_bwrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The sandbox probe finds only a ``bwrap`` under the test's own directory (a fake), never the
