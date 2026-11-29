@@ -50,6 +50,7 @@ class _Routed:
         cwd: str | None = None,
         term_grace: float = 0.0,
         on_start: Callable[[int], None] | None = None,
+        max_output_bytes: int | None = None,
     ) -> CompletedRun:
         assert env is None, "pre-fetch must not build an environment"
         self.calls.append(tuple(argv))
@@ -60,6 +61,7 @@ class _Routed:
             env=self.fb.env(),
             cwd=str(self.fb.dir),
             term_grace=term_grace,
+            max_output_bytes=max_output_bytes,
         )
 
     def spawn_detached(
@@ -799,6 +801,30 @@ def test_every_consumer_of_the_diff_copes_with_a_lone_surrogate(
         hard_ceiling_bytes=CEILING,
     )
     assert manifest is not None  # no UnicodeEncodeError on the way
+
+
+def test_a_six_mib_diff_of_short_lines_is_judged_by_the_ceiling_not_the_stream_cap(
+    fake_gateway: FakeGateway,
+) -> None:
+    diff = "a\n" * (3 * 1024 * 1024)  # 6 MiB; about 9 MiB as a JSON string
+    script_all_ok(fake_gateway, diff=diff)
+    assert fetch(ceiling=8388608).diff == diff
+    diff_call = next(c for c in fake_gateway.calls if c.argv[1] == "diff")
+    assert diff_call.max_output_bytes == pf.diff_output_cap(8388608) > gw.MAX_OUTPUT
+
+
+def test_a_diff_above_the_ceiling_still_fails_too_large_when_it_fits_the_stream_cap(
+    fake_gateway: FakeGateway,
+) -> None:
+    script_all_ok(fake_gateway, diff="a\n" * (5 * 1024 * 1024))  # 10 MiB
+    failure = failure_of(ceiling=8388608)
+    assert (failure.reason, failure.lower_code) == ("too_large", "hard_ceiling")
+
+
+def test_the_diff_stream_cap_is_bounded() -> None:
+    assert pf.diff_output_cap(1) == gw.MAX_OUTPUT
+    assert pf.diff_output_cap(8388608) == 8388608 * 6 + 1024 * 1024
+    assert pf.diff_output_cap(10**12) == gw.MAX_OUTPUT_HARD
 
 
 def test_a_diff_over_the_gateway_output_cap_is_too_large(fake_gateway: FakeGateway) -> None:

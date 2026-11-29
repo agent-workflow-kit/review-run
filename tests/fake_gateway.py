@@ -27,6 +27,7 @@ class Call:
     term_grace: float = 0.0
     detached: bool = False
     signal_stop: gw.SignalStop | None = None
+    max_output_bytes: int | None = None
 
     @property
     def env_names(self) -> list[str]:
@@ -70,8 +71,18 @@ class FakeGateway:
         term_grace: float = 0.0,
         on_start: Callable[[int], None] | None = None,
         signal_stop: gw.SignalStop | None = None,
+        max_output_bytes: int | None = None,
     ) -> CompletedRun:
-        gw.check_call(argv, timeout, stdin=stdin, env=env, cwd=cwd, term_grace=term_grace)
+        gw.check_call(
+            argv,
+            timeout,
+            stdin=stdin,
+            env=env,
+            cwd=cwd,
+            term_grace=term_grace,
+            max_output_bytes=max_output_bytes,
+        )
+        cap = gw.output_cap(max_output_bytes)
         call = Call(
             tuple(argv),
             stdin,
@@ -80,6 +91,7 @@ class FakeGateway:
             timeout,
             term_grace,
             signal_stop=signal_stop,
+            max_output_bytes=max_output_bytes,
         )
         self.calls.append(call)
         queue = self.scripts.get(argv[0])
@@ -90,8 +102,8 @@ class FakeGateway:
             raise item
         result = item(call) if callable(item) else item
         for text in (result.stdout, result.stderr):  # the real gateway's per-stream cap, in bytes
-            if len(text.encode("utf-8", errors="surrogateescape")) > gw.MAX_OUTPUT:
-                raise gw.OutputTooLarge(f"a call printed more than {gw.MAX_OUTPUT} bytes")
+            if len(text.encode("utf-8", errors="surrogateescape")) > cap:
+                raise gw.OutputTooLarge(f"a call printed more than {cap} bytes")
         return dataclasses.replace(result, argv=call.argv)
 
     def spawn_detached(

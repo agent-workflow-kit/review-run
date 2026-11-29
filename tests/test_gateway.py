@@ -160,6 +160,30 @@ def test_output_exactly_at_the_cap_is_kept(monkeypatch: pytest.MonkeyPatch) -> N
     assert len(result.stdout) == 1000
 
 
+def test_a_per_call_cap_kills_the_flood_above_it_and_keeps_output_at_it() -> None:
+    code = "import sys\nwhile True: sys.stdout.write('x' * 65536)"
+    with pytest.raises(OutputTooLarge):
+        SystemGateway().run(py(code), timeout=30, max_output_bytes=100_000)
+    ok = SystemGateway().run(py("print('x' * 999)"), timeout=30, max_output_bytes=1000)
+    assert len(ok.stdout) == 1000
+    with pytest.raises(OutputTooLarge):
+        SystemGateway().run(py("print('x' * 1000)"), timeout=30, max_output_bytes=1000)
+
+
+def test_a_per_call_cap_can_exceed_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gw, "MAX_OUTPUT", 1000)
+    with pytest.raises(OutputTooLarge):
+        SystemGateway().run(py("print('x' * 2000)"), timeout=30)
+    done = SystemGateway().run(py("print('x' * 2000)"), timeout=30, max_output_bytes=3000)
+    assert len(done.stdout) == 2001
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 1.5, "9", gw.MAX_OUTPUT_HARD + 1])
+def test_an_invalid_per_call_cap_is_a_programming_error(bad: Any) -> None:
+    with pytest.raises(ValueError):
+        SystemGateway().run(py("pass"), timeout=30, max_output_bytes=bad)
+
+
 def test_a_grandchild_holding_the_pipes_does_not_hold_the_call() -> None:
     code = """
 import subprocess, sys
@@ -341,7 +365,7 @@ g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
 open({str(pidfile)!r}, "w").write(str(g.pid))
 """
 
-    def late_failure(proc: Any, data: Any, timeout: float) -> Any:
+    def late_failure(proc: Any, data: Any, timeout: float, cap: int) -> Any:
         # the leader has exited (zombie, not reaped) and a member lives when the failure hits
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
