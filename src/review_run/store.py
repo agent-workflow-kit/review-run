@@ -73,6 +73,29 @@ def format_time(moment: dt.datetime) -> str:
     return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z"
 
 
+# The latest timestamp a row carries besides ``updated_at``: what a run stored before schema
+# version 3 shows as its ``updated_at`` until it is next written (runs.py derives the same value).
+UPDATED_AT_FALLBACK_SQL = (
+    "max(created_at, COALESCE(escalated_at, ''), COALESCE(cancel_requested_at, ''),"
+    " COALESCE(finished_at, ''))"
+)
+
+
+def touch(now: str) -> tuple[str, tuple[str, str]]:
+    """The assignment every write to a ``runs`` row includes, and its two parameters.
+
+    ``updated_at`` becomes the later of ``now`` and the previous value plus one millisecond, so
+    it rises with every write even when the clock stands still or steps back (a poller that
+    stored the value never misses a second write in the same millisecond). A stored value that
+    is not a time restarts from ``now``.
+    """
+    sql = (
+        "updated_at = max(?, COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ',"
+        f" COALESCE(updated_at, {UPDATED_AT_FALLBACK_SQL}), '+0.001 seconds'), ?))"
+    )
+    return sql, (now, now)
+
+
 def default_state_root(env: Mapping[str, str] | None = None) -> Path:
     """``$XDG_STATE_HOME/review-run`` or ``~/.local/state/review-run``."""
     env = os.environ if env is None else env
@@ -201,6 +224,8 @@ class Run:
     launch_started_at: str | None
     throwaway_id: str | None
     config_sha256: str | None
+    # Schema version 3; NULL for a row not written since the migration (see ``touch``).
+    updated_at: str | None = None
 
     @property
     def key(self) -> Expect:
@@ -352,6 +377,31 @@ LEAKED_THROWAWAY_SQL = (
 )
 
 
+def _connect_read_only(path: Path, *, timeout: float) -> sqlite3.Connection:
+    """Open ``path`` read-only, creating nothing (the caller has checked the file).
+
+    With no -wal/-shm beside it no run is live, and a plain read-only open of a WAL database would
+    create both; ``immutable=1`` opens it without creating anything. When either exists (a run may
+    be live or crashed) they are already there, so ``mode=ro`` is used. A writer that starts
+    between the check and the open is the one residual race of the immutable case.
+    """
+    escaped = str(path).replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    quiet = not any(os.path.lexists(f"{path}{suffix}") for suffix in ("-wal", "-shm"))
+    flags = "mode=ro&immutable=1" if quiet else "mode=ro"
+    return sqlite3.connect(f"file:{escaped}?{flags}", uri=True, timeout=timeout)
+
+
+def _unavailable(reason: str, found: int | None = None) -> ReviewRunError:
+    messages = {
+        "store_absent": "there is no review-run store to read",
+        "store_older": "the review-run store is older than this review-run; a regular command"
+        " migrates it",
+        "store_newer": "the review-run store is newer than this review-run; upgrade review-run",
+    }
+    details = None if found is None else {"found": found, "known": len(MIGRATIONS)}
+    return ReviewRunError("unavailable", messages[reason], reason=reason, details=details)
+
+
 def peek_leaked_throwaway_count(root: Path | str) -> int:
     """``Store.leaked_throwaway_count`` for the dry run, with no side effect: the database is
     opened read-only (immutable when no ``-wal`` or ``-shm`` file exists, so no side file is
@@ -369,13 +419,7 @@ def peek_leaked_throwaway_count(root: Path | str) -> int:
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
         raise _unsafe()
     try:
-        escaped = str(path).replace("%", "%25").replace("?", "%3f").replace("#", "%23")
-        # With no -wal/-shm beside it no run is live, and a plain read-only open of a WAL database
-        # would create both; ``immutable=1`` opens it without creating anything. When either
-        # exists (a run may be live or crashed) they are already there, so ``mode=ro`` is used.
-        quiet = not any(os.path.lexists(f"{path}{suffix}") for suffix in ("-wal", "-shm"))
-        flags = "mode=ro&immutable=1" if quiet else "mode=ro"
-        conn = sqlite3.connect(f"file:{escaped}?{flags}", uri=True, timeout=1.0)
+        conn = _connect_read_only(path, timeout=1.0)
     except sqlite3.Error:
         return 0
     try:
@@ -448,6 +492,60 @@ class Store:
             now=now or (lambda: dt.datetime.now(dt.UTC)),
             id_generator=id_generator or generate_run_id,
             is_alive=is_alive or procid.check,
+        )
+
+    @classmethod
+    def open_read_only(cls, root: Path | str, *, now: Clock | None = None) -> Self:
+        """Open an existing, current store for reading and nothing else (``list --read-only``).
+
+        Creates, migrates, chmods and locks nothing: no directory, no file, no side file (see
+        ``_connect_read_only``). Raises ``ReviewRunError``: ``unavailable`` (exit 23) with reason
+        ``store_absent`` (no root, no ``state.db``, or one with no schema), ``store_older`` or
+        ``store_newer`` (``details`` hold both versions); ``state_unsafe`` (exit 12) for a root
+        that is not a directory of the user's own or a database that is not a regular file of
+        the user's own, as every command checks.
+        """
+        root = Path(root)
+        db_path = root / "state.db"
+        try:
+            root_info = os.lstat(root)
+            db_info = os.lstat(db_path)
+        except FileNotFoundError:
+            raise _unavailable("store_absent") from None
+        except OSError:
+            raise _unsafe() from None
+        if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != os.geteuid():
+            raise _unsafe()
+        if not stat.S_ISREG(db_info.st_mode) or db_info.st_uid != os.geteuid():
+            raise _unsafe()
+        try:
+            conn = _connect_read_only(db_path, timeout=BUSY_TIMEOUT_MS / 1000)
+        except sqlite3.Error as exc:
+            raise _translate(exc) from exc
+        try:
+            conn.isolation_level = None
+            conn.execute("PRAGMA query_only = ON")
+            conn.execute("PRAGMA trusted_schema = OFF")
+            conn.execute("PRAGMA cell_size_check = ON")
+            found = _read_version(conn)
+            if found == 0:
+                raise _unavailable("store_absent")
+            if found < len(MIGRATIONS):
+                raise _unavailable("store_older", found)
+            if found > len(MIGRATIONS):
+                raise _unavailable("store_newer", found)
+        except sqlite3.Error as exc:
+            conn.close()
+            raise _translate(exc) from exc
+        except BaseException:
+            conn.close()
+            raise
+        return cls(
+            root,
+            conn,
+            now=now or (lambda: dt.datetime.now(dt.UTC)),
+            id_generator=generate_run_id,
+            is_alive=procid.check,
         )
 
     def close(self) -> None:
@@ -582,8 +680,8 @@ class Store:
             conn.execute(
                 "INSERT INTO runs (run_id, pr, repo, head_sha, state, phase, mode, skill,"
                 " previous_run, hooks, actor, decision_ids, created_at, runner_pid, runner_start,"
-                " config_sha256) VALUES (?, ?, ?, ?, 'running', 'prefetch', ?, ?, ?, ?, ?, ?, ?,"
-                " ?, ?, ?)",
+                " config_sha256, updated_at) VALUES (?, ?, ?, ?, 'running', 'prefetch', ?, ?, ?,"
+                " ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     new.run_id,
                     new.pr,
@@ -599,6 +697,7 @@ class Store:
                     runner.pid,
                     runner.start,
                     new.config_sha256,
+                    now,
                 ),
             )
             conn.executemany(
@@ -640,13 +739,41 @@ class Store:
         labels: Sequence[str] = (),
         head: str | None = None,
         since: str | None = None,
+        after: tuple[str, str] | None = None,
         limit: int = 100,
     ) -> tuple[list[str], bool]:
-        """Run ids newest first (``created_at`` descending, then run id), filters ANDed.
+        """``list_run_keys`` without the ``created_at`` values."""
+        keys, more = self.list_run_keys(
+            states=states,
+            pr=pr,
+            repo=repo,
+            labels=labels,
+            head=head,
+            since=since,
+            after=after,
+            limit=limit,
+        )
+        return [run_id for run_id, _ in keys], more
+
+    def list_run_keys(
+        self,
+        *,
+        states: Sequence[str] = (),
+        pr: str | None = None,
+        repo: str | None = None,
+        labels: Sequence[str] = (),
+        head: str | None = None,
+        since: str | None = None,
+        after: tuple[str, str] | None = None,
+        limit: int = 100,
+    ) -> tuple[list[tuple[str, str]], bool]:
+        """``(run id, created_at)`` newest first (``created_at`` descending, then run id
+        ascending: a total order, since both never change), filters ANDed.
 
         ``labels`` entries are ``k=v`` (exact pair) or ``k`` (any value); ``head`` matches
-        ``head_sha`` or the anchor's head; ``since`` is a ``format_time`` string. Read-only.
-        Returns the ids and whether more than ``limit`` matched.
+        ``head_sha`` or the anchor's head; ``since`` is a ``format_time`` string; ``after`` is a
+        ``(created_at, run id)`` key: only runs strictly after it in this order are returned (the
+        run need not exist). Read-only. Returns the keys and whether more than ``limit`` matched.
         """
         where: list[str] = []
         args: list[Any] = []
@@ -682,14 +809,18 @@ class Store:
         if since is not None:
             where.append("created_at >= ?")
             args.append(since)
+        if after is not None:
+            where.append("(created_at < ? OR (created_at = ? AND run_id > ?))")
+            args.extend((after[0], after[0], after[1]))
         clause = f" WHERE {' AND '.join(where)}" if where else ""
         with self._lenient():
             rows = self._conn.execute(
-                f"SELECT run_id FROM runs{clause} ORDER BY created_at DESC, run_id LIMIT ?",  # noqa: S608
+                f"SELECT run_id, created_at FROM runs{clause}"  # noqa: S608
+                " ORDER BY created_at DESC, run_id LIMIT ?",
                 (*args, limit + 1),
             ).fetchall()
-        ids = [str(r[0]) for r in rows]
-        return ids[:limit], len(ids) > limit
+        keys = [(str(r[0]), str(r[1])) for r in rows]
+        return keys[:limit], len(keys) > limit
 
     def update_fields(
         self,
@@ -733,6 +864,7 @@ class Store:
                     fields,
                     no_cancel=no_cancel,
                     exclusive_agent=exclusive_agent,
+                    now=format_time(self._now()),
                 )
                 == 1
             )
@@ -760,7 +892,16 @@ class Store:
         with self.transaction() as conn:
             if lease is not None:
                 _require_lease(conn, lease, run_id)
-            return _cas(conn, run_id, expect, {**fields, "phase": phase}) == 1
+            return (
+                _cas(
+                    conn,
+                    run_id,
+                    expect,
+                    {**fields, "phase": phase},
+                    now=format_time(self._now()),
+                )
+                == 1
+            )
 
     def begin_finalize(self, run_id: str, expect: Expect, *, lease: Lease) -> bool:
         """Move into phase ``finalize``; succeeds only while no cancellation is recorded."""
@@ -768,7 +909,17 @@ class Store:
             raise ValueError("finalize starts from a running run outside finalize")
         with self.transaction() as conn:
             _require_lease(conn, lease, run_id)
-            return _cas(conn, run_id, expect, {"phase": "finalize"}, no_cancel=True) == 1
+            return (
+                _cas(
+                    conn,
+                    run_id,
+                    expect,
+                    {"phase": "finalize"},
+                    no_cancel=True,
+                    now=format_time(self._now()),
+                )
+                == 1
+            )
 
     def assert_holds(
         self, run_id: str, lease: Lease, phases: tuple[str, ...] = ("session", "finalize")
@@ -795,6 +946,7 @@ class Store:
             or (expect.state == "running" and expect.phase != "finalize")
         ):
             return False
+        now = format_time(self._now())
         with self.transaction() as conn:
             return (
                 _cas(
@@ -802,11 +954,12 @@ class Store:
                     run_id,
                     expect,
                     {
-                        "cancel_requested_at": format_time(self._now()),
+                        "cancel_requested_at": now,
                         "cancel_actor": actor,
                         "cancel_exit_code": exit_code,
                     },
                     no_cancel=True,
+                    now=now,
                 )
                 == 1
             )
@@ -819,16 +972,17 @@ class Store:
         a cancellation is recorded or the row changed since ``expect``."""
         if expect.state != "escalated":
             raise ValueError("resume starts from an escalated run")
+        touch_sql, touch_args = touch(format_time(self._now()))
         with self.transaction() as conn:
             _require_lease(conn, lease, run_id)
             moved = conn.execute(
                 "UPDATE runs SET state = 'running', phase = 'session', awaited_run = ?,"
                 " escalation_reason = reason, escalation_exit_code = exit_code,"
                 " escalation_at = escalated_at, escalation_awaited_run = awaited_run,"
-                " reason = NULL, exit_code = NULL, escalated_at = NULL"
+                f" reason = NULL, exit_code = NULL, escalated_at = NULL, {touch_sql}"
                 " WHERE run_id = ? AND state = ? AND phase IS ? AND awaited_run IS ?"
                 " AND cancel_requested_at IS NULL",
-                (awaited_run, run_id, expect.state, expect.phase, expect.awaited_run),
+                (awaited_run, *touch_args, run_id, expect.state, expect.phase, expect.awaited_run),
             )
             return moved.rowcount == 1
 
@@ -849,17 +1003,19 @@ class Store:
         extra = dict(fields or {})
         _check_columns(extra, FREE_COLUMNS - {"awaited_run"})
         assignments = "".join(f", {column} = ?" for column in extra)
+        touch_sql, touch_args = touch(format_time(self._now()))
         with self.transaction() as conn:
             _require_lease(conn, lease, run_id)
             cur = conn.execute(
                 "UPDATE runs SET awaited_run = ?, escalation_reason = NULL,"
                 " escalation_exit_code = NULL, escalation_at = NULL,"
-                f" escalation_awaited_run = NULL{assignments}"
+                f" escalation_awaited_run = NULL{assignments}, {touch_sql}"
                 " WHERE run_id = ? AND state = 'running' AND phase = 'session'"
                 " AND awaited_run IS ?",
                 (
                     awaited_run,
                     *(_encode(c, v) for c, v in extra.items()),
+                    *touch_args,
                     run_id,
                     previous_awaited,
                 ),
@@ -872,6 +1028,7 @@ class Store:
         ``False`` when the row moved (a recorded cancellation included: the caller then ends the
         run ``canceled`` itself).
         """
+        touch_sql, touch_args = touch(format_time(self._now()))
         with self.transaction() as conn:
             _require_lease(conn, lease, run_id)
             cur = conn.execute(
@@ -879,11 +1036,11 @@ class Store:
                 " awaited_run = escalation_awaited_run, reason = escalation_reason,"
                 " exit_code = escalation_exit_code, escalated_at = escalation_at,"
                 " escalation_reason = NULL, escalation_exit_code = NULL, escalation_at = NULL,"
-                " escalation_awaited_run = NULL"
+                f" escalation_awaited_run = NULL, {touch_sql}"
                 " WHERE run_id = ? AND state = 'running' AND phase = 'session'"
                 " AND awaited_run IS ? AND cancel_requested_at IS NULL"
                 " AND escalation_at IS NOT NULL",
-                (run_id, awaited_run),
+                (*touch_args, run_id, awaited_run),
             )
             return cur.rowcount == 1
 
@@ -943,10 +1100,10 @@ class Store:
             sets["finished_at"] = now
         with self.transaction() as conn:
             _require_lease(conn, lease, run_id)
-            if _cas(conn, run_id, expect, sets, no_cancel=(state != "failed")) != 1:
+            if _cas(conn, run_id, expect, sets, no_cancel=(state != "failed"), now=now) != 1:
                 return False
             if warning is not None:
-                _append_warning(conn, run_id, warning)
+                _append_warning(conn, run_id, warning, now)
             for event in events:
                 conn.execute(
                     "INSERT INTO events (event_id, run_id, hook, payload, audit, created_at)"
@@ -965,10 +1122,11 @@ class Store:
     def add_warning(self, run_id: str, code: str, *, lease: Lease | None = None) -> None:
         """Append a closed warning code once (idempotent, race-safe); with ``lease`` the lease is
         checked in the same transaction."""
+        now = format_time(self._now())
         with self.transaction() as conn:
             if lease is not None:
                 _require_lease(conn, lease, run_id)
-            _append_warning(conn, run_id, code)
+            _append_warning(conn, run_id, code, now)
 
     def set_teardown(self, run_id: str, status: str, *, lease: Lease) -> bool:
         """Record the state of the agent teardown (``done``, ``pending`` or ``failed``). Teardown
@@ -978,9 +1136,13 @@ class Store:
             raise ValueError("teardown is done, pending or failed")
         if lease.name != lease_name(run_id):
             raise ValueError("the lease belongs to another run")
+        touch_sql, touch_args = touch(format_time(self._now()))
         with self.transaction() as conn:
             _require_lease(conn, lease, run_id)
-            cur = conn.execute("UPDATE runs SET teardown = ? WHERE run_id = ?", (status, run_id))
+            cur = conn.execute(
+                f"UPDATE runs SET teardown = ?, {touch_sql} WHERE run_id = ?",
+                (status, *touch_args, run_id),
+            )
             return cur.rowcount == 1
 
     # -- outbox
@@ -1099,8 +1261,9 @@ class Store:
         ``only_if`` the column must hold exactly that value. ``False`` when nothing changed."""
         if lease.name != lease_name(run_id):
             raise ValueError("the lease belongs to another run")
-        sql = "UPDATE runs SET throwaway_id = ? WHERE run_id = ?"
-        params: list[Any] = [value, run_id]
+        touch_sql, touch_args = touch(format_time(self._now()))
+        sql = f"UPDATE runs SET throwaway_id = ?, {touch_sql} WHERE run_id = ?"
+        params: list[Any] = [value, *touch_args, run_id]
         if only_if is not None:
             sql += " AND throwaway_id = ?"
             params.append(only_if)
@@ -1269,10 +1432,11 @@ def _cas(
     *,
     no_cancel: bool = False,
     exclusive_agent: bool = False,
+    now: str | None = None,
 ) -> int:
     """``UPDATE runs SET <sets> WHERE <key>``; column names are checked by the callers against
     closed sets or are the fixed transition columns below. ``exclusive_agent``: no other run
-    stores the ``agent_id`` being set."""
+    stores the ``agent_id`` being set. ``now`` (``format_time``) feeds ``updated_at``."""
     allowed = FREE_COLUMNS | {
         "state",
         "phase",
@@ -1285,7 +1449,8 @@ def _cas(
         "cancel_exit_code",
     }
     _check_columns(sets, allowed)
-    assignments = ", ".join(f"{column} = ?" for column in sets)
+    touch_sql, touch_args = touch(now if now is not None else format_time(dt.datetime.now(dt.UTC)))
+    assignments = ", ".join([*(f"{column} = ?" for column in sets), touch_sql])
     sql = (
         f"UPDATE runs SET {assignments} WHERE run_id = ? AND state = ? AND phase IS ?"
         " AND awaited_run IS ? AND state IN ('running', 'escalated')"
@@ -1298,21 +1463,23 @@ def _cas(
         )
     )
     params = [_encode(c, v) for c, v in sets.items()]
-    params += [run_id, expect.state, expect.phase, expect.awaited_run]
+    params += [*touch_args, run_id, expect.state, expect.phase, expect.awaited_run]
     if exclusive_agent:
         params += [sets["agent_id"], run_id]
     return conn.execute(sql, params).rowcount
 
 
-def _append_warning(conn: sqlite3.Connection, run_id: str, code: str) -> None:
+def _append_warning(conn: sqlite3.Connection, run_id: str, code: str, now: str) -> None:
     """Append a closed warning code once, inside the caller's transaction."""
     row = conn.execute("SELECT warnings FROM runs WHERE run_id = ?", (run_id,)).fetchone()
     if row is None:
         return
     current = json.loads(row[0])
     if code not in current:
+        touch_sql, touch_args = touch(now)
         conn.execute(
-            "UPDATE runs SET warnings = ? WHERE run_id = ?", (json.dumps(current + [code]), run_id)
+            f"UPDATE runs SET warnings = ?, {touch_sql} WHERE run_id = ?",
+            (json.dumps(current + [code]), *touch_args, run_id),
         )
 
 

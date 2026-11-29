@@ -126,8 +126,13 @@ _V2: tuple[str, ...] = (
     )""",
 )
 
+# Version 3: when the run's row last changed (``updated_at``; interface.md, Run object). A nullable
+# column, never backfilled (a rewrite): a row from before version 3 has NULL until its next write,
+# and the run object derives the value from the row's other timestamps.
+_V3: tuple[str, ...] = ("ALTER TABLE runs ADD COLUMN updated_at TEXT",)
+
 # Index i holds the statements that take the schema from version i to i + 1.
-MIGRATIONS: tuple[tuple[str, ...], ...] = (_V1, _V2)
+MIGRATIONS: tuple[tuple[str, ...], ...] = (_V1, _V2, _V3)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 _ADDITIVE = re.compile(

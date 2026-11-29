@@ -153,6 +153,9 @@ NO_RUN_REASONS: dict[str, tuple[str, int]] = {
     "schema_newer": ("failed", 12),
     "state_unsafe": ("failed", 12),
     "plugin_changed": ("failed", 12),
+    "store_absent": ("unavailable", 23),
+    "store_older": ("unavailable", 23),
+    "store_newer": ("unavailable", 23),
     "lower_failed": ("failed", 12),
     "wait_timeout": ("failed", 12),
     "previous_mismatch": ("usage", 2),
@@ -406,6 +409,10 @@ def run_object(run: Run) -> dict[str, Any]:
         artifact = summary = None
     else:
         cancel_requested_at = None
+    # A row from before schema version 3 has no stored value: the latest known timestamp stands in
+    # (``store.UPDATED_AT_FALLBACK_SQL`` is the same rule). A stored value is never shown earlier.
+    latest = max(s for s in (created_at, escalated_at, cancel_requested_at, finished_at) if s)
+    updated_at = max(_ts(run.updated_at) or latest, latest)
     return {
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
@@ -425,6 +432,7 @@ def run_object(run: Run) -> dict[str, Any]:
         "anchor": anchor,
         "head_sha": head_sha,
         "created_at": created_at,
+        "updated_at": updated_at,
         "escalated_at": escalated_at,
         "cancel_requested_at": cancel_requested_at,
         "finished_at": finished_at,
@@ -520,6 +528,39 @@ def human_list(objects: list[dict[str, Any]], truncated: bool) -> str:
 
 # ---------------------------------------------------------------- list
 
+_CURSOR_RE = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z),(rr-[a-z2-7]{8})",
+    re.ASCII,
+)
+
+
+def parse_cursor(text: str) -> tuple[str, str]:
+    """``--cursor``: ``(created_at, run id)`` of the last run of the previous page.
+
+    Raises ``ValueError`` (no text in the message) unless it is exactly ``<created_at>,<run id>``
+    with a created_at that is a real calendar time in the form ``format_time`` prints.
+    """
+    match = _CURSOR_RE.fullmatch(text) if len(text) <= 64 else None
+    if match is None:
+        raise ValueError("not a valid cursor")
+    try:
+        dt.datetime.strptime(match.group(1), "%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: DTZ007
+    except ValueError:
+        raise ValueError("not a valid cursor") from None
+    return match.group(1), match.group(2)
+
+
+def format_cursor(key: tuple[str, str]) -> str | None:
+    """The cursor naming ``(run id, created_at)``, or None when the stored time has no valid form
+    (a corrupt row, which ``list`` leaves out anyway)."""
+    run_id, created_at = key
+    text = f"{created_at},{run_id}"
+    try:
+        parse_cursor(text)
+    except ValueError:
+        return None
+    return text
+
 
 def _label_filter(text: str) -> str:
     if not text or len(text) > MAX_LABEL or "\x00" in text:
@@ -560,11 +601,12 @@ def list_runs(
     labels: list[str] | tuple[str, ...] = (),
     head: str | None = None,
     since: dt.timedelta | dt.datetime | None = None,
+    after: tuple[str, str] | None = None,
     limit: int = 100,
     now: dt.datetime | None = None,
     on_corrupt: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
-    """``{schema_version, runs, truncated}``; read-only, no refresh.
+    """``{schema_version, runs, truncated, next_cursor}``; read-only, no refresh.
 
     A corrupt row (``CorruptRunError``) is left out of ``runs``; ``on_corrupt`` is called once
     with how many were left out, when any were.
@@ -582,18 +624,19 @@ def list_runs(
         raise ReviewRunError("usage", "the limit is out of range")
     limit = min(limit, MAX_LIMIT)
     cutoff = since_cutoff(since, now or dt.datetime.now(dt.UTC))
-    ids, truncated = store.list_run_ids(
+    keys, truncated = store.list_run_keys(
         states=tuple(dict.fromkeys(states)),
         pr=pr,
         repo=repo,
         labels=distinct_labels,
         head=head,
         since=cutoff,
+        after=after,
         limit=limit,
     )
     objects = []
     corrupt = 0
-    for run_id in ids:
+    for run_id, _ in keys:
         run = store.get_run(run_id, tolerant=True) if is_run_id(run_id) else None
         if run is None:
             corrupt += 1
@@ -604,7 +647,19 @@ def list_runs(
             corrupt += 1
     if corrupt and on_corrupt is not None:
         on_corrupt(corrupt)
-    return {"schema_version": SCHEMA_VERSION, "runs": objects, "truncated": truncated}
+    # The cursor names the last key read, shown or not, so the next page starts right after it.
+    next_cursor = None
+    if truncated:
+        for key in reversed(keys):
+            next_cursor = format_cursor(key)
+            if next_cursor is not None:
+                break
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "runs": objects,
+        "truncated": truncated,
+        "next_cursor": next_cursor,
+    }
 
 
 # ---------------------------------------------------------------- show

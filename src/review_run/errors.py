@@ -39,6 +39,7 @@ class ExitCode(enum.IntEnum):
     REFUSED = 20
     AMBIGUOUS = 21
     ARTIFACT = 22
+    UNAVAILABLE = 23
     SIGINT = 130
     SIGTERM = 143
 
@@ -54,6 +55,7 @@ ERROR_EXIT: dict[str, int] = {
     "escalated": ExitCode.ESCALATED,
     "refused": ExitCode.REFUSED,
     "failed": ExitCode.FAILED,
+    "unavailable": ExitCode.UNAVAILABLE,
     "internal": ExitCode.INTERNAL,
 }
 

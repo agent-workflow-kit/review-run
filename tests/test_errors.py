@@ -23,6 +23,7 @@ def test_exit_code_values_match_the_interface() -> None:
         "REFUSED": 20,
         "AMBIGUOUS": 21,
         "ARTIFACT": 22,
+        "UNAVAILABLE": 23,
         "UNREPORTED": 14,
         "KILLED": 15,
         "TIMEOUT": 16,
@@ -48,6 +49,7 @@ def test_every_schema_error_code_has_an_exit_code() -> None:
         ("escalated", 13),
         ("refused", 20),
         ("failed", 12),
+        ("unavailable", 23),
         ("internal", 1),
     ],
 )

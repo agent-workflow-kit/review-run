@@ -106,6 +106,13 @@ def _matching(pattern: re.Pattern[str], what: str) -> Callable[[str], str]:
     return check
 
 
+def _cursor(text: str) -> tuple[str, str]:
+    try:
+        return runs_mod.parse_cursor(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("not a valid cursor") from None
+
+
 def _limit(text: str) -> int:
     if re.fullmatch(r"[1-9][0-9]{0,8}", text, re.ASCII) is None:
         raise argparse.ArgumentTypeError("not a positive integer")
@@ -205,6 +212,8 @@ def _register_list(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--head", metavar="SHA")
     parser.add_argument("--since", type=_since, metavar="TIME")
     parser.add_argument("--limit", type=_limit, default=100, metavar="N")
+    parser.add_argument("--cursor", type=_cursor, metavar="CURSOR")
+    parser.add_argument("--read-only", action="store_true")
 
 
 def _register_show(parser: argparse.ArgumentParser) -> None:
@@ -392,7 +401,9 @@ def _note_corrupt(count: int) -> None:
 def _list(args: argparse.Namespace) -> int:
     """``list``: read-only; no refresh."""
     _validate_config(args)
-    with Store.open(default_state_root()) as store:
+    root = default_state_root()
+    opened = Store.open_read_only(root) if args.read_only else Store.open(root)
+    with opened as store:
         result = runs_mod.list_runs(
             store,
             states=args.state,
@@ -401,6 +412,7 @@ def _list(args: argparse.Namespace) -> int:
             labels=args.label,
             head=args.head,
             since=args.since,
+            after=args.cursor,
             limit=args.limit,
             on_corrupt=_note_corrupt,
         )
