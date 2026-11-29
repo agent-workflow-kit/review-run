@@ -116,7 +116,9 @@ def test_a_hostile_path_is_raw_in_json_and_marked_in_human_mode(world: World, cl
     assert "</untrusted" not in human.out and "&lt;/untrusted" in human.out
 
 
-def make_previous(world: World) -> str:
+def make_previous(
+    world: World, data: bytes = b'{"meta": {"verdict": "comment"}, "findings": []}\n'
+) -> str:
     import hashlib
 
     from review_run.store import Expect, NewRun, lease_name
@@ -125,7 +127,6 @@ def make_previous(world: World) -> str:
     with Store.open(state_root(world)) as store:
         rid = store.reserve_id()
         store.create_run(NewRun(rid, PR, REPO, "a" * 40, "headless", "review-run:review-pr"))
-        data = b'{"meta": {"verdict": "comment"}, "findings": []}\n'
         (store.run_dir(rid) / "review.json").write_bytes(data)
         lease = store.acquire_lease(lease_name(rid))
         assert lease is not None
@@ -160,6 +161,26 @@ def test_a_tampered_previous_review_is_would_fail_with_exit_0(world: World, cli)
     assert res.code == 0, res.err
     doc = res.envelope()
     validate_against("cli/run-dry-run.json", doc)
+    assert (doc["would_fail"], doc["would_exit"]) == (["prefetch_failed"], 12)
+    assert os.listdir(state_root(world) / "tmp") == []
+
+
+def test_a_previous_review_with_a_broken_shape_is_would_fail_with_exit_0(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    rid = make_previous(world, b'{"findings":"nope"}\n')
+    res = cli("--json", "run", PR_URL, "--dry-run", "--previous", rid)
+    assert res.code == 0, res.err
+    doc = res.envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert (doc["would_fail"], doc["would_exit"]) == (["prefetch_failed"], 12)
+    assert os.listdir(state_root(world) / "tmp") == []
+
+
+def test_a_missing_previous_review_is_would_fail_with_exit_0(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    rid = make_previous(world)
+    (state_root(world) / "runs" / rid / "review.json").unlink()
+    res = cli("--json", "run", PR_URL, "--dry-run", "--previous", rid)
+    assert res.code == 0, res.err
+    doc = res.envelope()
     assert (doc["would_fail"], doc["would_exit"]) == (["prefetch_failed"], 12)
     assert os.listdir(state_root(world) / "tmp") == []
 

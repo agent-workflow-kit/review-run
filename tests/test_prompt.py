@@ -963,3 +963,48 @@ def test_previous_review_file_as_a_whole_is_within_64_kib() -> None:
     assert m is not None
     assert text.count('"id":') + int(m.group(1)) == 400
     assert text.endswith(f'</untrusted id="{NONCE}">\n')
+
+
+def _review_with_last_path(char: str, last_len: int) -> dict:
+    rev = review(20)
+    for f in rev["findings"]:
+        f["path"] = char * (3000 if char == "p" else 1500)  # 3000 bytes either way
+    last = dict(rev["findings"][0], id="last", path=char * last_len)
+    rev["findings"].append(last)
+    return rev
+
+
+def test_previous_review_that_fits_the_cap_has_no_dropped_line() -> None:
+    # sweep the last finding's size across the old "cap minus 64" band: nothing fits-but-drops
+    in_band = 0
+    for n in range(1, 4090):
+        text = build(previous=_review_with_last_path("p", n)).inputs[-1].text
+        size = len(text.encode())
+        assert size <= 64 * 1024
+        if "findings dropped" not in text:
+            assert text.count('"id":') == 21
+            in_band += size > 64 * 1024 - 64
+    assert in_band > 0
+
+
+@pytest.mark.parametrize("char", ["p", "é"])
+def test_previous_review_cap_boundary_with_single_and_multibyte_characters(char: str) -> None:
+    sizes = {}
+    for n in range(1, 4090 if char == "p" else 2040):
+        text = build(previous=_review_with_last_path(char, n)).inputs[-1].text
+        size = len(text.encode())
+        assert size <= 64 * 1024
+        dropped = "findings dropped" in text
+        assert dropped == (text.count('"id":') < 21)
+        sizes[n] = (size, dropped)
+    full = [size for size, dropped in sizes.values() if not dropped]
+    assert full and max(full) <= 64 * 1024
+    if char == "p":
+        assert max(full) == 64 * 1024  # exactly at the cap is kept whole
+
+
+def test_previous_review_body_cut_between_cr_and_lf_leaves_no_marker() -> None:
+    out = build(previous=review(1, body="a" * 299 + "\r\n" + "b" * 50))
+    line = next(ln for ln in out.inputs[-1].text.split("\n") if ln.startswith("{"))
+    assert "U+000D" not in line
+    assert json.loads(line)["body"] == "a" * 299
