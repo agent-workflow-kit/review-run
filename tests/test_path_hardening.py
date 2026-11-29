@@ -310,10 +310,11 @@ def test_cron_locates_review_run_only_through_absolute_components(cwd: Path) -> 
 
 
 def test_cron_path_dirs_never_takes_a_sibling_from_a_relative_component(
-    cwd: Path, tmp_path: Path
+    cwd: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Regression guard: ``path_dirs`` drops relative components before it looks up a sibling
     (as it did before #99), so a trap named like a sibling in the current directory is not used."""
+    monkeypatch.setattr(cron, "_isdir", lambda p: p not in cron.SYSTEM_DIRS)
     good = executable(tmp_path / "abs", "review-run", GOOD)
     dirs = cron.path_dirs(str(good), f".:bin:{good.parent}", str(tmp_path / "home"))
     assert str(cwd) not in dirs and "bin" not in dirs and "." not in dirs
