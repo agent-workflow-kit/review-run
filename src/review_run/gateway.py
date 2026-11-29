@@ -59,7 +59,6 @@ import json
 import math
 import os
 import selectors
-import shutil
 import signal
 import subprocess
 import sys
@@ -415,13 +414,52 @@ os._exit(code if 0 <= code < 256 else 1)
 """
 
 
-def _find_program(argv0: str, env: Mapping[str, str] | None, cwd: str | None = None) -> bool:
+def resolve_program(name: str, path: str | None) -> str | None:
+    """The absolute path of the bare program ``name`` on ``path`` (``None``: ``os.defpath``), or
+    ``None``. The one lookup of every tool (issue #99): empty, ``.`` and every other
+    non-absolute component is skipped, so the current directory is never searched; the first
+    directory holding an executable regular file wins. The directory entry is returned as found
+    (a symlink is not resolved). A name with a ``/`` or a NUL is not a bare name: ``None``."""
+    if not name or "/" in name or "\0" in name:
+        return None
+    for directory in (os.defpath if path is None else path).split(os.pathsep):
+        if not os.path.isabs(directory):
+            continue
+        candidate = os.path.join(directory, name)
+        try:
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+        except ValueError:
+            continue
+    return None
+
+
+def _clean_env(env: Mapping[str, str] | None) -> Mapping[str, str] | None:
+    """``env`` for a child, with the non-absolute components of its ``PATH`` dropped (``os.defpath``
+    when none is left: an empty ``PATH`` would mean the current directory to the child). ``None``
+    (inherit ours) becomes our environment when our ``PATH`` needs that. Otherwise unchanged."""
+    source = os.environ if env is None else env
+    path = source.get("PATH")
+    if path is None or all(os.path.isabs(p) for p in path.split(os.pathsep)):
+        return env
+    kept = [p for p in path.split(os.pathsep) if os.path.isabs(p)]
+    cleaned = dict(source)
+    cleaned["PATH"] = os.pathsep.join(kept) if kept else os.defpath
+    return cleaned
+
+
+def _program_path(env: Mapping[str, str] | None) -> str | None:
+    return (os.environ if env is None else env).get("PATH")
+
+
+def _find_program(argv0: str, env: Mapping[str, str] | None, cwd: str | None = None) -> str | None:
+    """The program to start: a bare name resolved on the ``PATH`` of ``env`` (else ours) to an
+    absolute path; a name with a ``/`` is the caller's explicit path (a relative one is
+    resolved by the child against its working directory). ``None``: not found."""
     if "/" in argv0:
-        # A relative path is resolved by the child against its working directory.
         path = os.path.join(cwd, argv0) if cwd is not None else argv0
-        return os.path.isfile(path) and os.access(path, os.X_OK)
-    path = (os.environ if env is None else env).get("PATH")
-    return shutil.which(argv0, path=path if path is not None else os.defpath) is not None
+        return argv0 if os.path.isfile(path) and os.access(path, os.X_OK) else None
+    return resolve_program(argv0, _program_path(env))
 
 
 @contextmanager
@@ -504,6 +542,11 @@ class SystemGateway:
         args = list(argv)
         if cwd is not None and not os.path.isdir(cwd):
             raise GatewayError("working directory missing")
+        found = _find_program(args[0], env, cwd)
+        if found is None:
+            raise ToolMissing(f"cannot execute {os.path.basename(args[0])!r}")
+        args[0] = found
+        env = _clean_env(env)
         proc: subprocess.Popen[bytes] | None = None
         started = False
         # The handlers stay installed from before the start until the group has been ended.
@@ -584,8 +627,11 @@ class SystemGateway:
         args = list(argv)
         if cwd is not None and not os.path.isdir(cwd):
             raise GatewayError("working directory missing")
-        if not _find_program(args[0], env, cwd):
+        found = _find_program(args[0], env, cwd)
+        if found is None:
             raise ToolMissing(f"cannot execute {os.path.basename(args[0])!r}")
+        args[0] = found
+        env = _clean_env(env)
         supervisor = [sys.executable, "-I", "-c", _SUPERVISOR, repr(float(timeout)),
                       repr(float(term_grace)), *args]  # fmt: skip
         # The child's stdin: an unlinked private file (no pipe to feed, nothing to clean up).
@@ -1028,6 +1074,12 @@ def _start_command(
     fds = tuple(pass_fds)
     if cwd is not None and not os.path.isdir(cwd):
         raise GatewayError("working directory missing")
+    # A found program starts by its absolute path. One that is not found stays as given: the
+    # supervised command then ends 127 as before (its child's PATH has no relative component).
+    found = _find_program(args[0], env, cwd)
+    if found is not None:
+        args[0] = found
+    env = _clean_env(env) or env
     read_end = write_end = -1
     proc: subprocess.Popen[bytes] | None = None
     handle: CommandHandle | None = None

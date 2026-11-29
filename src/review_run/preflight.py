@@ -519,7 +519,7 @@ class ToolFact:
 
 
 def _tool_fact(name: str, version: Version | None) -> ToolFact:
-    found = shutil.which(name)
+    found = gateway.resolve_program(name, os.environ.get("PATH"))
     return ToolFact(
         name,
         None if found is None else os.path.abspath(found),

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -160,7 +159,7 @@ def _usr_link(path: str, read: Callable[[str], str]) -> str | None:
 
 
 def _which(name: str, search: str) -> str | None:
-    return shutil.which(name, path=search)
+    return gateway.resolve_program(name, search)
 
 
 def probe(platform: str | None = None, host_env: Mapping[str, str] | None = None) -> Probe:
