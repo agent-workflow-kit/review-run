@@ -39,6 +39,14 @@ Rules:
 * A bare program name is looked up on the ``PATH`` of the ``env`` argument when one is given, else
   on ours.
 
+* ``start_command`` (the code run, issue #34) starts one long-running command whose stdout and
+  stderr are one descriptor the caller opened, and hands back a ``CommandHandle`` the caller polls
+  and stops. Two kinds: a sandboxed one (``bwrap`` is the leader: no group of its own, because
+  ``--new-session`` needs a leader that is no group leader; stopped by its exact PID, its pid
+  namespace ends the rest) and a supervised one (a small supervisor, a subreaper in its own session
+  and group, runs the command and ends exactly its descendants, verified by PID and start time).
+  Descriptors in ``pass_fds`` reach the child at the same numbers.
+
 Seam for fakes: ``Gateway`` is a ``Protocol``. Code calls ``gateway.run(...)`` (the module
 function, which uses the current gateway) or takes a ``Gateway`` argument. Tests install a fake
 with ``set_gateway``; ``tests/fake_gateway.py`` has the recording ``FakeGateway``.
@@ -46,6 +54,7 @@ with ``set_gateway``; ``tests/fake_gateway.py`` has the recording ``FakeGateway`
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import selectors
@@ -59,7 +68,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from . import signals
 
@@ -245,6 +254,55 @@ class Gateway(Protocol):
         term_grace: float = 0.0,
     ) -> DetachedHandle:
         """Start ``argv`` without waiting; a supervisor process ends its group at ``timeout``."""
+        ...
+
+
+@dataclass(frozen=True)
+class CommandExit:
+    """How a started command ended: ``code`` (its exit status) or ``signal`` (the signal that
+    ended it), never both."""
+
+    code: int | None = None
+    signal: int | None = None
+
+
+@runtime_checkable
+class CommandGateway(Protocol):
+    """The part of a gateway that starts the code run's command (a gateway written before it
+    need not have it: ``start_command`` raises ``GatewayError`` for one that has not)."""
+
+    def start_command(
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        out_fd: int,
+        cwd: str | None = None,
+        pass_fds: Sequence[int] = (),
+        supervised: bool = False,
+        limits: bool = False,
+    ) -> CommandHandle:
+        """Start ``argv`` with ``env`` as its complete environment, stdin ``/dev/null`` and
+        stdout and stderr ``out_fd``. ``supervised`` runs it under the subreaper supervisor (the
+        unsandboxed code run; ``limits`` lowers its ``RLIMIT_FSIZE``, ``RLIMIT_NOFILE`` and
+        ``RLIMIT_CORE`` there); otherwise ``argv[0]`` leads and is stopped by its exact PID."""
+        ...
+
+
+class CommandHandle(Protocol):
+    """A command started by ``start_command``. The leader stays unreaped until ``poll`` returns
+    its end (or ``stop`` returns), so its PID cannot be reused while the handle is in use."""
+
+    pid: int
+
+    def poll(self) -> CommandExit | None:
+        """``None`` while running; else how it ended (the leader is reaped, and for a supervised
+        command every process it left behind is gone)."""
+        ...
+
+    def stop(self, grace: float) -> CommandExit:
+        """End the command: SIGTERM, then SIGKILL after ``grace`` seconds (SIGKILL at once for
+        ``0``); returns when the leader is reaped."""
         ...
 
 
@@ -550,6 +608,28 @@ class SystemGateway:
                 ) from exc
         return _Detached(proc)
 
+    def start_command(
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        out_fd: int,
+        cwd: str | None = None,
+        pass_fds: Sequence[int] = (),
+        supervised: bool = False,
+        limits: bool = False,
+    ) -> CommandHandle:
+        return _start_command(
+            self,
+            argv,
+            env=env,
+            out_fd=out_fd,
+            cwd=cwd,
+            pass_fds=pass_fds,
+            supervised=supervised,
+            limits=limits,
+        )
+
 
 def _communicate(
     proc: subprocess.Popen[bytes], data: bytes | None, timeout: float, cap: int = MAX_OUTPUT
@@ -659,6 +739,321 @@ def _drain(
         sizes[fd] += len(block)
 
 
+# The supervisor of a supervised command (the unsandboxed code run). It is the leader of its own
+# session and group and a child subreaper, so every process the command leaves behind (a double
+# fork, a ``setsid``) is re-parented to it, not to init, and stays its descendant. Arguments:
+# status fd, SIGTERM grace, the parent's PID, "limits" or "-", then the command. SIGTERM: SIGTERM to
+# the group, SIGKILL for every descendant after the grace; SIGUSR1 (also the parent's death):
+# SIGKILL at once. Descendants are found by walking ``ppid`` in /proc and are signaled through a
+# pidfd after their start time was re-read, so a reused PID is never hit. When the command is gone,
+# the leftovers are killed and reaped, and the status is written: {"code": n} or {"signal": n}.
+_COMMAND_SUPERVISOR = r"""
+import ctypes, json, os, resource, signal, subprocess, sys, time
+fd, grace, parent, lim = int(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+argv = sys.argv[5:]
+mode = [None]
+def on_term(*_):
+    mode[0] = mode[0] or "term"
+def on_kill(*_):
+    mode[0] = "kill"
+signal.signal(signal.SIGTERM, on_term)
+signal.signal(signal.SIGUSR1, on_kill)
+libc = None
+if sys.platform.startswith("linux"):
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl(36, 1, 0, 0, 0)
+    libc.prctl(1, int(signal.SIGUSR1), 0, 0, 0)
+if os.getppid() != parent:
+    mode[0] = "kill"
+if lim == "limits":
+    for res, want in ((resource.RLIMIT_FSIZE, 256 << 20), (resource.RLIMIT_CORE, 0),
+                      (resource.RLIMIT_NOFILE, 1024)):
+        _, hard = resource.getrlimit(res)
+        new = want if hard == resource.RLIM_INFINITY else min(hard, want)
+        resource.setrlimit(res, (new, new))
+me = os.getpid()
+def stat(pid):
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            rest = f.read().rsplit(b")", 1)[1].split()
+        return int(rest[1]), rest[19]
+    except (OSError, IndexError, ValueError):
+        return None
+def tree():
+    kids = {}
+    info = {}
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return []
+    for name in names:
+        if name.isdigit():
+            s = stat(int(name))
+            if s:
+                info[int(name)] = s
+                kids.setdefault(s[0], []).append(int(name))
+    out, todo = [], [me]
+    while todo:
+        for c in kids.get(todo.pop(), []):
+            out.append((c, info[c][1]))
+            todo.append(c)
+    return out
+def hit(pid, start):
+    # pidfd_open (434) and pidfd_send_signal (424): not every Python build exposes them
+    pfd = -1
+    if libc is not None:
+        pfd = libc.syscall(434, pid, 0)
+    s = stat(pid)
+    try:
+        if s and s[1] == start:
+            if pfd >= 0:
+                libc.syscall(424, pfd, int(signal.SIGKILL), None, 0)
+            else:
+                os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    finally:
+        if pfd >= 0:
+            os.close(pfd)
+def kill_all():
+    if child:
+        try:
+            os.killpg(child, signal.SIGKILL)
+        except OSError:
+            pass
+    for pid, start in tree():
+        hit(pid, start)
+child = 0
+try:
+    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, close_fds=True, process_group=0).pid
+except OSError:
+    os.write(fd, b'{"code": 127}')
+    os._exit(0)
+result = None
+def reap():
+    global result
+    while True:
+        try:
+            pid, st = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if pid == 0:
+            return
+        if pid == child and result is None:
+            if os.WIFSIGNALED(st):
+                result = {"signal": os.WTERMSIG(st)}
+            else:
+                result = {"code": os.WEXITSTATUS(st)}
+term_at = None
+while True:
+    reap()
+    if result is not None:
+        break
+    if mode[0] == "term" and term_at is None:
+        term_at = time.monotonic()
+        os.killpg(child, signal.SIGTERM)
+    if term_at is not None and time.monotonic() - term_at >= grace:
+        mode[0] = "kill"
+    if mode[0] == "kill":
+        kill_all()
+    time.sleep(0.02)
+child = 0
+for _ in range(500):
+    reap()
+    if not tree():
+        break
+    kill_all()
+    time.sleep(0.02)
+os.write(fd, json.dumps(result).encode())
+os._exit(0)
+"""
+
+
+def _wait_exited(proc: subprocess.Popen[bytes], seconds: float) -> bool:
+    """Wait until the leader exited (not reaped) for at most ``seconds``."""
+    end = time.monotonic() + seconds
+    while not _leader_exited(proc):
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def _decode_exit(returncode: int) -> CommandExit:
+    return CommandExit(signal=-returncode) if returncode < 0 else CommandExit(code=returncode)
+
+
+class _SandboxedCommand:
+    """The leader is ``bwrap``; it has no group of its own, so only its exact PID is signaled
+    (it is unreaped until ``poll`` or ``stop`` sees its end). Its pid namespace ends every other
+    process of the command with it."""
+
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        self.pid = proc.pid
+        self._proc = proc
+        self._done: CommandExit | None = None
+
+    def poll(self) -> CommandExit | None:
+        if self._done is None and _leader_exited(self._proc):
+            self._done = _decode_exit(self._proc.wait())
+        return self._done
+
+    def stop(self, grace: float) -> CommandExit:
+        if self.poll() is None:
+            try:
+                os.kill(self.pid, signal.SIGTERM if grace > 0 else signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if grace > 0 and not _wait_exited(self._proc, grace):
+                try:
+                    os.kill(self.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            self._done = _decode_exit(self._proc.wait())
+        assert self._done is not None
+        return self._done
+
+
+class _SupervisedCommand:
+    """The leader is the supervisor (session and group leader, unreaped until its end is seen).
+    It reports how the command ended through a pipe and has ended every descendant by then."""
+
+    _CLEANUP = 15.0  # the supervisor's own bound for ending leftovers, plus a margin
+
+    def __init__(self, proc: subprocess.Popen[bytes], status_fd: int) -> None:
+        self.pid = proc.pid
+        self._proc = proc
+        self._status_fd = status_fd
+        self._done: CommandExit | None = None
+
+    def _finish(self) -> CommandExit:
+        _kill_group(self.pid)  # the group we created, leader still unreaped
+        code = self._proc.wait()
+        data = b""
+        try:
+            data = os.read(self._status_fd, 4096)
+        except OSError:
+            pass
+        finally:
+            try:
+                os.close(self._status_fd)
+            except OSError:
+                pass
+        try:
+            doc = json.loads(data)
+            if isinstance(doc, dict):
+                sig, status = doc.get("signal"), doc.get("code")  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+                if isinstance(sig, int) and not isinstance(sig, bool) and sig > 0:
+                    return CommandExit(signal=sig)
+                if isinstance(status, int) and not isinstance(status, bool):
+                    return CommandExit(code=status)
+        except ValueError:
+            pass
+        return _decode_exit(code)  # no status: the supervisor itself was ended
+
+    def poll(self) -> CommandExit | None:
+        if self._done is None and _leader_exited(self._proc):
+            self._done = self._finish()
+        return self._done
+
+    def stop(self, grace: float) -> CommandExit:
+        if self.poll() is None:
+            try:
+                os.kill(self.pid, signal.SIGTERM if grace > 0 else signal.SIGUSR1)
+            except ProcessLookupError:
+                pass
+            if not _wait_exited(self._proc, max(grace, 0.0) + self._CLEANUP):
+                _kill_group(self.pid)
+                try:
+                    self._proc.kill()
+                except ProcessLookupError:
+                    pass
+            self._done = self._finish()
+        assert self._done is not None
+        return self._done
+
+
+def _start_command(
+    gw: SystemGateway,
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    out_fd: int,
+    cwd: str | None,
+    pass_fds: Sequence[int],
+    supervised: bool,
+    limits: bool,
+) -> CommandHandle:
+    del gw
+    check_call(argv, 1.0, env=env, cwd=cwd)
+    args = list(argv)
+    if isinstance(out_fd, bool) or not isinstance(out_fd, int) or out_fd < 3:
+        raise ValueError("out_fd must be an open descriptor from 3")
+    fds = tuple(pass_fds)
+    if cwd is not None and not os.path.isdir(cwd):
+        raise GatewayError("working directory missing")
+    read_end = write_end = -1
+    proc: subprocess.Popen[bytes] | None = None
+    handle: CommandHandle | None = None
+    try:
+        if supervised:
+            read_end, write_end = os.pipe()
+            args = [
+                sys.executable, "-I", "-c", _COMMAND_SUPERVISOR, str(write_end), "5",
+                str(os.getpid()), "limits" if limits else "-", *args,
+            ]  # fmt: skip
+            fds += (write_end,)
+        try:
+            with signals.deferred():  # a signal between fork and the return leaves no orphan
+                proc = subprocess.Popen(
+                    args,
+                    stdin=subprocess.DEVNULL,
+                    stdout=out_fd,
+                    stderr=out_fd,
+                    env=dict(env),
+                    cwd=cwd if supervised else (cwd or os.sep),
+                    pass_fds=fds,
+                    start_new_session=supervised,
+                )
+        except OSError as exc:
+            if isinstance(exc, (FileNotFoundError, PermissionError, NotADirectoryError)):
+                raise ToolMissing(f"cannot execute {os.path.basename(args[0])!r}") from exc
+            raise GatewayError(
+                f"cannot start {os.path.basename(args[0])!r}: errno {exc.errno}"
+            ) from exc
+        if write_end >= 0:
+            os.close(write_end)
+            write_end = -1
+        if supervised:
+            handle = _SupervisedCommand(proc, read_end)
+            read_end = -1
+        else:
+            handle = _SandboxedCommand(proc)
+        return handle
+    except BaseException:
+        if handle is not None:
+            with signals.deferred(raise_on_exit=False):
+                handle.stop(0.0)
+        elif proc is not None:  # a signal came at the end of the start section
+            with signals.deferred(raise_on_exit=False):
+                if supervised:
+                    _kill_group(proc.pid)
+                else:
+                    try:
+                        os.kill(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                proc.wait()
+        raise
+    finally:
+        for fd in (read_end, write_end):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+
 _current: Gateway = SystemGateway()
 
 
@@ -714,4 +1109,29 @@ def spawn_detached(
     """``get_gateway().spawn_detached(...)``."""
     return get_gateway().spawn_detached(
         argv, timeout=timeout, stdin=stdin, env=env, cwd=cwd, term_grace=term_grace
+    )
+
+
+def start_command(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    out_fd: int,
+    cwd: str | None = None,
+    pass_fds: Sequence[int] = (),
+    supervised: bool = False,
+    limits: bool = False,
+) -> CommandHandle:
+    """``get_gateway().start_command(...)`` (the code run's one entry point to a process)."""
+    current = get_gateway()
+    if not isinstance(current, CommandGateway):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise GatewayError("this gateway cannot start a command")
+    return current.start_command(
+        argv,
+        env=env,
+        out_fd=out_fd,
+        cwd=cwd,
+        pass_fds=pass_fds,
+        supervised=supervised,
+        limits=limits,
     )

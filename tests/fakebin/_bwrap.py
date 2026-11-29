@@ -24,7 +24,9 @@ scenario (``scenario["bwrap"]``, set with ``FakeBin.install_bwrap``) knows:
 * ``version``: the version text (default ``0.10.0``),
 * ``usable``: ``false`` makes every run fail like a kernel without unprivileged user namespaces,
 * ``hide_flags``: flags left out of ``--help`` (an older bubblewrap),
-* ``exit``: the exit code of a command that is not ``true``.
+* ``exit``: the exit code of a command that is not ``true``,
+* ``execute``: really run the command (see ``_execute``; ``ignore_term`` too). Without it the
+  command is never run. Either way ``--json-status-fd`` gets ``{"child-pid": n}`` first.
 
 ``check_fds`` (the default for a run) makes ``--*-fd`` flags fail with EBADF when the descriptor
 is not open in the fake, as the real program does.
@@ -32,6 +34,7 @@ is not open in the fake, as the real program does.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -232,6 +235,43 @@ def _help_text(hidden: set[str]) -> str:
     return "".join(line for line in lines if not any(line.startswith(f"    {h} ") for h in hidden))
 
 
+def _status(fd: int, doc: dict[str, int]) -> None:
+    try:
+        os.write(fd, (json.dumps(doc) + "\n").encode())
+    except OSError:
+        pass
+
+
+def _execute(parsed: Parsed, status_fd: int | None, config: dict[str, object]) -> int:
+    """The ``execute`` scenario: really run the command (the host's, nothing is mounted), in
+    the ``--chdir`` directory, as a child that dies with this process (``--die-with-parent``);
+    ``bwrap`` exits with the command's code, or 128 plus its signal. ``ignore_term`` keeps this
+    outer process alive on SIGTERM (only SIGKILL ends it). No pid namespace is modeled: a
+    descendant that left the child's group outlives it (the real program ends it)."""
+    import ctypes
+    import signal
+
+    chdir = [args[0] for flag, args in parsed.ops if flag == "--chdir"]
+    pid = os.fork()
+    if pid == 0:
+        try:
+            ctypes.CDLL(None).prctl(1, int(signal.SIGKILL), 0, 0, 0)
+            if chdir:
+                os.chdir(chdir[-1])
+            os.execvp(parsed.command[0], parsed.command)
+        finally:
+            os._exit(127)
+    if config.get("ignore_term"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if status_fd is not None:
+        _status(status_fd, {"child-pid": pid})
+    _, st = os.waitpid(pid, 0)
+    code = 128 + os.WTERMSIG(st) if os.WIFSIGNALED(st) else os.WEXITSTATUS(st)
+    if status_fd is not None:
+        _status(status_fd, {"exit-code": code})
+    return code
+
+
 def main(argv: list[str]) -> None:
     call = Call(TOOL, argv)
     call.arm()
@@ -259,6 +299,11 @@ def main(argv: list[str]) -> None:
             )
         if parsed.command == ["true"]:
             call.finish(Out(exit=0))
+        status = [int(args[0]) for flag, args in parsed.ops if flag == "--json-status-fd"]
+        if config.get("execute"):
+            call.finish(Out(exit=_execute(parsed, status[-1] if status else None, config)))
+        if status:  # the real program reports its child before the command runs
+            _status(status[-1], {"child-pid": os.getpid()})
         call.finish(Out(exit=int(config.get("exit", 0))))
     except SystemExit:
         raise

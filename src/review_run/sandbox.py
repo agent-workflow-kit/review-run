@@ -20,8 +20,8 @@ Containment of attacker code, so everything here is default-deny:
   the descriptor (``--ro-bind-fd``), so a swap after the check cannot redirect the bind.
 * Every process is started through ``gateway`` (the probe here, the runner in #34).
 
-TODO(#34): the runner must pass ``SandboxPlan.pass_fds`` to the child at the same numbers
-(``gateway`` has no ``pass_fds`` yet), set the ``RLIMIT_*`` values from inside the sandbox, and run
+The runner (``codeexec``, #34) passes ``SandboxPlan.pass_fds`` to the child at the same numbers
+(``gateway.start_command``), sets the ``RLIMIT_*`` values from inside the sandbox and runs
 ``SandboxPlan.argv`` with ``SandboxPlan.env`` as the child's complete environment.
 """
 
@@ -411,7 +411,7 @@ def build_argv(
 class SandboxPlan:
     """What the runner (#34) executes: ``argv`` run with ``env`` as the complete environment and
     ``pass_fds`` inherited at the same numbers. ``argv`` is None for an unsandboxed run
-    (TODO(#34): its own environment and process handling)."""
+    (``codeexec`` gives it its own environment and process handling)."""
 
     decision: Decision
     workdir: str

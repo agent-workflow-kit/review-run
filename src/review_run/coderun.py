@@ -8,18 +8,12 @@ the outcome. Only the lifecycle lives here; what runs in the throwaway is the ru
   decision and the skips ``sandbox_unavailable``, ``sandbox_unsupported``, ``ro_bind_refused`` and
   ``throwaway_failed`` (a throwaway path or command the sandbox refuses) are made here before the
   runner is called, which receives the ready ``SandboxPlan`` (argv, environment, descriptors).
-  TODO(#34): ``sandbox_failed`` (bwrap started but failed before the command ran) belongs to the
-  runner.
-* TODO(#34): the runner itself (argv-only command, environment, limits, process tree).
-* TODO(#35): the output descriptor, the sanitizer, ``code-run.txt`` and ``code-run.json`` for a
-  command that ran. This step writes ``code-run.json`` for a skip; the runner of the flow writes
-  the ``not_configured`` file (``not_configured_doc``) for a repo without ``run_pr_code``.
-
-Until those land the default runner (``unimplemented_runner``) reports the step as
-``skipped(sandbox_unavailable)`` once the sandbox decision is positive (a negative decision has
-already skipped with its own reason): no command ever runs, the prompt tells the session that no
-test output exists, and the run no longer ends ``internal`` for a missing ``code-run.json``. The
-throwaway is still created and removed, so the lifecycle is exercised.
+  ``sandbox_failed`` (bwrap started but failed before the command ran) belongs to the runner.
+* The runner (``codeexec``, #34: argv-only command, environment, limits, process tree) is the
+  default; it writes ``code-run.json`` and ``code-run.txt`` for a command that ran.
+  TODO(#35): the output descriptor and the final formats. This step writes ``code-run.json`` for a
+  skip; the runner of the flow writes the ``not_configured`` file (``not_configured_doc``) for a
+  repo without ``run_pr_code``.
 
 Nothing inside the throwaway is read, listed, executed or followed here.
 """
@@ -63,15 +57,12 @@ class RunContext:
     run_dir: Path
     run_id: str
     sandbox: sandbox.SandboxPlan | None = None  # the profile; its descriptors close after the call
+    host_env: Mapping[str, str] | None = None  # review-run's environment (for the redaction)
+    started: Callable[[], None] = lambda: None  # call once, when the command is known to run
 
 
 class CodeRunner(Protocol):
     def __call__(self, ctx: RunContext) -> CodeRunInput: ...
-
-
-def unimplemented_runner(ctx: RunContext) -> CodeRunInput:
-    """The runner until #34 lands: the sandbox profile exists but nothing executes it."""
-    return CodeRunInput.skipped("sandbox_unavailable")
 
 
 def skipped_doc(reason: str) -> dict[str, Any]:
@@ -114,7 +105,7 @@ class StepDeps:
     log: LogWriter
     caller: Caller
     run_dir: Path
-    runner: CodeRunner = unimplemented_runner
+    runner: CodeRunner | None = None  # None: ``codeexec.run_in_throwaway`` (imported when used)
     probe: Callable[[], sandbox.Probe] | None = None  # None: ``sandbox.probe`` (looked up per call)
     host_env: Mapping[str, str] | None = None  # review-run's environment (None: os.environ)
     sleep: Callable[[float], None] = time.sleep
@@ -186,6 +177,7 @@ def _audit(
     throwaway_id: str | None,
     status: str,
     reason: str | None,
+    sandbox_mode: str | None = None,
 ) -> None:
     """The audit ``code_run`` record of an attempted code run (never written for a step that was
     skipped before it tried: ``wtctl_missing`` and ``throwaway_leaks``). ``reason`` is a skip
@@ -200,7 +192,7 @@ def _audit(
                 inputs={
                     "throwaway_id": throwaway_id,
                     "argv_sha256": argv_sha256(config.get("command")),
-                    "sandbox": None,
+                    "sandbox": sandbox_mode,
                 },
                 result={"status": status, "reason": reason},
             )
@@ -215,6 +207,17 @@ def _audit(
         )
 
 
+def _default_runner() -> CodeRunner:
+    from .codeexec import run_in_throwaway  # codeexec imports this module
+
+    return run_in_throwaway
+
+
+def _ran_status(result: CodeRunInput) -> str:
+    ok = result.exit_code == 0 and result.signal is None and not result.timed_out
+    return "ok" if ok else "failed"
+
+
 def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInput:
     """Steps 1, 2 to 5 (through the runner) and 6 of the code run for ``run`` (phase
     ``code_run``). Never fails the run for what happens to the code or the throwaway; a signal or
@@ -222,6 +225,7 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
     (``canceled`` or ``internal``) was written. Writes ``code-run.json`` for a skip and records the
     audit ``code_run`` record."""
     decision_ids = [d for d in run.decision_ids if isinstance(d, str)]
+    audit_sandbox: str | None = None
 
     def finish_skip(reason: str, throwaway_id: str | None, *, attempted: bool) -> CodeRunInput:
         result = CodeRunInput.skipped(reason)
@@ -275,25 +279,37 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
                 probe_fn=deps.probe or (lambda: sandbox.probe(host_env=deps.host_env)),
                 host_env=deps.host_env,
             ) as plan:
-                result = deps.runner(RunContext(made, config, deps.run_dir, run.run_id, plan))
-                # TODO(#34): record sandbox_lowered once the command has started (a "started"
-                # signal from the runner contract); an interrupted run loses the warning until then.
-                if result.kind == "ran" and plan.decision.lowered:
-                    deps.store.add_warning(run.run_id, "sandbox_lowered", lease=deps.lease)
-                    _note(
-                        deps,
-                        run.run_id,
-                        "warning",
-                        "the code run was not sandboxed (sandbox: preferred, none usable)",
-                        level="warn",
-                        code="sandbox_lowered",
-                    )
+                lowered = [False]
+
+                def started() -> None:
+                    """The command runs: the unsandboxed fallback of ``preferred`` is recorded
+                    now (once), so a run interrupted later still carries the warning."""
+                    if plan.decision.lowered and not lowered[0]:
+                        lowered[0] = True
+                        deps.store.add_warning(run.run_id, "sandbox_lowered", lease=deps.lease)
+                        _note(
+                            deps,
+                            run.run_id,
+                            "warning",
+                            "the code run was not sandboxed (sandbox: preferred, none usable)",
+                            level="warn",
+                            code="sandbox_lowered",
+                        )
+
+                runner = deps.runner or _default_runner()
+                ctx = RunContext(
+                    made, config, deps.run_dir, run.run_id, plan, deps.host_env, started
+                )
+                result = runner(ctx)
+                if result.kind == "ran":
+                    audit_sandbox = plan.decision.audit_sandbox
+                    started()  # a runner that never reported the start (a test double)
         except sandbox.SandboxSkip as skip:
             result = CodeRunInput.skipped(skip.reason)
         if result.kind == "skipped":
             assert result.reason is not None
             write_code_run_file(deps.run_dir, skipped_doc(result.reason))
-        # TODO(#35): a runner that ran writes code-run.json and code-run.txt itself.
+        # A runner that ran writes code-run.json and code-run.txt itself (TODO(#35): formats).
     except BaseException as exc:
         _remove_recorded(deps, run, made.id, decision_ids)
         failed(made.id, exc)
@@ -304,8 +320,9 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
         run,
         config,
         made.id,
-        "ok" if result.kind == "ran" else result.kind,
+        _ran_status(result) if result.kind == "ran" else result.kind,
         result.reason,
+        audit_sandbox,
     )
     return result
 
@@ -335,5 +352,4 @@ __all__ = [
     "retry_removal",
     "run_step",
     "skipped_doc",
-    "unimplemented_runner",
 ]

@@ -36,6 +36,18 @@ PY = sys.executable
 OnStart = Callable[[int], None]
 
 
+class _NotFound:
+    """An unsandboxed command of a test: nothing is started; it ended with 127 (not found)."""
+
+    pid = 0
+
+    def poll(self) -> gw.CommandExit | None:
+        return gw.CommandExit(code=127)
+
+    def stop(self, grace: float) -> gw.CommandExit:
+        return gw.CommandExit(code=127)
+
+
 class Routed:
     """A gateway that runs the fake siblings; names in ``missing`` are not on ``PATH``."""
 
@@ -50,6 +62,26 @@ class Routed:
         self.on_run: Callable[[Sequence[str]], None] | None = None  # runs before each spawn
         # runs right after each spawn with the child's PID (a signal raised there ends its group)
         self.on_started: Callable[[Sequence[str], int], None] | None = None
+
+    def start_command(
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        out_fd: int,
+        cwd: str | None = None,
+        pass_fds: Sequence[int] = (),
+        supervised: bool = False,
+        limits: bool = False,
+    ) -> gw.CommandHandle:
+        """The code run's command: a sandboxed one is the fake ``bwrap`` (its absolute path),
+        started for real; an unsandboxed one is not started (``_NotFound``)."""
+        self.calls.append(tuple(argv))
+        if supervised:  # an unsandboxed command: never a real program under test
+            return _NotFound()
+        return gw.SystemGateway().start_command(
+            argv, env=env, out_fd=out_fd, cwd=cwd, pass_fds=pass_fds, limits=limits
+        )
 
     def run(
         self,

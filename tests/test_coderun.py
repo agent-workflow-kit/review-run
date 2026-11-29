@@ -1,7 +1,7 @@
 """The throwaway lifecycle of the code run (issue #32): creation, skip reasons, removal on every
-path, leaks, reconcile and the flow's integration. The sandbox and runner are #33 and #34: the
-default runner reports ``skipped(sandbox_unavailable)`` and tests inject runners to see the
-lifecycle around them."""
+path, leaks, reconcile and the flow's integration. The sandbox and runner are #33 and #34 (their
+own tests: ``test_sandbox``, ``test_codeexec``); here tests inject runners to see the lifecycle
+around them, and the default runner runs against the fake ``bwrap``."""
 
 # ruff: noqa: E501, F811
 
@@ -20,6 +20,7 @@ from review_run import coderun, signals, throwaway
 from review_run import store as store_mod
 from review_run.audit import Caller
 from review_run.coderun import RunContext
+from review_run.errors import ReviewRunError
 from review_run.meta import code_run_of
 from review_run.prompt import SKIP_REASONS, CodeRunInput
 from review_run.runner import run_review
@@ -118,7 +119,7 @@ def test_a_configured_run_creates_skips_and_removes_the_throwaway(code_world: Wo
     assert not os.path.exists(record["path"])
     assert run.throwaway_id is None
     doc = run_dir_file(world, run.run_id, "code-run.json")
-    assert code_run_of(doc)["status"] == "skipped" and doc["reason"] == "sandbox_unavailable"
+    assert code_run_of(doc)["status"] == "ok" and doc["sandbox"] == "required"  # the fake bwrap ran
 
 
 def test_the_phase_and_the_audit_record_of_the_code_run(code_world: World) -> None:
@@ -130,8 +131,8 @@ def test_the_phase_and_the_audit_record_of_the_code_run(code_world: World) -> No
     audit = [json.loads(x) for x in (world.root / "audit.jsonl").read_text().splitlines()]
     (code,) = [r for r in audit if r["action"] == "code_run"]
     assert code["target"]["run_id"] == run.run_id
-    assert code["inputs"]["throwaway_id"] is not None and code["inputs"]["sandbox"] is None
-    assert code["result"] == {"status": "skipped", "reason": "sandbox_unavailable"}
+    assert code["inputs"]["throwaway_id"] is not None and code["inputs"]["sandbox"] == "required"
+    assert code["result"] == {"status": "ok", "reason": None}
     assert "make" not in json.dumps(code)  # a hash, never the argv
 
 
@@ -952,13 +953,14 @@ def test_the_runner_gets_a_profile_the_fake_grammar_accepts(
     assert [c.argv[-2:] for c in world.fb.calls("bwrap")] == [["--help"], ["--", "true"]]
 
 
-def test_a_usable_sandbox_with_the_default_runner_still_skips_until_the_runner_lands(
-    code_world: World,
-) -> None:
+def test_a_usable_sandbox_runs_the_command_through_the_default_runner(code_world: World) -> None:
     world = code_world
     run = world.run()
     doc = run_dir_file(world, run.run_id, "code-run.json")
-    assert (doc["status"], doc["reason"]) == ("skipped", "sandbox_unavailable")  # TODO(#34)
+    assert (doc["status"], doc["reason"], doc["exit_code"]) == ("ok", None, 0)
+    call = world.fb.calls("bwrap")[-1]  # after the probe's three calls
+    assert call.argv[-2:] == ["make", "test"] and "--json-status-fd" in call.argv
+    assert (world.root / "runs" / run.run_id / "code-run.txt").exists()
 
 
 def test_an_unusable_sandbox_skips_and_never_calls_the_runner(code_world: World) -> None:
@@ -1054,8 +1056,25 @@ def test_preferred_that_skips_for_another_reason_carries_no_lowered_warning(
     world = code_world
     with_sandbox(world, "preferred")
     world.fb.configure("bwrap", usable=False)
-    run = world.run()  # the default runner never runs the command
+    run = world.run(code_runner=lambda ctx: CodeRunInput.skipped("throwaway_failed"))
     assert "sandbox_lowered" not in run.warnings
+
+
+def test_the_lowered_warning_is_recorded_when_the_command_starts_even_if_the_step_then_fails(
+    code_world: World,
+) -> None:
+    world = code_world
+    with_sandbox(world, "preferred")
+    world.fb.configure("bwrap", usable=False)
+
+    def runner(ctx: RunContext) -> CodeRunInput:
+        ctx.started()
+        ctx.started()  # once only
+        raise ReviewRunError("internal", "boom")
+
+    run = world.run(code_runner=runner)
+    assert run.warnings.count("sandbox_lowered") == 1
+    assert sum(r.get("code") == "sandbox_lowered" for r in log_lines(world)) == 1
 
 
 def test_off_never_probes_and_a_usable_preferred_is_sandboxed(code_world: World) -> None:
