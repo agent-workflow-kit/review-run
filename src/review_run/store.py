@@ -377,14 +377,19 @@ LEAKED_THROWAWAY_SQL = (
 )
 
 
-# A row is listed only when its key is cursor-valid (fixed-width created_at that is a real
-# calendar time, a run id of the grammar), so the last key read can always be a cursor.
+# A row is listed only when its key is cursor-valid, exactly as ``runs.parse_cursor`` reads it
+# (fixed-width created_at with hour 00-23, minute and second 00-59 and a real calendar date from
+# year 0001, a run id of the grammar), so the last key read can always be a cursor. COALESCE:
+# strftime is NULL for an impossible date, which must read as "not valid" (so NOT counts it).
 _KEY_VALID_SQL = (
-    "(created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]"
+    "COALESCE(created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]"
     ":[0-9][0-9].[0-9][0-9][0-9]Z'"
     " AND created_at >= '0001-01-01T00:00:00.000Z'"
+    " AND substr(created_at, 12, 2) <= '23'"
+    " AND substr(created_at, 15, 2) <= '59'"
+    " AND substr(created_at, 18, 2) <= '59'"
     " AND strftime('%Y-%m-%dT%H:%M:%S', substr(created_at, 1, 19)) = substr(created_at, 1, 19)"
-    " AND run_id GLOB 'rr-[a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7]')"
+    " AND run_id GLOB 'rr-[a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7]', 0)"
 )
 
 
@@ -818,10 +823,14 @@ class Store:
         repo: str | None = None,
         labels: Sequence[str] = (),
         head: str | None = None,
+        since: str | None = None,
     ) -> int:
         """Rows matching the filters that ``list_run_keys`` leaves out because their key is not
         cursor-valid (for the "skipped N unreadable run(s)" line). Read-only."""
         where, args = self._filter_clauses(states, pr, repo, labels, head)
+        if since is not None:
+            where.append("created_at >= ?")
+            args.append(since)
         where.append(f"NOT {_KEY_VALID_SQL}")
         with self._lenient():
             row = self._conn.execute(

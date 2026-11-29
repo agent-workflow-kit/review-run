@@ -647,13 +647,22 @@ def list_runs(
             corrupt += 1
     if after is None:  # rows with no cursor-valid key are counted once, on the first page
         corrupt += store.count_unlistable_runs(
-            states=tuple(dict.fromkeys(states)), pr=pr, repo=repo, labels=distinct_labels, head=head
+            states=tuple(dict.fromkeys(states)),
+            pr=pr,
+            repo=repo,
+            labels=distinct_labels,
+            head=head,
+            since=cutoff,
         )
     if corrupt and on_corrupt is not None:
         on_corrupt(corrupt)
     # The cursor names the last key read, shown or not, so the next page starts right after it;
     # the store returns only cursor-valid keys, so it always exists when truncated.
     next_cursor = format_cursor(keys[-1]) if truncated else None
+    if truncated and next_cursor is None:
+        # unreachable while the store's predicate agrees with parse_cursor; never emit a
+        # truncated page that cannot be continued (that would silently drop runs)
+        raise ReviewRunError("internal", "the last listed run has no valid cursor")
     return {
         "schema_version": SCHEMA_VERSION,
         "runs": objects,

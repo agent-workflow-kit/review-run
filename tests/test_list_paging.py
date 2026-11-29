@@ -300,3 +300,122 @@ def test_rows_without_a_cursor_valid_key_never_break_a_limit_one_walk(
             break
     assert sorted(seen) == sorted(valid)
     assert len(seen) == len(set(seen))
+
+
+# ---------------------------------------------------------------- predicate vs cursor grammar
+
+_EDGE_TIMES = [
+    "2024-01-01T00:00:00.000Z",
+    "2024-01-01T23:59:59.999Z",
+    "2024-02-29T12:00:00.000Z",
+    "2023-02-29T12:00:00.000Z",
+    "1900-02-29T12:00:00.000Z",
+    "2100-02-29T12:00:00.000Z",
+    "2000-02-29T12:00:00.000Z",
+    "2024-04-31T12:00:00.000Z",
+    "0000-01-01T00:00:00.000Z",
+    "0001-01-01T00:00:00.000Z",
+    "9999-12-31T23:59:59.999Z",
+    "2024-01-01T24:00:00.000Z",
+    "2024-00-10T12:00:00.000Z",
+    "2024-13-10T12:00:00.000Z",
+    "2024-01-00T12:00:00.000Z",
+    "2024-01-32T12:00:00.000Z",
+    "2024-01-01T00:60:00.000Z",
+    "2024-01-01T00:00:60.000Z",
+    "2024-01-01T00:00:61.000Z",
+    "2024-01-01T00:00:00Z",
+    "2024-01-01t00:00:00.000Z",
+    "2024-01-01T00:00:00.000z",
+    "2024-01-01T00:00:00.000Zx",
+    " 2024-01-01T00:00:00.000Z",
+    "zzz",
+]
+_RUN_IDS = [
+    "rr-abcdefgh",
+    "rr-abcdefg1",
+    "rr-abcdefgH",
+    "rr-abcdefg",
+    "rr-abcdefghi",
+    "xx-abcdefgh",
+]
+
+
+def _sql_valid(store: Store, run_id: str, created_at: str) -> bool:
+    from review_run.store import _KEY_VALID_SQL
+
+    row = store._conn.execute(
+        f"SELECT {_KEY_VALID_SQL} FROM (SELECT ? AS run_id, ? AS created_at)",  # noqa: S608
+        (run_id, created_at),
+    ).fetchone()
+    return bool(row[0])
+
+
+@pytest.mark.parametrize("created_at", _EDGE_TIMES)
+@pytest.mark.parametrize("run_id", _RUN_IDS)
+def test_the_sql_key_predicate_agrees_with_parse_cursor(
+    store: Store, created_at: str, run_id: str
+) -> None:
+    from review_run.runs import parse_cursor
+
+    try:
+        parse_cursor(f"{created_at},{run_id}")
+        expected = True
+    except ValueError:
+        expected = False
+    assert _sql_valid(store, run_id, created_at) is expected
+
+
+def _insert_raw(store: Store, run_id: str, created_at: str) -> None:
+    store._conn.execute("PRAGMA ignore_check_constraints = ON")
+    store._conn.execute("INSERT INTO ids (run_id, reserved_at) VALUES (?, 'x')", (run_id,))
+    store._conn.execute(
+        "INSERT INTO runs (run_id, pr, repo, head_sha, state, phase, mode, skill, created_at)"
+        " VALUES (?, 'host/o/r#1', 'host/o/r', ?, 'running', 'prefetch', 'headless', 's', ?)",
+        (run_id, HEAD, created_at),
+    )
+    store._conn.execute("PRAGMA ignore_check_constraints = OFF")
+
+
+_IMPOSSIBLE = [
+    "2024-13-01T00:00:00.000Z",
+    "2024-01-01T00:60:00.000Z",
+    "2024-01-01T00:00:60.000Z",
+    "2024-01-00T00:00:00.000Z",
+    "2024-01-01T24:00:00.000Z",
+]
+
+
+def test_impossible_times_are_left_out_and_counted(store: Store, clock: Clock) -> None:
+    from review_run.runs import list_runs
+
+    valid = populate(store, clock, [1, 1])
+    for i, created_at in enumerate(_IMPOSSIBLE):
+        _insert_raw(store, f"rr-{'a' * 7}{'234567'[i]}", created_at)
+    seen: list[int] = []
+    doc = list_runs(store, on_corrupt=seen.append)
+    assert sorted(r["run_id"] for r in doc["runs"]) == sorted(valid)
+    assert seen == [len(_IMPOSSIBLE)]
+
+
+def test_the_unlistable_count_honors_since(store: Store, clock: Clock) -> None:
+    from review_run.runs import list_runs
+
+    populate(store, clock, [1])
+    _insert_raw(store, "rr-aaaaaaa2", "1999-01-01T00:00:00Z")  # old, no millis
+    _insert_raw(store, "rr-aaaaaaa3", "zzz")  # sorts after any time: inside the window
+    seen: list[int] = []
+    list_runs(store, since=dt.datetime(2025, 1, 1, tzinfo=dt.UTC), on_corrupt=seen.append)
+    assert seen == [1]
+
+
+def test_a_truncated_page_without_a_cursor_is_an_error_not_a_silent_drop(
+    store: Store, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_run.errors import ReviewRunError
+    from review_run.runs import list_runs
+
+    populate(store, clock, [1])
+    monkeypatch.setattr(store, "list_run_keys", lambda **_: ([("rr-abcdefgh", "bad")], True))
+    with pytest.raises(ReviewRunError):
+        list_runs(store)
