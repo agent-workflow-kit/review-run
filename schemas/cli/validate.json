@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "review-run/cli/validate.json",
+  "title": "review-run validate --json",
+  "description": "The result of the offline, read-only checks of the config and the environment. A failure is the error envelope (cli/error.json) instead: config_invalid (exit 2), tool_missing, tool_too_old, lower_failed or state_unsafe (exit 12).",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "config": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Config files read (the main file and its config.d drop-ins)."
+        },
+        "repos": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "repos.<id> entries, each checked."
+        }
+      },
+      "additionalProperties": false,
+      "required": ["files", "repos"]
+    },
+    "tools": {
+      "type": "array",
+      "description": "The required sibling tools, sorted by name.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "enum": ["agent-spawn", "claude-session", "forgectl", "pr-comment"]
+          },
+          "version": {
+            "type": ["string", "null"],
+            "pattern": "^[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}$",
+            "description": "null when the tool's --version line did not parse and no minimum applies."
+          },
+          "minimum": {
+            "type": ["string", "null"],
+            "pattern": "^[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}$"
+          }
+        },
+        "additionalProperties": false,
+        "required": ["name", "version", "minimum"]
+      }
+    },
+    "state_root": {
+      "enum": ["ok", "absent"],
+      "description": "absent: not created yet (validate never creates it)."
+    },
+    "plugins": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Plugin trees that passed the run-time checks (the bundled one and every configured plugin_dirs entry)."
+    },
+    "code_run": {
+      "type": "boolean",
+      "description": "Whether any repos entry configures run_pr_code."
+    },
+    "sandbox_probe": {
+      "enum": ["ok", "unavailable", "unsupported", "not_applicable"],
+      "description": "not_applicable: no code run is configured, or every one has sandbox off; nothing was probed."
+    },
+    "warnings": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "sandbox_lowered",
+          "sandbox_unavailable",
+          "sandbox_unsupported",
+          "tool_version_unknown",
+          "wtctl_missing"
+        ]
+      },
+      "description": "Sorted; empty when there is nothing to say."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "config",
+    "tools",
+    "state_root",
+    "plugins",
+    "code_run",
+    "sandbox_probe",
+    "warnings"
+  ]
+}
