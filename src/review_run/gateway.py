@@ -41,10 +41,11 @@ Rules:
 
 * ``start_command`` (the code run, issue #34) starts one long-running command whose stdout and
   stderr are one descriptor the caller opened, and hands back a ``CommandHandle`` the caller polls
-  and stops. Two kinds: a sandboxed one (``bwrap`` is the leader: no group of its own, because
-  ``--new-session`` needs a leader that is no group leader; stopped by its exact PID, its pid
-  namespace ends the rest) and a supervised one (a small supervisor, a subreaper in its own session
-  and group, runs the command and ends exactly its descendants, verified by PID and start time).
+  and stops. Two kinds: a sandboxed one (``bwrap`` is the leader, with no session or group of
+  its own: its ``--new-session`` ``setsid`` runs in the cloned child; stopped by its exact PID,
+  its pid namespace ends the rest) and a supervised one (a small supervisor, a subreaper in its
+  own session and group, runs the command and ends exactly its descendants, verified by PID and
+  start time).
   Descriptors in ``pass_fds`` reach the child at the same numbers.
 
 Seam for fakes: ``Gateway`` is a ``Protocol``. Code calls ``gateway.run(...)`` (the module

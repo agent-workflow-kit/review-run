@@ -675,12 +675,22 @@
                     "const": true
                   }
                 }
+              },
+              {
+                "properties": {
+                  "exit_code": {
+                    "type": "null"
+                  },
+                  "signal": {
+                    "type": "null"
+                  }
+                }
               }
             ]
           }
         }
       ],
-      "description": "The code-run step's summary. status failed means a non-zero exit, a signal or a timeout; timed_out and truncated are independent booleans. The output itself is stored in the run directory, not here."
+      "description": "The code-run step's summary. status failed means a non-zero exit, a signal, a timeout or, with neither an exit code nor a signal, a supervisor that was lost or descendants that could not be ended (an unsandboxed command only); timed_out and truncated are independent booleans. The output itself is stored in the run directory, not here."
     },
     "pr_facts": {
       "type": "object",

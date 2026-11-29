@@ -341,6 +341,7 @@ def code_run_of(doc: object) -> dict[str, Any]:
             (exit_code is not None and exit_code != 0)
             or signal is not None
             or c["timed_out"] is True
+            or (exit_code is None and signal is None)  # a lost supervisor, leaked descendants
         )
     if not ok:
         raise _internal("code-run.json of the run is out of its bounds")

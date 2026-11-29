@@ -47,6 +47,7 @@ class Env:
         self.run_dir = tmp_path / "run"
         self.run_dir.mkdir(mode=0o700)
         self.started = 0
+        self.logged: list[tuple[str, str]] = []
 
     def plan_off(self, command: list[str], mode: str = "off") -> sandbox.SandboxPlan:
         env = sandbox.build_env({}, [])
@@ -70,6 +71,7 @@ class Env:
             plan,
             host_env or {},
             started,
+            lambda code, message: self.logged.append((code, message)),
         )
 
     def doc(self) -> dict[str, Any]:
@@ -662,7 +664,7 @@ def test_one_byte_over_the_cap_is_truncated(env: Env) -> None:
 
 
 def test_the_output_cap_is_bounded(env: Env) -> None:
-    assert codeexec.limits_of({"max_output_bytes": 10**12}).max_output_bytes == 256 << 20
+    assert codeexec.limits_of({"max_output_bytes": 10**12}).max_output_bytes == 32 << 20
     assert codeexec.limits_of({"max_output_bytes": 5000}).max_output_bytes == 5000
 
 
@@ -845,7 +847,10 @@ def test_a_killed_supervisor_takes_the_command_with_it_and_is_reported_lost(env:
         result = handle.poll()
     os.close(out_fd)
     assert result is not None
-    assert result.incomplete == "supervisor_lost" and result.signal == signal.SIGKILL
+    assert result.incomplete == "supervisor_lost"
+    assert (
+        result.signal == signal.SIGKILL
+    )  # the gateway reports the supervisor's end; codeexec drops it
 
 
 def test_a_lost_supervisor_is_a_failed_result_without_a_command_exit_code(env: Env) -> None:
@@ -853,8 +858,18 @@ def test_a_lost_supervisor_is_a_failed_result_without_a_command_exit_code(env: E
         env.tmp, "import os, signal, time; os.kill(os.getppid(), signal.SIGKILL); time.sleep(60)"
     )
     result = run(env, env.plan_off(cmd))
-    assert result.kind == "ran" and result.exit_code is None and result.signal == "SIGKILL"
-    assert code_run_of(env.doc())["status"] == "failed"
+    assert result.kind == "ran" and result.exit_code is None and result.signal is None
+    doc = env.doc()
+    assert code_run_of(doc)["status"] == "failed"
+    assert doc["exit_code"] is None and doc["signal"] is None
+    assert env.logged == [("supervisor_lost", "the code run ended incomplete: supervisor_lost")]
+    assert list(env.run_dir.glob(".code-run-home-*")), "the private home is kept for retention"
+
+
+def test_a_clean_end_logs_nothing_and_removes_the_home(env: Env) -> None:
+    result = run(env, env.plan_off(script(env.tmp, "pass")))
+    assert result.exit_code == 0 and env.logged == []
+    assert not list(env.run_dir.glob(".code-run-home-*"))
 
 
 def test_a_killed_runner_takes_the_supervisor_and_the_command_with_it(env: Env) -> None:
@@ -966,29 +981,28 @@ def test_a_bwrap_error_after_the_child_pid_is_sandbox_failed(env: Env, fakebin: 
     assert not (env.run_dir / "code-run.txt").exists()
 
 
+def test_a_stopped_run_with_only_the_child_pid_counts_as_started(
+    env: Env, fakebin: FakeBin
+) -> None:
+    """A timeout kills bwrap before any exit-code line: the pid line alone says it started."""
+    cmd = script(env.tmp, "import time; time.sleep(300)")
+    plan = sandboxed(env, fakebin, cmd)
+    result = run(env, plan, config={"timeout": "1s"})
+    assert result.kind == "ran" and result.timed_out
+
+
+def test_a_sandboxed_run_with_an_exit_code_line_is_a_result_even_if_it_prints_bwrap(
+    env: Env, fakebin: FakeBin
+) -> None:
+    cmd = script(env.tmp, 'import sys; print("bwrap: not an error"); sys.exit(1)')
+    result = run(env, sandboxed(env, fakebin, cmd))
+    assert result.kind == "ran" and result.exit_code == 1 and "bwrap: not an error" in result.output
+
+
 def test_a_command_that_exits_1_with_its_own_output_is_a_result(env: Env, fakebin: FakeBin) -> None:
     cmd = script(env.tmp, 'import sys; print("oops"); sys.exit(1)')
     result = run(env, sandboxed(env, fakebin, cmd))
     assert result.kind == "ran" and result.exit_code == 1 and "oops" in result.output
-
-
-def test_a_process_group_leader_cannot_be_the_sandbox_process(env: Env, fakebin: FakeBin) -> None:
-    """The fake's ``--new-session`` does ``setsid()`` and fails (EPERM) for a group leader, so a
-    regression to ``start_new_session=True`` for a sandboxed command fails here."""
-    plan = sandboxed(env, fakebin, script(env.tmp, "pass"))
-    assert plan.argv is not None
-    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
-    proc = subprocess.Popen(
-        plan.argv,
-        env=plan.env,
-        stdout=out_fd,
-        stderr=out_fd,
-        start_new_session=True,
-        pass_fds=plan.pass_fds,
-    )
-    assert proc.wait(timeout=30) == 1
-    os.close(out_fd)
-    assert "setsid: Operation not permitted" in (env.tmp / "out").read_text()
 
 
 def test_a_process_holding_the_throwaway_is_never_signaled_without_a_sandbox(env: Env) -> None:

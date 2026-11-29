@@ -27,13 +27,13 @@ scenario (``scenario["bwrap"]``, set with ``FakeBin.install_bwrap``) knows:
 * ``exit``: the exit code of a command that is not ``true``,
 * ``execute``: really run the command (see ``_execute``; ``ignore_term`` too). Without it the
   command is never run. Either way ``--json-status-fd`` gets ``{"child-pid": n}`` first and
-  ``{"exit-code": n}`` last (the command's exit code; not written when the fake dies by a signal),
+  ``{"exit-code": n}`` last, only after the command was launched (as upstream, which writes it just
+  before the exec; never written when the fake dies by a signal or for ``fail_after_pid``),
 * ``fail_after_pid``: a message; after the child-pid line the run prints ``bwrap: <message>`` on
-  stderr and exits 1 (a mount, ``chdir`` or ``exec`` failure after the clone).
+  stderr and exits 1, with no exit-code line (a mount, ``chdir`` or ``exec`` failure after the
+  clone).
 
-``--new-session`` calls ``setsid()`` as the real program does: a caller that made the fake a
-process group leader (``start_new_session=True``) gets ``bwrap: setsid: Operation not permitted``
-and exit 1. SIGTERM, SIGINT and SIGHUP end the fake by that signal (as a real ``bwrap`` without a
+SIGTERM, SIGINT and SIGHUP end the fake by that signal (as a real ``bwrap`` without a
 handler dies), not by an exit code; ``ignore_term`` still ignores SIGTERM.
 
 ``check_fds`` (the default for a run) makes ``--*-fd`` flags fail with EBADF when the descriptor
@@ -330,11 +330,6 @@ def main(argv: list[str]) -> None:
             )
         if parsed.command == ["true"]:
             call.finish(Out(exit=0))
-        if "--new-session" in flags:  # the real program: setsid() fails for a group leader
-            try:
-                os.setsid()
-            except OSError as exc:
-                call.finish(Out(exit=1, stderr=f"bwrap: setsid: {os.strerror(exc.errno or 0)}"))
         status = [int(args[0]) for flag, args in parsed.ops if flag == "--json-status-fd"]
         fd = status[-1] if status else None
         if config.get("execute"):
@@ -345,7 +340,7 @@ def main(argv: list[str]) -> None:
         message = config.get("fail_after_pid")
         if message is not None:
             code = 1
-        if fd is not None:
+        elif fd is not None:  # the command was launched: upstream reports its exit just then
             _status(fd, {"exit-code": code})
         call.finish(Out(exit=code, stderr=f"bwrap: {message}" if message is not None else ""))
     except SystemExit:

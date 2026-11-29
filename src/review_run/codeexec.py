@@ -23,15 +23,19 @@ This executes untrusted code, so every path fails closed:
   runs); a later poll whose ``statvfs`` fails is skipped.
 * ``bwrap --json-status-fd`` tells whether the command ever started: a ``bwrap`` that ends without
   reporting a child is ``skipped(sandbox_failed)`` and its output is dropped (it holds host text).
-  The status is a hint only; the command can reach the descriptor but gains nothing by forging it.
-  A ``bwrap`` error (``bwrap: ...`` as the first output, exit 1) after the child's pid line is the
-  same ``skipped(sandbox_failed)``.
+  The child's pid line (written right after the clone) only means the clone happened; bwrap writes
+  ``{"exit-code": n}`` only after its setup finished and just before it execs, so that line is
+  what proves the command ran. A sandboxed run with the child but neither that line nor a stop
+  of ours (timeout, output cap, free-space or inode loss) is the same ``skipped(sandbox_failed)``;
+  with a stop the pid line alone counts as started. bwrap closes the status descriptor in the
+  cloned child, so the command cannot forge either line.
 * A non-zero exit, a signal, a timeout or truncation is a result, never an error. A signal or an
   error in the monitor ends the command first (SIGTERM, SIGKILL after the same grace, as on a
   timeout) and then propagates; the start of the command and the entry into the monitor are one
   section a signal cannot cut, so the command is never left running.
 * A supervisor that ended without its final status, or left descendants it could not end, is a
-  ``failed`` result without the command's own exit code (the command dies with its supervisor).
+  ``failed`` result with neither an exit code nor a signal (the supervisor's own end is not the
+  command's) and one log record; the private home is then kept (descendants may still run).
 
 The output is sanitized and redacted here (``sanitizer``) and stored as ``code-run.txt`` with
 ``code-run.json``. TODO(#35): the output descriptor and the final file formats.
@@ -79,9 +83,10 @@ LIMITS: Final = (
     ("nproc", resource.RLIMIT_NPROC, 2000),
 )
 PRLIMIT_PATHS: Final = ("/usr/bin/prlimit", "/bin/prlimit")
-#: The most output the runner holds in memory: the ``RLIMIT_FSIZE`` bound, whatever
-#: ``max_output_bytes`` says.
-MAX_OUTPUT_CEILING: Final = 256 * 1024 * 1024
+#: The most output the runner holds in memory, whatever ``max_output_bytes`` says: the
+#: sanitizer expands a control byte up to 8 times and runs unbudgeted over it. Smaller than
+#: ``RLIMIT_FSIZE`` (a per-file overshoot bound).
+MAX_OUTPUT_CEILING: Final = 32 * 1024 * 1024
 
 
 def limit_options(
@@ -145,6 +150,7 @@ def limits_of(config: Mapping[str, Any]) -> Limits:
 @dataclass
 class Outcome:
     started: bool  # the command was started (always true unsandboxed)
+    ran: bool  # bwrap reported the exec (its exit-code line; always true unsandboxed)
     exit: gateway.CommandExit | None
     stop_reason: str | None  # "timeout", "output", "workspace" or "inodes": why we ended it
     size: int  # bytes in the output file at the end
@@ -174,6 +180,12 @@ def _read_status(fd: int, buf: bytes) -> bytes:
 
 def _child_seen(buf: bytes) -> bool:
     return b'"child-pid"' in buf
+
+
+def _exit_seen(buf: bytes) -> bool:
+    """bwrap's ``{"exit-code": n}`` line: written only after its setup finished, just before the
+    exec of the command."""
+    return b'"exit-code"' in buf
 
 
 def monitor(
@@ -233,10 +245,10 @@ def monitor(
                 result = handle.stop(limits.grace)
                 break
             sleep(limits.poll)
-        if status_fd is not None and not started:  # the last words of bwrap
+        if status_fd is not None:  # the last words of bwrap
             seen = _read_status(status_fd, seen)
-            started = _child_seen(seen)
-            if started:
+            if not started and _child_seen(seen):
+                started = True
                 on_started()
     except BaseException as exc:
         section.close()
@@ -248,6 +260,7 @@ def monitor(
         raise
     return Outcome(
         started,
+        status_fd is None or _exit_seen(seen),
         result,
         reason,
         os.fstat(out_fd).st_size,
@@ -367,6 +380,7 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
     out_fd = _open_output(ctx.run_dir)
     status_r = status_w = -1
     home: list[Path] = []
+    kept = False  # an incomplete end leaves the private home for retention
 
     def start() -> gateway.CommandHandle:
         nonlocal status_w
@@ -418,9 +432,11 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
             return CodeRunInput.skipped(failed.reason)
         if not outcome.started or outcome.exit is None:
             return CodeRunInput.skipped("sandbox_failed")  # bwrap ended before the command
+        if not outcome.ran and outcome.stop_reason is None:
+            # the child was made but bwrap never reached the exec (a mount, chdir or exec failure)
+            return CodeRunInput.skipped("sandbox_failed")
         raw = _read_output(out_fd, outcome.size, limits.max_output_bytes + _slack(values))
-        if sandboxed and outcome.exit.code == 1 and raw.startswith(b"bwrap: "):
-            return CodeRunInput.skipped("sandbox_failed")  # bwrap failed after it made the child
+        kept = outcome.exit.incomplete is not None
         return _finish(ctx, plan, limits, outcome, raw, values)
     finally:
         for fd in (out_fd, status_r, status_w):
@@ -429,8 +445,9 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
                     os.close(fd)
                 except OSError:
                     pass
-        for path in home:
-            shutil.rmtree(path, ignore_errors=True)
+        if not kept:
+            for path in home:
+                shutil.rmtree(path, ignore_errors=True)
 
 
 def _common_prefix(a: str, b: str) -> int:
@@ -475,9 +492,15 @@ def _finish(
 ) -> CodeRunInput:
     assert outcome.exit is not None
     cap = limits.max_output_bytes
-    # An incomplete end (supervisor lost, descendants leaked) is no clean command result.
-    exit_code = None if outcome.exit.incomplete else outcome.exit.code
-    sig = None if outcome.exit.signal is None else signal_name(outcome.exit.signal)
+    # An incomplete end (supervisor lost, descendants leaked) is no clean command result: neither
+    # an exit code nor a signal (a lost supervisor's own signal is not the command's).
+    # todo(#35): record incomplete (supervisor_lost|leaked) as a closed field in code-run.json and
+    # a trusted line in the prompt; until then it is only logged.
+    incomplete = outcome.exit.incomplete
+    if incomplete is not None:
+        ctx.log(incomplete, f"the code run ended incomplete: {incomplete}")
+    exit_code = None if incomplete else outcome.exit.code
+    sig = None if incomplete or outcome.exit.signal is None else signal_name(outcome.exit.signal)
     timed_out = outcome.stop_reason == "timeout"
     truncated = outcome.size > cap
     text = output_text(raw, cap, values)

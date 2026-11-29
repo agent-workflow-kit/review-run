@@ -59,6 +59,7 @@ class RunContext:
     sandbox: sandbox.SandboxPlan | None = None  # the profile; its descriptors close after the call
     host_env: Mapping[str, str] | None = None  # review-run's environment (for the redaction)
     started: Callable[[], None] = lambda: None  # call once, when the command is known to run
+    log: Callable[[str, str], None] = lambda code, message: None  # a closed code, a fixed line
 
 
 class CodeRunner(Protocol):
@@ -300,9 +301,12 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
                             code="sandbox_lowered",
                         )
 
+                def note(code: str, message: str) -> None:
+                    _note(deps, run.run_id, "warning", message, level="warn", code=code)
+
                 runner = deps.runner or _default_runner()
                 ctx = RunContext(
-                    made, config, deps.run_dir, run.run_id, plan, deps.host_env, started
+                    made, config, deps.run_dir, run.run_id, plan, deps.host_env, started, note
                 )
                 result = runner(ctx)
                 if result.kind == "ran":
