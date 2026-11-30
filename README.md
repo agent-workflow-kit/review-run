@@ -4,7 +4,7 @@ Run a review skill on a pull request and store the resulting review draft.
 
 ## Status
 
-Designed (interface 0.1.0-design); not yet implemented. The rules are in [`docs/interface.md`](docs/interface.md), the decisions in [`docs/design.md`](docs/design.md) and the staged plan in [`docs/plan.md`](docs/plan.md).
+Implemented in the 0.x series, including the code run. Commands: `run`, `resume`, `wait`, `list`, `show`, `reconcile`, `prune`, `cancel`, `cron`, `export`, `validate` and `label`. Not done yet: the live suite and the macOS checklist (issues #25, #31, #36, #42 to #44) and the 1.0 readiness review (#45), so it is not declared stable and the interface document is still headed 0.1.0-design. The rules are in [`docs/interface.md`](docs/interface.md), the decisions in [`docs/design.md`](docs/design.md) and the staged plan in [`docs/plan.md`](docs/plan.md).
 
 ## Layer
 
