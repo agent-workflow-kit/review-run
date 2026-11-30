@@ -14,6 +14,7 @@ import locale
 import os
 import signal
 import sys
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -27,6 +28,10 @@ DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 500
 DEFAULT_REFRESH_S = 5.0
 MIN_REFRESH_S = 1.0
+MAX_REFRESH_S = 86400.0  # one day: the largest interval; above it int(ms) overflows curses
+ESC_GRACE_MS = 25  # how long a lone Esc waits for a following byte (the ESCDELAY default)
+ESC_BURST_MAX = 1 << 16  # bytes of one Esc burst that are drained (a bound, never reached)
+SPURIOUS_MAX = 3  # consecutive early end-of-input reads before the terminal counts as gone
 
 # Key tokens: the only interface between the keyboard and the state machine.
 UP, DOWN, OPEN, BACK, NEXT, PREV, TOP, BOTTOM, REFRESH, QUIT, RESIZE = (
@@ -67,6 +72,7 @@ class Filters:
 class Page:
     runs: list[dict[str, Any]]
     next_cursor: str | None
+    skipped: int = 0  # unreadable (corrupt) rows left out of this page
 
 
 class Loader(Protocol):
@@ -78,7 +84,14 @@ class Loader(Protocol):
 class StoreLoader:
     """Reads the store only through ``Store.open_read_only``; nothing is created or migrated."""
 
-    def __init__(self, root: Any, filters: Filters, page_size: int) -> None:
+    def __init__(
+        self,
+        root: Any,
+        filters: Filters,
+        page_size: int,
+        clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
+    ) -> None:
+        self._clock = clock
         self._root = root
         self._filters = filters
         self._page_size = page_size
@@ -86,6 +99,7 @@ class StoreLoader:
     def page(self, cursor: str | None) -> Page:
         f = self._filters
         after = None if cursor is None else runs_mod.parse_cursor(cursor)
+        skipped: list[int] = []
         with Store.open_read_only(self._root) as store:
             result = runs_mod.list_runs(
                 store,
@@ -95,8 +109,10 @@ class StoreLoader:
                 since=f.since,
                 after=after,
                 limit=self._page_size,
+                now=self._clock(),  # a relative --since is re-evaluated on every read
+                on_corrupt=skipped.append,
             )
-        return Page(list(result["runs"]), result["next_cursor"])
+        return Page(list(result["runs"]), result["next_cursor"], sum(skipped))
 
     def run(self, run_id: str) -> dict[str, Any] | None:
         with Store.open_read_only(self._root) as store:
@@ -146,19 +162,28 @@ class Tui:
         self._clamp()
 
     def refresh(self) -> None:
-        """Re-read the current page (and the open run); a failure shows its closed code only."""
+        """Re-read the current page (and the open run); a failure shows its closed code only.
+
+        The page and the run are read into locals; the page is applied and the selection
+        re-anchored by run id even when the run's read fails (the failure is then shown)."""
         keep = self._selected_id()
         try:
-            self.page = self.loader.page(self.cursors[-1])
-            if self.detail_id is not None:
-                self.detail = self.loader.run(self.detail_id)
+            page = self.loader.page(self.cursors[-1])
         except ReviewRunError as err:
             self.error = err.code
             return
         except Exception:  # an unexpected read failure never ends the view
             self.error = "internal"
             return
+        self.page = page
         self.error = None
+        if self.detail_id is not None:
+            try:
+                self.detail = self.loader.run(self.detail_id)
+            except ReviewRunError as err:
+                self.error = err.code
+            except Exception:
+                self.error = "internal"
         if keep is not None:
             for i, obj in enumerate(self.page.runs):
                 if obj.get("run_id") == keep:
@@ -261,6 +286,8 @@ class Tui:
             _put(win, 0, 0, model.clip(head, width), self.bold)
             self._render_list(win, width, body - 1, now)
             footer = model.FOOTER_LIST
+            if self.page.skipped:
+                footer = f"{self.page.skipped} unreadable run(s) skipped  {footer}"
         else:
             _put(win, 0, 0, model.clip("review-run  run detail", width), self.bold)
             self._render_detail(win, width, body)
@@ -374,11 +401,35 @@ def check_terminal(stdin: Any, stdout: Any, env: Mapping[str, str]) -> None:
         raise _usage("tui needs a terminal type that curses can use (TERM is unset or dumb)")
 
 
+def _stdin_is_tty() -> bool:
+    try:
+        return os.isatty(sys.stdin.fileno())
+    except (ValueError, OSError, AttributeError):
+        return False
+
+
+def _escape_burst(stdscr: Any, interval_ms: int) -> bool:
+    """After an Esc: wait the short grace once and drain every byte that follows. ``True`` when
+    anything followed (the whole burst is dropped); ``False`` for a lone Esc. The blocking
+    timeout is restored either way."""
+    followed = False
+    try:
+        stdscr.timeout(ESC_GRACE_MS)
+        for _ in range(ESC_BURST_MAX):
+            if stdscr.getch() == -1:
+                break
+            followed = True
+    finally:
+        stdscr.timeout(interval_ms)
+    return followed
+
+
 def run_curses(
     tui: Tui,
     refresh_s: float,
     *,
     curses_mod: Any | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> int:
     """Own the terminal until the user quits. The terminal is restored on every way out."""
     if curses_mod is None:
@@ -405,14 +456,31 @@ def run_curses(
         except curses.error:
             pass
         tui.reverse, tui.bold = curses.A_REVERSE, curses.A_BOLD
-        stdscr.timeout(int(refresh_s * 1000) if refresh_s > 0 else -1)
+        refresh_s = min(refresh_s, MAX_REFRESH_S)
+        interval_ms = int(refresh_s * 1000) if refresh_s > 0 else -1
+        stdscr.timeout(interval_ms)
         running = True
+        spurious = 0
         while running:
             tui.render(stdscr)
+            started = monotonic()
             got = stdscr.getch()
-            if got == -1:  # no key for the refresh interval
-                tui.refresh()
+            if got == -1:
+                # A real timeout: the refresh interval elapsed. Anything earlier (or any -1 with
+                # the refresh off) is end of input: the terminal is going away.
+                if refresh_s > 0 and monotonic() - started >= refresh_s / 2:
+                    spurious = 0
+                    tui.refresh()
+                    continue
+                spurious += 1
+                if spurious >= SPURIOUS_MAX or not _stdin_is_tty():
+                    code = int(ExitCode.SIGINT)  # as for SIGHUP: exit 130
+                    break
                 continue
+            spurious = 0
+            if got == 27:
+                if _escape_burst(stdscr, interval_ms):
+                    continue  # Esc followed by bytes (Alt+key, a paste, a slow arrow): ignored
             token = key_token(got, curses)
             if token is not None and token != RESIZE:
                 running = tui.handle(token)

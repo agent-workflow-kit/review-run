@@ -157,6 +157,10 @@ def session() -> Iterator[type[Session]]:
         yield Tracked
     finally:
         for s in opened:
+            if s.proc.poll() is None:  # a failed wait must not leave the child spinning
+                s.proc.kill()  # the exact Popen pid
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    s.proc.wait(timeout=10)
             s.close()
 
 
@@ -303,6 +307,32 @@ def test_sighup_and_sigint_restore_the_terminal_and_exit_130(
         s.proc.send_signal(sig)
         assert s.finish() == 130
         assert b"\x1b[?1049l" in s.screen.raw
+
+
+def test_alt_j_in_the_detail_is_ignored_not_back(root: Path, session: type[Session]) -> None:
+    populate(root)
+    s = session(["tui", "--refresh", "0"])
+    s.wait_for("page 1")
+    s.send(b"\r")
+    s.wait_for("esc back")
+    s.send(b"\x1bj")  # Alt+j arrives as ESC j
+    time.sleep(0.5)
+    s.pump(0.2)
+    assert "run detail" in s.screen.text()
+    s.send(b"\x1b")  # a lone Esc is still back
+    s.wait_until(lambda sc: "run detail" not in sc.text())
+    s.send(b"q")
+    assert s.finish() == 0
+
+
+def test_a_terminal_that_goes_away_ends_the_view_with_130(
+    root: Path, session: type[Session]
+) -> None:
+    populate(root)
+    s = session(["tui", "--refresh", "0"])
+    s.wait_for("page 1")
+    s.close()  # the master side goes away
+    assert s.proc.wait(timeout=15) == 130
 
 
 def test_a_missing_store_exits_23_without_drawing_or_creating_anything(

@@ -33,7 +33,7 @@ from .reconcile import reconcile as reconcile_state
 from .resume import ResumeOptions, resume_run
 from .runner import Interrupted, Options, run_review
 from .store import Store, default_state_root
-from .tui import DEFAULT_PAGE_SIZE, DEFAULT_REFRESH_S, MAX_PAGE_SIZE, MIN_REFRESH_S
+from .tui import DEFAULT_PAGE_SIZE, DEFAULT_REFRESH_S, MAX_PAGE_SIZE, MAX_REFRESH_S, MIN_REFRESH_S
 from .validate import validate as validate_environment
 from .waiting import Clock, refresh_for_show, show_refreshed, wait_run
 
@@ -244,6 +244,8 @@ def _refresh(text: str) -> float:
         raise argparse.ArgumentTypeError("not a valid duration") from None
     if seconds != 0 and seconds < MIN_REFRESH_S:
         raise argparse.ArgumentTypeError("a refresh interval is 0 or at least 1s")
+    if seconds > MAX_REFRESH_S:
+        raise argparse.ArgumentTypeError("a refresh interval is at most 1d")
     return seconds
 
 

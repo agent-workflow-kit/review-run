@@ -38,7 +38,7 @@ review-run validate [--json]
 review-run tui [--state S] [--repo ID] [--label k[=v]] [--since T] [--page-size N] [--refresh D]
 ```
 
-Exit codes: 0 done, 1 internal error, 2 usage error, 10 not found, 11 vetoed, 12 failed outside the session, 13 escalated, 14 to 18 the session's outcome (passed through from agent-spawn), 20 refused, 21 ambiguous, 22 the session finished but its artifact is missing or invalid, 23 `list --read-only` or `tui` found no store to read, 130 and 143 interrupted. Everything else is in `docs/interface.md`.
+Exit codes: 0 done, 1 internal error, 2 usage error, 10 not found, 11 vetoed, 12 failed outside the session, 13 escalated, 14 to 18 the session's outcome (passed through from agent-spawn), 20 refused, 21 ambiguous, 22 the session finished but its artifact is missing or invalid, 23 `list --read-only` or `tui` found no store to read, 130 and 143 interrupted (130 also when `tui`'s terminal goes away; `tui --refresh` is 0 or 1s to 1d). Everything else is in `docs/interface.md`.
 
 ## Dependencies
 

@@ -29,18 +29,26 @@ class FakeLoader:
         self.calls: list[Any] = []
         self.fail: ReviewRunError | Exception | None = None
         self.gone: set[str] = set()
+        self.front = 0  # runs inserted in front of the list (ids continue downward)
+        self.fail_run: ReviewRunError | Exception | None = None
+        self.fail_page_at: str | None = None
 
     def page(self, cursor: str | None) -> tui.Page:
         self.calls.append(("page", cursor))
-        if self.fail:
-            raise self.fail
+        if self.fail or (self.fail_page_at is not None and cursor == self.fail_page_at):
+            raise self.fail or ReviewRunError("unavailable", "x", reason="store_absent")
         start = 0 if cursor is None else int(cursor)
         stop = min(start + self.page_size, self.total)
-        runs = [run(run_id=rid(i), pr=f"h/o/r#{i}") for i in range(start, stop)]
+        ids = [rid(i) for i in range(start, stop)]
+        if self.front and cursor is None:
+            ids = [f"rr-new{k:05d}" for k in range(self.front)] + ids[: self.page_size - self.front]
+        runs = [run(run_id=i, pr=f"h/o/r#{n}") for n, i in enumerate(ids)]
         return tui.Page(runs, str(stop) if stop < self.total else None)
 
     def run(self, run_id: str) -> dict[str, Any] | None:
         self.calls.append(("run", run_id))
+        if self.fail_run:
+            raise self.fail_run
         if self.fail:
             raise self.fail
         return None if run_id in self.gone else run(run_id=run_id, state="done")
@@ -169,9 +177,81 @@ def test_refresh_keeps_the_selection_on_the_same_run() -> None:
     t, loader, _ = make(total=3, page_size=3)
     keys(t, tui.DOWN)
     assert t.page.runs[t.selected]["run_id"] == rid(1)
-    loader.total = 4  # a new run sorts in front? here: appended; the selection must not move
+    loader.total = 4
+    loader.front = 1  # a new run sorts in front: the selection follows the id, not the index
     keys(t, tui.REFRESH)
     assert t.page.runs[t.selected]["run_id"] == rid(1)
+    assert t.selected == 2
+
+
+def test_a_failed_detail_read_still_reanchors_the_selection_on_the_new_page() -> None:
+    t, loader, win = make(total=3, page_size=3)
+    keys(t, tui.DOWN, tui.OPEN)
+    assert t.detail_id == rid(1)
+    keys(t, tui.BACK)
+    keys(t, tui.OPEN)
+    loader.front = 1
+    loader.fail_run = ReviewRunError("unavailable", "x", reason="store_absent")
+    keys(t, tui.REFRESH)
+    assert t.error == "unavailable"
+    assert t.page.runs[0]["run_id"] == "rr-new00000"
+    assert t.page.runs[t.selected]["run_id"] == rid(1)
+
+
+def test_a_failed_refresh_of_page_two_keeps_the_last_good_page() -> None:
+    t, loader, win = make()
+    keys(t, tui.NEXT)
+    good = [r["run_id"] for r in t.page.runs]
+    loader.fail_page_at = t.cursors[-1]
+    keys(t, tui.REFRESH)
+    assert t.error == "unavailable"
+    assert [r["run_id"] for r in t.page.runs] == good
+    assert len(t.cursors) == 2
+    t.render(win)
+    assert "refresh failed (unavailable)" in win.text()[11]
+
+
+def test_a_relative_since_is_re_evaluated_on_every_read() -> None:
+    from review_run.store import NewRun, Store, default_state_root
+
+    root = default_state_root()
+    with Store.open(root) as s:
+        run_id = s.reserve_id()
+        s.create_run(NewRun(run_id, "h/o/r#1", "h/o/r", "a" * 40, "headless", "s"))
+        created = s.get_run(run_id).created_at  # type: ignore[union-attr]
+    base = dt.datetime.fromisoformat(created.replace("Z", "+00:00"))
+    now = [base + dt.timedelta(minutes=30)]
+    f = tui.Filters(since=dt.timedelta(hours=1))
+    loader = tui.StoreLoader(root, f, 10, clock=lambda: now[0])
+    assert len(loader.page(None).runs) == 1
+    now[0] = base + dt.timedelta(hours=3)
+    assert loader.page(None).runs == []
+
+
+def test_corrupt_rows_are_counted_and_noted_in_the_footer() -> None:
+    from review_run.store import NewRun, Store, default_state_root
+
+    root = default_state_root()
+    with Store.open(root) as s:
+        good = s.reserve_id()
+        s.create_run(NewRun(good, "h/o/r#1", "h/o/r", "a" * 40, "headless", "s"))
+        bad = s.reserve_id()
+        s.create_run(NewRun(bad, "h/o/r#2", "h/o/r", "a" * 40, "headless", "s"))
+        s._conn.execute("PRAGMA ignore_check_constraints = ON")
+        s._conn.execute("UPDATE runs SET created_at = ? WHERE run_id = ?", ("not a time", bad))
+        s._conn.execute("PRAGMA ignore_check_constraints = OFF")
+    page = tui.StoreLoader(root, tui.Filters(), 10).page(None)
+    assert [r["run_id"] for r in page.runs] == [good]
+    assert page.skipped == 1
+    t = tui.Tui(tui.StoreLoader(root, tui.Filters(), 10), clock=lambda: NOW)
+    t.load()
+    win = FakeWin()
+    t.render(win)
+    assert "1 unreadable run(s) skipped" in win.text()[11]
+    clean = tui.Tui(FakeLoader(), clock=lambda: NOW)
+    clean.load()
+    clean.render(win)
+    assert "unreadable" not in win.text()[11]
 
 
 def test_refresh_clamps_when_the_page_shrinks() -> None:
@@ -363,10 +443,13 @@ class _ScriptWin(FakeWin):
         return int(result)
 
 
-def drive(script: list[Any], refresh_s: float = 0, **kw: Any) -> tuple[int, FakeCurses, tui.Tui]:
+def drive(
+    script: list[Any], refresh_s: float = 0, *, monotonic: Any = None, **kw: Any
+) -> tuple[int, FakeCurses, tui.Tui]:
     fake = FakeCurses(script, **kw)
     t, _, _ = make()
-    code = tui.run_curses(t, refresh_s, curses_mod=fake)
+    extra = {} if monotonic is None else {"monotonic": monotonic}
+    code = tui.run_curses(t, refresh_s, curses_mod=fake, **extra)
     return code, fake, t
 
 
@@ -379,11 +462,64 @@ def test_driver_quits_with_q_and_restores_the_terminal() -> None:
 
 
 def test_driver_refresh_interval_and_timeout_refreshes() -> None:
-    code, fake, t = drive([-1, -1, ord("q")], refresh_s=2.5)
+    ticks = iter(range(0, 1000, 10))
+    code, fake, t = drive([-1, -1, ord("q")], refresh_s=2.5, monotonic=lambda: next(ticks))
     assert code == 0
     assert fake.win.timeouts == [2500]
     pages = [c for c in t.loader.calls if c[0] == "page"]  # type: ignore[attr-defined]
     assert len(pages) == 1 + 2
+
+
+def test_a_terminal_that_went_away_ends_the_loop_with_130_instead_of_spinning() -> None:
+    code, fake, _ = drive([-1] * 50, refresh_s=5.0, monotonic=lambda: 0.0)
+    assert code == 130
+    assert fake.log[-1] == "endwin"
+    assert len(fake.script) > 40  # a few reads, not a spin
+
+
+def test_a_terminal_that_went_away_with_refresh_off_ends_with_130() -> None:
+    code, _, _ = drive([-1] * 50, refresh_s=0)
+    assert code == 130
+
+
+def test_a_real_timeout_after_the_interval_refreshes_and_keeps_going() -> None:
+    ticks = iter(range(0, 1000, 10))
+    script = [-1, -1, -1, -1, -1, -1, ord("q")]
+    code, _, t = drive(script, refresh_s=5.0, monotonic=lambda: next(ticks))
+    assert code == 0
+    assert len([c for c in t.loader.calls if c[0] == "page"]) == 1 + 6  # type: ignore[attr-defined]
+
+
+def test_the_refresh_interval_is_clamped_in_the_driver() -> None:
+    _, fake, _ = drive([ord("q")], refresh_s=10**12)
+    assert fake.win.timeouts == [86_400_000]
+
+
+def _detail_script(*burst: Any) -> list[Any]:
+    return [ord("\n"), *burst, ord("q")]
+
+
+def test_a_lone_escape_is_back() -> None:
+    _, _, t = drive(_detail_script(27, -1))
+    assert t.detail_id is None
+
+
+def test_alt_j_is_ignored_not_back() -> None:
+    _, _, t = drive(_detail_script(27, ord("j"), -1))
+    assert t.detail_id is not None
+
+
+def test_a_bracketed_paste_is_ignored_whole() -> None:
+    paste = [27, *map(ord, "[200~hi"), 27, *map(ord, "[201~"), -1]
+    _, _, t = drive(_detail_script(*paste))
+    assert t.detail_id is not None
+    assert t.scroll == 0
+
+
+def test_escape_restores_the_blocking_timeout_after_the_burst() -> None:
+    _, fake, _ = drive(_detail_script(27, ord("j"), -1), refresh_s=2.5)
+    assert fake.win.timeouts[0] == 2500
+    assert fake.win.timeouts[-1] == 2500
 
 
 def test_driver_ignores_unknown_keys_and_handles_resize() -> None:

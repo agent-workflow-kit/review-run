@@ -93,6 +93,10 @@ def test_json_is_a_usage_error(terminal: list[Any], capsys: pytest.CaptureFixtur
         ["--refresh", "500ms"],
         ["--refresh", "fast"],
         ["--refresh", "-1s"],
+        ["--refresh", "2d"],
+        ["--refresh", "30d"],
+        ["--limit", "5"],
+        ["--head", "a" * 40],
         ["--since", "yesterday"],
         ["--state", "bogus"],
         ["--dry-run"],
@@ -179,6 +183,14 @@ def test_a_readable_store_starts_the_view_and_changes_nothing(
     assert t.filters_text == "state=running"
     assert snapshot(root) == before
     assert not list(root.glob("state.db-*"))
+
+
+def test_one_day_is_the_largest_refresh(
+    root: Path, terminal: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    populate(root)
+    assert run_cli(capsys, "tui", "--refresh", "1d").code == 0
+    assert terminal[0][1] == 86400.0
 
 
 def test_defaults(root: Path, terminal: list[Any], capsys: pytest.CaptureFixture[str]) -> None:
