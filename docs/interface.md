@@ -325,7 +325,7 @@ One table gives, for every reason, the run's state, the exit code, what `--json`
 | `tool_missing`, `tool_too_old`, `no_tmux`, `schema_newer`, `state_unsafe`, `plugin_changed` | none | 12 | envelope (`code: failed`) | no |
 | (no reason) `cron`: a crontab over 1 MiB, with a NUL byte, or that the block would push over 1 MiB | none | 12 | envelope (`code: failed`, no reason) | no |
 | (`code: usage`, no reason) `cron`: `details.kind` `malformed_crontab` or `unsafe_value` | none | 2 | envelope (`code: usage`, `details.kind`) | no |
-| `store_absent`, `store_older`, `store_newer` | none | 23 | envelope (`code: unavailable`; `details.found` and `details.known` for the last two); only `list --read-only` | no (`store_older`: after any ordinary command migrates the store) |
+| `store_absent`, `store_older`, `store_newer` | none | 23 | envelope (`code: unavailable`; `details.found` and `details.known` for the last two); only `list --read-only` and `tui` | no (`store_older`: after any ordinary command migrates the store) |
 | `lower_failed` | none | 12 | envelope (`code: failed`, `tool`, `lower_code`; from `cron`, which has no sibling, neither is set); the run, if any, is unchanged | when the lower `details.retryable` is true |
 | `wait_timeout` | none | 12 | envelope (`code: failed`, `details.retryable: true`); the run is unchanged | yes |
 | `previous_mismatch`, `previous_not_done`, `skill_not_found`, `label_reserved`, `too_many_labels`, `pr_too_long` | none | 2 | envelope (`code: usage`) | no |
@@ -444,10 +444,10 @@ Its output has `stuck_teardowns`, the count of runs whose teardown failed 5 time
 | 20 | refused (`not_open`, `unknown_host`, `live`, `not_escalated`, `run_terminal`, `lower_refused` (a sibling's refusal)); found before any run record exists or on a run that is not in the right state |
 | 21 | ambiguous run prefix |
 | 22 | the session finished but its artifact is missing or invalid (`artifact_missing`, `artifact_mismatch`, `artifact_invalid`, `skill_missing`, `implicit_done`) |
-| 23 | `list --read-only` found no store to read (`store_absent`, `store_older`, `store_newer`); nothing was created or changed |
+| 23 | `list --read-only` or `tui` found no store to read (`store_absent`, `store_older`, `store_newer`); nothing was created or changed |
 | 130, 143 | interrupted (SIGINT or SIGHUP: 130; SIGTERM: 143); also a run that ended `canceled` (its stored exit code) |
 
-Exits 22 and 23 are review-run's tool-specific codes: 22 belongs to a run's outcome (agent-spawn's wait timeout code 22 is not passed through: a session never times out as a wait), 23 only to `list --read-only` without a readable store. A `failed` run's `show` always reports its `reason` and the `exit_code` it ended with. `run --dry-run` exits 0 and prints `would_exit`.
+Exits 22 and 23 are review-run's tool-specific codes: 22 belongs to a run's outcome (agent-spawn's wait timeout code 22 is not passed through: a session never times out as a wait), 23 only to `list --read-only` and `tui` without a readable store. A `failed` run's `show` always reports its `reason` and the `exit_code` it ended with. `run --dry-run` exits 0 and prints `would_exit`.
 
 ## Output by exit code
 
@@ -544,7 +544,39 @@ Labels are set at `run` (`--label k=v`, repeatable), stored as a multiset on the
 
 ## TUI
 
-None in v1. `list` and `show` give the same information.
+`review-run tui [--state S]... [--repo <id>] [--label k[=v]]... [--since <time>] [--page-size N] [--refresh <dur>] [--config PATH]` is a read-only terminal view of the runs: the same data as `list` and `show --no-refresh`, nothing else. It is additive: it changes no other command, the review-draft contract, `meta.review_run`, the exit codes or the run states. Decision record: D-43.
+
+**Read-only.** `tui` reads the store exactly as `list --read-only` does ([`list`](#list), `--read-only`): `state.db` is opened `mode=ro` (and `immutable=1` when no `-wal` or `-shm` exists), and it never creates, migrates, chmods or locks anything, writes no audit or log record, refreshes no run (it reads what `show --no-refresh` would print), starts no process and calls no sibling tool. There is no key that changes a run (no cancel, resume or label action in v1; they are 1.x work). `--json`, `--dry-run`, `--actor`, `--decision-id` and `--hook` are not accepted (usage error, exit 2): the view is interactive and has no machine output, so there is no schema. `--quiet` and `--verbose` are accepted and ignored.
+
+**Flags.** `--state`, `--repo`, `--label` (at most 50 distinct) and `--since` mean what they mean for `list` and are applied to every page; `--since` must be absolute RFC 3339 or a duration, and a duration is re-evaluated on every read. `--page-size N` is the number of runs read per page, 1 to 500, default 50 (the memory bound: the view holds one page of run objects, plus one cursor per page visited, at most 64 bytes each). `--refresh <dur>` re-reads the current page (and the open run) when no key was pressed for that long: a duration of at least `1s`, default `5s`; `0` turns the automatic refresh off (the `r` key still refreshes). `--config` only validates the config as `list` does (`config_invalid`, exit 2).
+
+**Terminal.** `tui` needs stdin and stdout to be terminals and a terminal type curses can initialise (not `dumb`, not unknown); otherwise it prints one usage error and exits 2 before anything is read from the store or drawn (`--json` does not apply). It uses the Python standard library `curses` only. Colors are never required: the view uses reverse video for the selection and the bold attribute for headers, nothing else, so `NO_COLOR` needs no special case. The text is drawn in the terminal's UTF-8 encoding with replacement; a window too small to show a row (fewer than 20 columns or 3 lines) shows the line `terminal too small` until it is resized. A resize redraws; a column that does not fit is dropped from the right.
+
+**Run list.** One row per run, newest first (the order of `list`): `ID`, `STATE`, `AGE` (since `created_at`), `UPD` (since `updated_at`), `PR` and `LABELS` (`k=v` pairs, comma separated), the last two sharing the remaining width (columns are dropped from the right while the width is too small). Ages are one number and a unit (`s`, `m`, `h`, `d`, `y`; `now` under a second; `?` for an unreadable or future time). A header line names the filters, the page number and the row count; a footer line names the keys, and a failed refresh is shown there as `refresh failed (<code>)` (a closed code word) while the last good page stays on screen. An empty result shows `no runs`.
+
+**Paging.** The list pages with the cursor of [`list`](#list) (`next_cursor`, D-38): `n` (or PgDn) reads the page after the current one when `next_cursor` is set, `p` (or PgUp) returns to the previous page (the first page of the walk is page 1; the view remembers each page's start cursor). A refresh re-reads the current page with its own cursor, so the walk keeps its place, and the selection stays on the same run id when it is still on the page. The same guarantees as `list` apply (a pruned run disappears, no gap and no duplicate within a walk); `p` on page 1 and `n` on the last page do nothing.
+
+**Run detail.** Enter opens the selected run: the run object as `show --no-refresh` reads it, as labelled lines: the run id, PR, repo, state, phase, reason, exit code, mode, skill, the head sha (12 characters), `created_at`, `updated_at`, `escalated_at` and `finished_at` when set, the labels (one per line), the warning codes, the teardown status, and, when present, the artifact (size and the first 12 characters of its sha256, never the path or any content) and the summary counts (verdict, risk, severity counts, coverage status, code-run status and reason, skipped files, normalized count, head moved) and the failure's closed codes (tool, lower code, lower reason, retryable, the number of `errors`; never the pointers). It never shows the review text. The detail re-reads on refresh; a run that no longer exists (`prune`) shows `run no longer exists` and Esc returns. Long values wrap; `j`, `k` and the arrows scroll.
+
+**Keys.**
+
+| Key | List | Detail |
+|---|---|---|
+| `j`, Down | next row | scroll down |
+| `k`, Up | previous row | scroll up |
+| Enter, `l`, Right | open the run | |
+| Esc, `h`, Left | quit | back to the list |
+| `n`, PgDn | next page | scroll one screen down |
+| `p`, PgUp | previous page | scroll one screen up |
+| `g`, Home, `G`, End | first row, last row | top, bottom |
+| `r` | refresh now | refresh now |
+| `q` | quit | quit |
+
+Other keys, mouse events and bracketed-paste bytes are ignored. Quitting restores the terminal. SIGINT, SIGTERM and SIGHUP restore the terminal first, then exit 130, 143 and 130 ([Signals](#signals) codes; `tui` has no run and no cancellation to record).
+
+**Untrusted text.** Every string that comes from a run (labels, PR identifiers, repo names, skill names, warning words, failure codes) is passed through the [sanitizer](#sanitizer) (`sanitize_inline`) before it is laid out, so a control character, ESC, a bidirectional control or any other marked character is shown as its `<U+XXXX>` marker and no byte of it reaches the terminal; layout then measures display width (East Asian wide characters count 2, combining marks 0) and a final pass replaces any remaining control character with `?`. Escapes are never interpreted.
+
+**Exit codes.** 0: the user quit. 2: usage (an unknown or disallowed flag, a bad value, `config_invalid`, stdin or stdout not a terminal, a terminal curses cannot initialise). 23: no store to read (`store_absent`, `store_older`, `store_newer`, as for `list --read-only`; the envelope is printed on stderr in human form `review-run: unavailable: <reason>`), found before the screen is drawn. 12 for `state_unsafe` as for `list`. 1: an unexpected internal error (the terminal is restored first). 130 and 143: signals, as above. A refresh that fails after the first page was shown never ends the view: it is reported in the footer and retried at the next refresh.
 
 ## Slot contract
 

@@ -15,6 +15,7 @@ from typing import Any, NoReturn
 from . import __version__, dryrun, signals
 from . import hooks as hooks_mod
 from . import runs as runs_mod
+from . import tui as tui_mod
 from .audit import Caller, export_lines
 from .cancel import CancelOptions, cancel_run
 from .config import load_config
@@ -32,6 +33,7 @@ from .reconcile import reconcile as reconcile_state
 from .resume import ResumeOptions, resume_run
 from .runner import Interrupted, Options, run_review
 from .store import Store, default_state_root
+from .tui import DEFAULT_PAGE_SIZE, DEFAULT_REFRESH_S, MAX_PAGE_SIZE, MIN_REFRESH_S
 from .validate import validate as validate_environment
 from .waiting import Clock, refresh_for_show, show_refreshed, wait_run
 
@@ -218,6 +220,42 @@ def _register_list(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--read-only", action="store_true")
 
 
+def _since_checked(text: str) -> str:
+    """``tui --since``: validated now, kept as text (the header shows it; a duration is
+    re-evaluated at every read)."""
+    _since(text)
+    return text
+
+
+def _page_size(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("not an integer from 1 to 500") from None
+    if not 1 <= value <= MAX_PAGE_SIZE:
+        raise argparse.ArgumentTypeError("not an integer from 1 to 500")
+    return value
+
+
+def _refresh(text: str) -> float:
+    try:
+        seconds = parse_duration(text).total_seconds()
+    except DurationError:
+        raise argparse.ArgumentTypeError("not a valid duration") from None
+    if seconds != 0 and seconds < MIN_REFRESH_S:
+        raise argparse.ArgumentTypeError("a refresh interval is 0 or at least 1s")
+    return seconds
+
+
+def _register_tui(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--state", action="append", default=[], choices=STATES)
+    parser.add_argument("--repo")
+    parser.add_argument("--label", action="append", default=[], metavar="K[=V]")
+    parser.add_argument("--since", type=_since_checked, metavar="TIME")
+    parser.add_argument("--page-size", type=_page_size, default=DEFAULT_PAGE_SIZE, metavar="N")
+    parser.add_argument("--refresh", type=_refresh, default=DEFAULT_REFRESH_S, metavar="DUR")
+
+
 def _register_show(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("run")
     parser.add_argument("--no-refresh", action="store_true")
@@ -285,6 +323,7 @@ _COMMANDS: dict[str, tuple[str, Callable[[argparse.ArgumentParser], None]]] = {
     "wait": ("wait for a run", _register_wait),
     "list": ("list runs", _register_list),
     "show": ("show a run", _register_show),
+    "tui": ("browse runs in a read-only terminal view", _register_tui),
     "reconcile": ("repair state against reality", _register_reconcile),
     "prune": ("delete old terminal runs", _register_prune),
     "cancel": ("end a run without an answer", _register_cancel),
@@ -433,6 +472,24 @@ def _list(args: argparse.Namespace) -> int:
     else:
         _write_stdout(runs_mod.human_list(result["runs"], result["truncated"]))
     return 0
+
+
+def _tui(args: argparse.Namespace) -> int:
+    """``tui``: a read-only curses view (``tui.py``); no machine output."""
+    if args.json:
+        raise ReviewRunError(
+            "usage", "tui has no --json output", human_detail="tui has no --json output"
+        )
+    _validate_config(args)
+    filters = tui_mod.Filters(
+        states=tuple(dict.fromkeys(args.state)),
+        repo=args.repo,
+        labels=tuple(dict.fromkeys(args.label)),
+        since=None if args.since is None else parse_since(args.since),
+        since_text=args.since,
+    )
+    loader = tui_mod.StoreLoader(default_state_root(), filters, args.page_size)
+    return tui_mod.main_tui(loader=loader, filters=filters, refresh_s=args.refresh)
 
 
 def _refresh_failed(err: ReviewRunError) -> None:
@@ -594,6 +651,7 @@ _HANDLERS: dict[str, Handler] = {
     "wait": signals.guarded(_wait),
     "list": _list,
     "show": _show,
+    "tui": _tui,
     "reconcile": _reconcile,
     "prune": _prune,
     "cancel": _cancel,
