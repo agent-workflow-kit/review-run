@@ -59,10 +59,11 @@ from .coderun import (
 from .ending import Ender, run_inputs, valid_agent_id
 from .errors import MAX_DECISION_IDS, ReviewRunError
 from .finalize import Seams, finalize_session
-from .inputs import compose_prompt, fetch_and_manifest
+from .inputs import compose_prompt, fetch_and_manifest, fetch_comments
 from .keeper import RENEW_FAILURES_LIMIT, LeaseKeeper
 from .manifest import Manifest
 from .meta import production_seams
+from .pr_comments import CommentsInput, write_comments_record
 from .prefetch import PrefetchFailure, persist_prefetch
 from .preflight import RunPlan
 from .prompt import (
@@ -432,6 +433,17 @@ class _Flow(SessionFlow):
             return self.row()  # another process moved the row: its state stands
         if (ended := self.canceled_row()) is not None:
             return ended
+        comments: CommentsInput | None = None
+        try:
+            comments = fetch_comments(self.plan, self.settings)
+        except PrefetchFailure as exc:  # pr_comments: required, and the read failed
+            return self.end_failed(exc.reason, exc.exit_code, exc.failure())
+        if comments is not None:
+            write_comments_record(self.run_dir, comments)
+            for code in comments.warnings():
+                self.warn(code)
+            if (ended := self.canceled_row()) is not None:
+                return ended
         code_input: CodeRunInput | None = None
         if values.get("run_pr_code") is not None:
             ended = self.code_run_step(values["run_pr_code"])
@@ -448,6 +460,7 @@ class _Flow(SessionFlow):
             previous=previous,
             code_run=code_input,
             settings=self.settings,
+            comments=comments,
         )
         write_prompt_files(self.run_dir, files, manifest)
         return files, manifest

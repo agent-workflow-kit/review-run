@@ -83,6 +83,8 @@ WARNINGS = (
     "agent_mismatch",
     "tools_unexpected",
     "tools_unchecked",
+    "comments_unavailable",
+    "comments_incomplete",
 )
 _VERDICTS = ("approve", "comment", "request_changes")
 _RISKS = ("low", "medium", "high")

@@ -49,6 +49,12 @@ max_subagent_depth: 1
 # Ask the skill for nit-severity findings.
 nits: false
 
+# Provide the pull request's existing comments to the reviewer as untrusted input (off, on or
+# required). off reads nothing; on continues without them when they cannot be read (warning
+# comments_unavailable); required fails the run (prefetch_failed) in that case. Comments are
+# written by anyone who can comment, so this is off by default; `run --pr-comments` overrides it.
+pr_comments: "off"
+
 # An absolute path (~ is expanded) to a file you own, at most 64 KiB, placed in the prompt as
 # trusted instructions (never read from the repository).
 guidelines_file: null
@@ -84,7 +90,7 @@ hooks:
   post-escalate: []
 
 # Per-repo overrides, keyed by repo id (host/<full project path>). A repo may override skill,
-# plugin_dirs, model, timeout, max_turns, nits, guidelines_file, subagents, max_subagent_depth,
+# plugin_dirs, model, timeout, max_turns, nits, pr_comments, guidelines_file, subagents, max_subagent_depth,
 # limits (merged key by key), permission_profile, sandbox, setting_sources, env_allowlist and
 # run_pr_code. mode, retention, escalation_ttl, me and hooks are global only.
 repos: {}

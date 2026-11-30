@@ -9,6 +9,7 @@ from typing import Any, Final
 from .codeexec import MAX_OUTPUT_CEILING
 from .config_semantic import read_guidelines_file
 from .manifest import Manifest, build_manifest
+from .pr_comments import CommentsInput, pr_comments_mode, read_comments
 from .prefetch import Prefetch, PreviousReview, load_previous, prefetch
 from .preflight import RunPlan
 from .prompt import CodeRunInput, PromptFiles, build_prompt
@@ -56,6 +57,15 @@ def fetch_and_manifest(
     return fetched, manifest, previous
 
 
+def fetch_comments(plan: RunPlan, settings: RunSettings | None = None) -> CommentsInput | None:
+    """Run order step 5, last read: the PR's existing comments, only with ``pr_comments`` ``on`` or
+    ``required`` (``None`` for ``off``: nothing is read). Raises ``PrefetchFailure`` for a failed
+    read in ``required`` mode; a failed read in ``on`` mode is the input ``unavailable``."""
+    s = plan.settings if settings is None else settings
+    mode = pr_comments_mode(s)
+    return None if mode == "off" else read_comments(plan.facts.pr, mode)
+
+
 def compose_prompt(
     plan: RunPlan,
     *,
@@ -65,6 +75,7 @@ def compose_prompt(
     previous: PreviousReview | None,
     code_run: CodeRunInput | None = None,
     settings: RunSettings | None = None,
+    comments: CommentsInput | None = None,
 ) -> PromptFiles:
     """The prompt and its input files for ``plan`` (the guidelines file is read here)."""
     s = plan.settings if settings is None else settings
@@ -80,6 +91,7 @@ def compose_prompt(
         manifest=manifest,
         code_run=CodeRunInput.not_configured() if code_run is None else code_run,
         previous_review=None if previous is None else previous.review,
+        comments=comments,
         guidelines=guidelines,
         nits=bool(s.value("nits")),
         limits=run_limits(s),

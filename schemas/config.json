@@ -109,6 +109,16 @@
       "default": false,
       "description": "Ask the skill for nit-severity findings."
     },
+    "pr_comments": {
+      "type": "string",
+      "enum": [
+        "off",
+        "on",
+        "required"
+      ],
+      "default": "off",
+      "description": "Provide the PR's existing comments to the reviewer as untrusted input: off reads nothing; on reads them and continues without them when they cannot be read (warning comments_unavailable); required fails the run (prefetch_failed) when they cannot be read."
+    },
     "guidelines_file": {
       "type": [
         "string",
@@ -328,6 +338,15 @@
             "nits": {
               "type": "boolean",
               "description": "Ask the skill for nit-severity findings."
+            },
+            "pr_comments": {
+              "type": "string",
+              "enum": [
+                "off",
+                "on",
+                "required"
+              ],
+              "description": "Provide the PR's existing comments to the reviewer as untrusted input: off reads nothing; on reads them and continues without them when they cannot be read (warning comments_unavailable); required fails the run (prefetch_failed) when they cannot be read."
             },
             "guidelines_file": {
               "type": [

@@ -1,0 +1,35 @@
+{
+  "x-pinned-from": {
+    "sibling": "forgectl",
+    "version": "0.56.0",
+    "source": "schemas/cli/comments.json"
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "forgectl/cli/comments.json",
+  "title": "comments output",
+  "type": "object",
+  "properties": {
+    "pr": {
+      "$ref": "../defs.json#/$defs/pr"
+    },
+    "head_sha": {
+      "$ref": "../defs.json#/$defs/sha"
+    },
+    "threads": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/thread"
+      }
+    },
+    "complete": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "pr",
+    "head_sha",
+    "threads",
+    "complete"
+  ]
+}

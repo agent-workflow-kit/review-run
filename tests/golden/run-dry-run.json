@@ -86,6 +86,11 @@
       "origin": "default"
     },
     {
+      "key": "pr_comments",
+      "value": "off",
+      "origin": "default"
+    },
+    {
       "key": "run_pr_code",
       "value": null,
       "origin": "default"

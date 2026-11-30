@@ -181,6 +181,7 @@ def _register_run(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mode", choices=("headless", "interactive"))
     parser.add_argument("--label", action="append", default=[], metavar="K=V", help="repeatable")
     parser.add_argument("--previous", metavar="RUN")
+    parser.add_argument("--pr-comments", choices=("off", "on", "required"))
     _add_no_wait(parser)
     parser.add_argument("--model", metavar="M")
     parser.add_argument("--timeout", action=_TimeoutAction, default=None, metavar="DUR")
@@ -342,6 +343,7 @@ def _run_command(args: argparse.Namespace) -> int:
         mode=args.mode,
         labels=tuple(args.label),
         previous=args.previous,
+        pr_comments=args.pr_comments,
         model=args.model,
         timeout=args.timeout_text,
         actor=args.actor,
