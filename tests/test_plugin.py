@@ -327,6 +327,12 @@ def test_release_config_stamps_plugin_json() -> None:
     psr = project["tool"]["semantic_release"]
     assert "plugin/.claude-plugin/plugin.json:version" in psr["version_variables"]
     assert psr["version_toml"] == ["pyproject.toml:project.version"]
+    text = (PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+    shape = r'(?<![\w.-])"version"\s*:\s*"\d+\.\d+\.\d+"'
+    assert len(re.findall(shape, text)) == 1, (
+        'plugin.json must hold exactly one "version": "X.Y.Z" entry of the shape the '
+        "release tool rewrites; it skips the file silently otherwise"
+    )
 
 
 # -- the deny list stays in step with the interface ---------------------------------------------
