@@ -701,6 +701,7 @@ def test_no_blank_or_prose_line_in_any_file(world: World) -> None:
 
 
 def test_a_resume_never_reads_the_comments_again(world: World) -> None:
+    from tests.test_meta import artifact_text
     from tests.test_resume import do_resume, escalate
 
     world.config_text += "pr_comments: on\n"
@@ -708,5 +709,7 @@ def test_a_resume_never_reads_the_comments_again(world: World) -> None:
     escalate(world)
     before = len(comment_calls(world))
     assert before == 1
-    do_resume(world)
+    world.fb.use("agent-spawn", "resume_outcome", outcome="done", artifact_text=artifact_text())
+    run = do_resume(world)
+    assert (run.state, run.reason) == ("done", None), run.failure
     assert len(comment_calls(world)) == before

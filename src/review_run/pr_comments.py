@@ -6,8 +6,8 @@ attacker-controlled text of a pull request, so this module is built around three
 * the file is JSON lines: every string is sanitized, then quoted, so a line break inside a comment
   is escaped and no comment text can begin a line (a fence line, a trusted prompt line or a
   code-run result line cannot be forged);
-* every budget bounds both bytes and count (200 comments, 30 per author, 2 KiB per body, 64 KiB for
-  the file), and the walk stops at the first record that does not fit;
+* every budget bounds both bytes and count (200 comments, 30 per author, 2 KiB of marked text per
+  body, 64 KiB for the file), and the walk stops at the first record that does not fit;
 * nothing of a comment (text, author, path) leaves the input file: ``comments.json`` and the
   warnings hold counts and closed words only.
 
