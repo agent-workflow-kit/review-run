@@ -4,7 +4,7 @@ Run a review skill on a pull request and store the resulting review draft.
 
 ## Status
 
-Implemented in the 0.x series, including the code run. Commands: `run`, `resume`, `wait`, `list`, `show`, `reconcile`, `prune`, `cancel`, `cron`, `export`, `validate` and `label`. Not done yet: the live suite and the macOS checklist (issues #25, #31, #36, #42 to #44) and the 1.0 readiness review (#45), so it is not declared stable and the interface document is still headed 0.1.0-design. The rules are in [`docs/interface.md`](docs/interface.md), the decisions in [`docs/design.md`](docs/design.md) and the staged plan in [`docs/plan.md`](docs/plan.md).
+Implemented in the 0.x series, including the code run. Commands: `run`, `resume`, `wait`, `list`, `show`, `reconcile`, `prune`, `cancel`, `cron`, `export`, `validate`, `label` and `tui`. Not done yet: the live suite and the macOS checklist (issues #25, #31, #36, #42 to #44) and the 1.0 readiness review (#45), so it is not declared stable and the interface document is still headed 0.1.0-design. The rules are in [`docs/interface.md`](docs/interface.md), the decisions in [`docs/design.md`](docs/design.md) and the staged plan in [`docs/plan.md`](docs/plan.md).
 
 ## Layer
 
@@ -35,9 +35,10 @@ review-run prune [--older-than D] [--dry-run] [--json]
 review-run cron install|uninstall [--dry-run] [--json]
 review-run export [--log] [--since T]
 review-run validate [--json]
+review-run tui [--state S] [--repo ID] [--label k[=v]] [--since T] [--page-size N] [--refresh D]
 ```
 
-Exit codes: 0 done, 1 internal error, 2 usage error, 10 not found, 11 vetoed, 12 failed outside the session, 13 escalated, 14 to 18 the session's outcome (passed through from agent-spawn), 20 refused, 21 ambiguous, 22 the session finished but its artifact is missing or invalid, 23 `list --read-only` found no store to read, 130 and 143 interrupted. Everything else is in `docs/interface.md`.
+Exit codes: 0 done, 1 internal error, 2 usage error, 10 not found, 11 vetoed, 12 failed outside the session, 13 escalated, 14 to 18 the session's outcome (passed through from agent-spawn), 20 refused, 21 ambiguous, 22 the session finished but its artifact is missing or invalid, 23 `list --read-only` or `tui` found no store to read, 130 and 143 interrupted (130 also when `tui`'s terminal goes away; `tui --refresh` is 0 or 1s to 1d). Everything else is in `docs/interface.md`.
 
 ## Dependencies
 
