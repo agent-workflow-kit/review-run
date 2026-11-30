@@ -505,7 +505,11 @@ def _launch(call: Call, parsed: Parsed, *, resume: bool) -> Out:
                     return _as_error(20, "refused", "the agent is live", reason="live",
                                      agent_id=rec["agent_id"])  # fmt: skip
                 n = rec["run"] + 1
-                run = sess.new_run(n, plan, rec["settings"]["mode"], iso())
+                # ``resume --mode`` switches the agent's mode (a human answering an escalated
+                # headless run interactively); without it the mode of the last run is kept
+                mode = parsed.get("--mode") or rec["settings"]["mode"]
+                rec["settings"]["mode"] = mode
+                run = sess.new_run(n, plan, mode, iso())
                 rec["runs"].append(run)
                 rec["run"] = n
                 rec["status"] = "launching" if sess.is_pending(run) else "live"

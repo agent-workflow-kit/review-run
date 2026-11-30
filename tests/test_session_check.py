@@ -227,13 +227,26 @@ def test_the_variant_profile_compares_with_task_allowed(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "over",
-    [{"run": 2}, {"run": True}, {"run": "1"}, {"mode": "interactive"}, {"mode": None}],
+    [{"run": 2}, {"run": True}, {"run": "1"}, {"mode": None}, {"mode": "other"}],
 )
 def test_a_status_about_another_run_or_mode_is_internal(
     tmp_path: Path, over: dict[str, Any]
 ) -> None:
     with pytest.raises(FinalizeFailure) as info:
         evaluate(status(tmp_path, **over))
+    assert info.value.reason == "internal" and info.value.failure["tool"] == "claude-session"
+
+
+def test_an_interactive_status_of_a_run_stored_headless_is_unchecked(tmp_path: Path) -> None:
+    """A human answered the escalation with ``agent-spawn resume --mode interactive``."""
+    out = evaluate(status(tmp_path, "interactive"), mode="headless")
+    assert out.warnings == ("skill_unchecked", "tools_unchecked")
+    assert (out.skill_checked, out.tools_checked, out.tools_unexpected) == (False, False, None)
+
+
+def test_a_headless_status_of_a_run_stored_interactive_is_internal(tmp_path: Path) -> None:
+    with pytest.raises(FinalizeFailure) as info:
+        evaluate(status(tmp_path, "headless"), mode="interactive")
     assert info.value.reason == "internal" and info.value.failure["tool"] == "claude-session"
 
 

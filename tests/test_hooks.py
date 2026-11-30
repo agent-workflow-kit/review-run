@@ -7,12 +7,14 @@ import sys
 from typing import Any
 
 import pytest
+from jsonschema import ValidationError
 
 from review_run import gateway as gw
 from review_run import hooks
 from review_run.audit import Caller
 from review_run.errors import ReviewRunError
 from review_run.gateway import CallTimeout, CompletedRun, OutputTooLarge, ToolMissing
+from tests.conftest import validate_against
 from tests.fake_gateway import FakeGateway, ok
 
 MARKER = "UNTRUSTED-MARKER-7f3a"
@@ -268,6 +270,16 @@ def test_post_run_payload_for_failed_has_no_done_only_keys() -> None:
     )
     assert "verdict" not in p and "tools_checked" not in p
     assert p["reason"] == "canceled" and p["agent_id"] is None
+
+
+def test_post_run_payload_with_unchecked_tools_must_count_zero_unexpected() -> None:
+    validate_against("hooks/post-run.json", post_run(tools_checked=False, tools_unexpected=0))
+    with pytest.raises(ValueError):
+        post_run(tools_checked=False, tools_unexpected=5)
+    bad = {**post_run(tools_checked=False, tools_unexpected=0), "tools_unexpected": 5}
+    with pytest.raises(ValidationError):
+        validate_against("hooks/post-run.json", bad)
+    validate_against("hooks/post-run.json", post_run(tools_checked=True, tools_unexpected=5))
 
 
 def test_post_run_payload_refuses_inconsistent_values() -> None:

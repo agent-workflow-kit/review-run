@@ -273,6 +273,19 @@ def test_r11_an_invalid_session_check_ends_the_run_internal_once(world: World) -
     assert again is not None and again == world.only_run() and again.state == "failed"
 
 
+def test_r7_a_session_check_with_tools_checked_none_posts_false_and_zero(world: World) -> None:
+    out = world.tmp / "post-none.json"
+    cmd = f"import sys;open({str(out)!r},'w').write(sys.stdin.read())"
+
+    def none_check(ctx: fin.SessionContext) -> fin.SessionCheck:
+        return fin.SessionCheck(skill_checked=False, tools_checked=None, tools_unexpected=None)
+
+    run = world.run(seams=fin.Seams(none_check, ok_process), flag_hooks=(f"post-run={cmd}",))
+    assert (run.state, run.reason) == ("done", None), run.failure
+    payload = json.loads(out.read_text())
+    assert (payload["tools_checked"], payload["tools_unexpected"]) == (False, 0)
+
+
 def test_r11_a_payload_that_cannot_be_built_ends_the_run_internal_once(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
