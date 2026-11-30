@@ -1080,3 +1080,21 @@ def test_a_second_open_keeps_the_locks_the_first_connection_holds(tmp_path: Path
             pass
         assert child() == "held"
         conn.execute("ROLLBACK")
+
+
+def test_end_run_stores_the_labels_held_in_the_terminal_transaction(store: Store) -> None:
+    run_id = new_run(store, labels=("a=1",))
+    lease = run_lease(store, run_id)
+    fin = finalizing(store, run_id)
+    stale = {"labels": ["a=1"], "state": "done"}  # built from a row read before the change
+    with store.transaction() as conn:  # a label change commits between that read and end_run
+        conn.execute(
+            "INSERT INTO labels (run_id, position, key, value) VALUES (?, 1, 'b', '2')", (run_id,)
+        )
+    ev = NewEvent("ev-labels", "post-run", stale, ())
+    assert store.end_run(
+        run_id, fin, lease=lease, state="done", reason=None, exit_code=0, events=[ev]
+    )
+    (pending,) = store.pending_events(run_id)
+    assert pending["payload"]["labels"] == ["a=1", "b=2"]
+    assert pending["payload"]["state"] == "done"

@@ -160,6 +160,7 @@
         "unknown_host",
         "live",
         "not_escalated",
+        "run_terminal",
         "lower_refused"
       ],
       "description": "Exit 20 reasons; found before any run record exists or on a run in the wrong state."
@@ -170,6 +171,7 @@
         "unknown_host",
         "live",
         "not_escalated",
+        "run_terminal",
         "lower_refused",
         "tool_missing",
         "tool_too_old",
