@@ -236,6 +236,50 @@ def test_a_body_is_cut_to_two_kib_with_the_sanitizer_marker() -> None:
     assert "bytes omitted" in body and len(body.encode()) < 2048 + 64
 
 
+def test_a_body_of_exactly_two_kib_is_untouched_and_one_byte_more_is_cut() -> None:
+    for body_of in (lambda n: "x" * n, lambda n: "\u00e9" * (n // 2) + "x" * (n % 2)):
+        at = lines_of(pc.render(listing(thread(comment(body_of(2048)))), "on"))[1]["body"]
+        over = lines_of(pc.render(listing(thread(comment(body_of(2049)))), "on"))[1]["body"]
+        assert len(at.encode()) == 2048 and "bytes omitted" not in at
+        assert "bytes omitted" in over
+
+
+def fit_to_cap(body_of: Any) -> tuple[int, pc.CommentsInput]:
+    """The last comment's body length (bytes) that makes the file exactly 64 KiB, and the render."""
+    for n in range(2049):
+        out = pc.render(listing(capped_thread(body_of(n))), "on")
+        if out.file_bytes == pc.MAX_FILE_BYTES and out.omitted == 0:
+            return n, out
+    raise AssertionError("no body length lands on the cap")
+
+
+def capped_thread(last_body: str) -> ThreadEntry:
+    fixed = [comment("x" * 2000, f"user{i:02}") for i in range(31)]
+    return thread(*fixed, comment(last_body, "last"))
+
+
+@pytest.mark.parametrize(
+    "body_of",
+    [lambda n: "x" * n, lambda n: "\u00e9" * (n // 2) + "x" * (n % 2)],
+    ids=["ascii", "multibyte"],
+)
+def test_a_file_of_exactly_64_kib_is_kept_whole_and_one_byte_more_drops_the_record(
+    body_of: Any,
+) -> None:
+    n, out = fit_to_cap(body_of)
+    assert out.shown == 32 and out.omitted == 0
+    assert len(build(comments=out).inputs[-1].text.encode()) == pc.MAX_FILE_BYTES
+    more = pc.render(listing(capped_thread(body_of(n + 1))), "on")
+    assert (more.shown, more.omitted) == (31, 1)
+    assert len(build(comments=more).inputs[-1].text.encode()) == more.file_bytes
+
+
+def test_authors_are_compared_with_unicode_case_folding() -> None:
+    cs = [comment(f"c{i}", "\u00df" if i % 2 else "SS") for i in range(40)]
+    out = pc.render(listing(thread(*cs)), "on")
+    assert (out.shown, out.omitted) == (30, 10)
+
+
 def test_one_author_gets_at_most_thirty_comments_compared_case_insensitively() -> None:
     cs = [comment(f"c{i}", "Mallory" if i % 2 else "mallory") for i in range(100)]
     out = pc.render(listing(thread(*cs), thread(comment("other", "bob"))), "on")
@@ -654,3 +698,15 @@ def test_no_blank_or_prose_line_in_any_file(world: World) -> None:
     go(world)
     body = seen["inputs"]["pr-comments.txt"].split("\n")[1:-2]
     assert body and all(re.match(r"[{\[]", line) for line in body)
+
+
+def test_a_resume_never_reads_the_comments_again(world: World) -> None:
+    from tests.test_resume import do_resume, escalate
+
+    world.config_text += "pr_comments: on\n"
+    script(world, api_thread("gh:rt:A1", "one"))
+    escalate(world)
+    before = len(comment_calls(world))
+    assert before == 1
+    do_resume(world)
+    assert len(comment_calls(world)) == before
