@@ -126,7 +126,7 @@
     "tools_unexpected": {
       "type": "integer",
       "minimum": 0,
-      "description": "How many tools outside the pinned set the init list held; never their names. 0 when the tools were not checked."
+      "description": "How many tools outside the pinned set the init list held; never their names. Always 0 when tools_checked is false (the tools were not checked)."
     },
     "verdict": {
       "$ref": "../defs.json#/$defs/verdict"
@@ -222,6 +222,25 @@
           "tools_unexpected": false,
           "reason": {
             "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "tools_checked": {
+            "const": false
+          }
+        },
+        "required": [
+          "tools_checked"
+        ]
+      },
+      "then": {
+        "properties": {
+          "tools_unexpected": {
+            "const": 0
           }
         }
       }

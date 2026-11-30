@@ -14,7 +14,8 @@ of step 6):
   tool. Only the count is kept, never a name. A ``tools`` that is not a list means the comparison
   cannot be made (``tools_unchecked``);
 * an interactive run has no result file: the checks are not made (``skill_unchecked`` and
-  ``tools_unchecked``).
+  ``tools_unchecked``). That is decided by the mode the status reports, so a run stored headless
+  that a human resumed with ``--mode interactive`` is unchecked, not internal.
 
 Everything read from the result file is untrusted. Nothing of it (names, text, counts of other
 things) reaches an envelope, log, audit record or warning: the outputs are booleans, one count and
@@ -151,11 +152,15 @@ def evaluate(
         or not isinstance(run, Mapping)
         or type(run.get("run")) is not int  # noqa: E721
         or run.get("run") != awaited_run
-        or run.get("mode") != mode
     ):
         raise FinalizeFailure("internal", tool="claude-session")  # not about the awaited run
-    if mode == "interactive":
+    status_mode = run.get("mode")
+    # A run stored headless that a human answered with ``agent-spawn resume --mode interactive``
+    # is an interactive run now: the status says so and there is no result file to check.
+    if status_mode == "interactive":
         return UNCHECKED
+    if status_mode != mode:
+        raise FinalizeFailure("internal", tool="claude-session")  # not the awaited run's mode
     init = read_init(run.get("result_path"))
     if init is None or not has_skill(init, skill):
         raise FinalizeFailure("skill_missing")
