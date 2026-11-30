@@ -618,14 +618,15 @@ def test_audit_that_cannot_be_written_is_counted_stuck_after_five_passes(
         raise OSError("audit.jsonl is not writable")
 
     # the finalize pass itself must succeed: make only the reconcile outbox pass fail
-    monkeypatch.setattr(rc, "flush_outbox", boom)
-    monkeypatch.setattr(rc.hooks_mod, "deliver_pending", lambda *a, **k: [])
-    with Store.open(default_state_root()) as store:
-        store._conn.execute("UPDATE events SET audit_pending = 1 WHERE run_id = ?", (run_id,))  # noqa: SLF001
-    docs = [rec(cli) for _ in range(5)]
+    # a nested context: only these two patches end, never the fixtures' isolation and clock
+    with monkeypatch.context() as failing:
+        failing.setattr(rc, "flush_outbox", boom)
+        failing.setattr(rc.hooks_mod, "deliver_pending", lambda *a, **k: [])
+        with Store.open(default_state_root()) as store:
+            store._conn.execute("UPDATE events SET audit_pending = 1 WHERE run_id = ?", (run_id,))  # noqa: SLF001
+        docs = [rec(cli) for _ in range(5)]
     assert [d["stuck_audit"] for d in docs] == [0, 0, 0, 0, 1]
     assert docs[-1]["warnings"] == ["audit_stuck"]
-    monkeypatch.undo()
     final = rec(cli)
     assert final["stuck_audit"] == 0 and final["warnings"] == []
 
