@@ -1017,9 +1017,10 @@ def test_the_prompt_of_a_repo_without_run_pr_code_is_unchanged(
     real = dryrun.compose_prompt
 
     def spy(plan: Any, **kwargs: Any) -> Any:
-        kwargs.pop("code_run", None)  # what a caller passing no code_run would get
-        reference.append(real(plan, **kwargs).prompt)
-        return real(plan, **kwargs)
+        actual = real(plan, **kwargs)  # the dry run's own call, its own code_run included
+        bare = {k: v for k, v in kwargs.items() if k != "code_run"}
+        reference.append(real(plan, **bare).prompt)  # what a caller passing no code_run gets
+        return actual
 
     monkeypatch.setattr(dryrun, "compose_prompt", spy)
     _, prompt = _dry_prompt(world, cli, monkeypatch)
