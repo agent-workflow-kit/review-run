@@ -1019,3 +1019,84 @@ def test_a_process_holding_the_throwaway_is_never_signaled_without_a_sandbox(env
     finally:
         other.kill()  # the exact process this test started
         other.wait()
+
+
+_ENDED_BEFORE_THE_LOOK = """
+import os, subprocess, time
+class _Slow(subprocess.Popen):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        end = time.monotonic() + 10
+        while time.monotonic() < end:  # the command is long gone before the supervisor looks again
+            try:
+                with open("/proc/%d/stat" % self.pid, "rb") as f:
+                    if f.read().rsplit(b")", 1)[1].split()[0] == b"Z":
+                        break
+            except OSError:
+                break
+            time.sleep(0.01)
+subprocess.Popen = _Slow
+"""
+
+_STATUS_STOLEN = """
+import os, subprocess
+class _Stolen(subprocess.Popen):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        os.waitpid(self.pid, 0)  # the status is lost to the supervisor
+subprocess.Popen = _Stolen
+"""
+
+
+def run_patched_supervisor(
+    env: Env, cmd: list[str], prefix: str = "", *, sigchld_ignored: bool = False
+) -> dict[str, Any]:
+    """Run the supervisor (prefixed by test code) and read its status; it must finish by itself."""
+    source = gateway._COMMAND_SUPERVISOR  # pyright: ignore[reportPrivateUsage]
+    if prefix:
+        assert "subprocess.Popen(" in source, "the prefixes patch the spawn the supervisor makes"
+    r, w = os.pipe()
+    args = [sys.executable, "-I", "-c", prefix + source]
+    args += [str(w), "1", str(os.getpid()), "-", *cmd]
+
+    def ignore_sigchld() -> None:
+        signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+
+    proc = subprocess.Popen(
+        args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        pass_fds=(w,), start_new_session=True, cwd=str(env.work),
+        preexec_fn=ignore_sigchld if sigchld_ignored else None,
+    )  # fmt: skip
+    os.close(w)
+    try:
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            pytest.fail("the supervisor lost the command's status and never finished")
+        data = os.read(r, 4096)
+    finally:
+        os.close(r)
+        if proc.poll() is None:
+            proc.kill()  # the exact process this test started
+            proc.wait(timeout=5)
+    return json.loads(data)
+
+
+def test_a_command_that_ends_before_the_supervisor_looks_is_still_reported(env: Env) -> None:
+    """Issue #111: the supervisor must not lose the status of a command that exits right after the
+    spawn (a loaded machine descheduling the supervisor there). The status came from ``waitpid``
+    in its own loop; a dropped ``Popen`` object reaped the command first, so the loop never saw
+    it and spun forever. The wait for the zombie is injected after the spawn to force that."""
+    cmd = script(env.tmp, "import sys; sys.exit(7)")
+    assert run_patched_supervisor(env, cmd, _ENDED_BEFORE_THE_LOOK) == {"code": 7}
+
+
+def test_a_status_lost_to_the_supervisor_is_reported_as_127_not_a_hang(env: Env) -> None:
+    cmd = script(env.tmp, "import sys; sys.exit(7)")
+    assert run_patched_supervisor(env, cmd, _STATUS_STOLEN) == {"code": 127}
+
+
+def test_the_supervisor_sees_the_status_even_when_sigchld_was_ignored_on_entry(env: Env) -> None:
+    """SIG_IGN survives ``exec`` and makes the kernel reap children, losing their status."""
+    cmd = script(env.tmp, "import sys; sys.exit(7)")
+    assert run_patched_supervisor(env, cmd, sigchld_ignored=True) == {"code": 7}
