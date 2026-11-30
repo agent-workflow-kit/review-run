@@ -948,3 +948,137 @@ def test_the_leak_count_still_reads_leaks_without_side_files(world: World) -> No
     before = state_listing(root)
     assert peek_leaked_throwaway_count(root) == 5
     assert state_listing(root) == before
+
+
+def _dry_prompt(world: World, cli, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:  # type: ignore[no-untyped-def]
+    from review_run import dryrun
+
+    prompts: list[str] = []
+    real = dryrun.write_prompt_files
+
+    def spy(scratch: Path, files: Any, manifest: Any) -> None:
+        prompts.append(files.prompt)
+        real(scratch, files, manifest)
+
+    monkeypatch.setattr(dryrun, "write_prompt_files", spy)
+    res = cli("--json", "run", PR_URL, "--dry-run")
+    assert res.code == 0, res.err
+    assert len(prompts) == 1
+    return res.envelope(), prompts[0]
+
+
+def test_the_prompt_of_a_configured_repo_names_the_skip_a_real_run_would_report(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    with_bwrap(world, monkeypatch, usable=False)
+    doc, prompt = _dry_prompt(world, cli, monkeypatch)
+    assert doc["code_run_plan"]["would_skip"] == "sandbox_unavailable"
+    assert "No test output exists: the code run was skipped (sandbox_unavailable)." in prompt
+    assert "no code run is configured" not in prompt
+
+
+def test_the_prompt_of_a_configured_repo_without_a_skip_says_not_run_in_a_dry_run(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    with_bwrap(world, monkeypatch)
+    doc, prompt = _dry_prompt(world, cli, monkeypatch)
+    assert doc["code_run_plan"]["would_skip"] is None
+    assert "No test output exists: a code run is configured and is not run in a dry run." in prompt
+    assert "no code run is configured" not in prompt
+
+
+@pytest.mark.parametrize("reason", ["wtctl_missing", "throwaway_leaks"])
+def test_the_prompt_follows_each_would_skip_reason(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:  # type: ignore[no-untyped-def]
+    from tests.test_coderun import seed_leaks
+
+    with_bwrap(world, monkeypatch)
+    if reason == "wtctl_missing":
+        world.fb.script("wtctl", "--version", {"version": "1.2.0"})  # bypass the router's shortcut
+        world.router.missing.add("wtctl")
+    else:
+        with Store.open(state_root(world)) as store:
+            seed_leaks(store, 5, state="escalated")
+    doc, prompt = _dry_prompt(world, cli, monkeypatch)
+    assert doc["code_run_plan"]["would_skip"] == reason
+    assert f"No test output exists: the code run was skipped ({reason})." in prompt
+    assert "no code run is configured" not in prompt
+
+
+def test_the_prompt_of_a_repo_without_run_pr_code_is_unchanged(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    from review_run import dryrun
+    from review_run import prompt as prompt_mod
+
+    monkeypatch.setattr(prompt_mod, "new_nonce", lambda: "ab" * 16)  # the fences differ per call
+    reference: list[str] = []
+    real = dryrun.compose_prompt
+
+    def spy(plan: Any, **kwargs: Any) -> Any:
+        actual = real(plan, **kwargs)  # the dry run's own call, its own code_run included
+        bare = {k: v for k, v in kwargs.items() if k != "code_run"}
+        reference.append(real(plan, **bare).prompt)  # what a caller passing no code_run gets
+        return actual
+
+    monkeypatch.setattr(dryrun, "compose_prompt", spy)
+    _, prompt = _dry_prompt(world, cli, monkeypatch)
+    assert "No test output exists: no code run is configured." in prompt
+    assert reference == [prompt]  # byte-identical to the default
+
+
+def test_the_prompt_is_the_fixed_line_when_the_code_plan_facts_are_unknown(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    from review_run import dryrun
+
+    world.config_text += CODE
+    world.config()
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise RuntimeError("probe crash")
+
+    monkeypatch.setattr(dryrun, "code_run_plan", boom)
+    doc, prompt = _dry_prompt(world, cli, monkeypatch)
+    assert doc["code_run_plan"]["sandbox_probe"] == "unknown"
+    assert doc["would_fail"] == ["internal"]
+    assert "a code run is configured and is not run in a dry run." in prompt
+    assert "no code run is configured" not in prompt
+
+
+def test_a_prefetch_failure_and_a_crashed_code_plan_report_both_reasons(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    from review_run import dryrun
+
+    world.config_text += CODE
+    world.config()
+    world.fb.use("pr-comment", "stale_head")
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise Exception("probe crash")  # noqa: TRY002
+
+    monkeypatch.setattr(dryrun, "code_run_plan", boom)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["would_fail"] == ["stale_head", "internal"]
+    assert doc["would_exit"] == 12
+    assert doc["code_run_plan"]["sandbox_probe"] == "unknown"
+
+
+def test_an_unsafe_state_path_wins_over_a_prefetch_failure(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    with_bwrap(world, monkeypatch)
+    world.fb.use("pr-comment", "stale_head")
+    root = state_root(world)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (root / "runs").mkdir(exist_ok=True, mode=0o700)
+    target = world.tmp / "elsewhere.db"
+    target.write_bytes(b"")
+    (root / "state.db").symlink_to(target)
+    res = cli("--json", "run", PR_URL, "--dry-run")
+    assert res.code == 12, res.err
+    assert res.envelope()["error"]["reason"] == "state_unsafe"
+    assert "would_fail" not in res.envelope()

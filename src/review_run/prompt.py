@@ -293,10 +293,11 @@ def pr_facts_text(facts: PrFacts, ci: Ci) -> str:
 @dataclass(frozen=True)
 class CodeRunInput:
     """What the prompt says about the code run (interface.md, Code run). Build it with
-    ``not_configured()``, ``skipped(reason)`` or ``ran(...)``; ``codeexec`` hands over
-    the output it already sanitized and redacted, and it is sanitized once more here."""
+    ``not_configured()``, ``skipped(reason)``, ``ran(...)`` or, for a dry run only,
+    ``for_dry_run(...)``; ``codeexec`` hands over the output it already sanitized and redacted,
+    and it is sanitized once more here."""
 
-    kind: str  # "not_configured" | "skipped" | "ran"
+    kind: str  # "not_configured" | "skipped" | "ran" | "not_run" (a dry run, no skip)
     reason: str | None = None
     output: str = ""
     exit_code: int | None = None
@@ -307,7 +308,7 @@ class CodeRunInput:
     incomplete: str | None = None  # "supervisor_lost" | "leaked": the end is not a clean result
 
     def __post_init__(self) -> None:
-        if self.kind not in ("not_configured", "skipped", "ran"):
+        if self.kind not in ("not_configured", "skipped", "ran", "not_run"):
             raise ValueError("unknown code-run kind")
         if (self.kind == "skipped") != (self.reason is not None) or (
             self.reason is not None and self.reason not in SKIP_REASONS
@@ -348,6 +349,17 @@ class CodeRunInput:
         if reason not in SKIP_REASONS:
             raise ValueError("unknown code-run skip reason")
         return cls("skipped", reason=reason)
+
+    @classmethod
+    def configured_not_run(cls) -> CodeRunInput:
+        """A dry run of a repo that configures ``run_pr_code`` and would not skip."""
+        return cls("not_run")
+
+    @classmethod
+    def for_dry_run(cls, would_skip: str | None) -> CodeRunInput:
+        """What a dry run's prompt says for a configured code run: the skip a real run would
+        report now, or, with none, that the code run is configured and not run in a dry run."""
+        return cls.configured_not_run() if would_skip is None else cls.skipped(would_skip)
 
     @classmethod
     def ran(
@@ -591,6 +603,8 @@ def build_prompt(
 def _no_code_run_line(code_run: CodeRunInput) -> str:
     if code_run.kind == "skipped":
         return f"No test output exists: the code run was skipped ({code_run.reason})."
+    if code_run.kind == "not_run":
+        return "No test output exists: a code run is configured and is not run in a dry run."
     return "No test output exists: no code run is configured."
 
 
