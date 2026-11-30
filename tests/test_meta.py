@@ -22,6 +22,7 @@ from review_run import meta, runs
 from review_run.errors import ReviewRunError
 from review_run.manifest import Manifest
 from review_run.prefetch import LowerFailure
+from review_run.settings import bundled_plugin_dir
 from tests.conftest import validate_against
 from tests.run_helpers import World
 
@@ -285,7 +286,7 @@ def test_a_run_ends_done_with_derived_meta_and_canonical_bytes(world: World) -> 
     validate_against("meta.json", m)
     assert m["run_id"] == run.run_id and m["skill"] == run.skill and m["mode"] == run.mode
     assert m["session"]["tools_checked"] is True and m["session"]["tools_unexpected"] == 2
-    assert m["skill_checked"] is True and m["skill_version"] == "0.0.0"
+    assert m["skill_checked"] is True and m["skill_version"] == meta.skill_version(run.skill)
     assert m["head_at_end"] == run.anchor["head_sha"] and m["head_moved"] is False
     assert m["severity_counts"] == {
         "blocker": 0,
@@ -506,7 +507,11 @@ def test_a_code_run_file_with_run_pr_code_configured_is_used(world: World) -> No
 
 
 def test_skill_version_is_for_the_default_skill_only() -> None:
-    assert meta.skill_version("review-run:review-pr") == "0.0.0"
+    version = json.loads(
+        (bundled_plugin_dir() / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+    )["version"]
+    assert version != "0.0.0"
+    assert meta.skill_version("review-run:review-pr") == version
     for other in ("review-run:other", "review-run:", "review-run", "other:review-pr", ""):
         assert meta.skill_version(other) is None
 

@@ -269,7 +269,7 @@ The draft's `meta` object holds exactly one key, `review_run`, always rebuilt by
 | Field | Source |
 |---|---|
 | `version` | review-run (1) |
-| `run_id`, `skill`, `skill_version`, `mode` | review-run (`skill_version` is the bundled plugin's version for the default skill, else `null`, at most 64 characters) |
+| `run_id`, `skill`, `skill_version`, `mode` | review-run (`skill_version` is the bundled plugin's `plugin.json` version for the default skill (the release stamps it with the package version), else `null`, at most 64 characters) |
 | `skill_checked` | review-run: `true` when the skill check ran (headless), `false` when it did not (interactive, also a headless run answered interactively) |
 | `session` | review-run: `{sandbox: required\|preferred\|off, profile: bundled\|variant\|custom, profile_sha256, tools_checked, tools_unexpected}` from `settings.json`, `permission-profile.json` and finalize step 5 (`tools_unexpected` is a count, 0 when the tools were not checked) |
 | `verdict` | the session's `approve`, `comment` or `request_changes`; stored as given, never used by review-run to act |
