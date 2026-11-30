@@ -142,7 +142,13 @@ def test_live_runs_accept_changes_and_leave_their_state_alone(
         after = store.get_run(rid)
     assert before is not None and after is not None
     assert after.labels == ("k=v",)
-    assert {**after.__dict__, "labels": ()} == {**before.__dict__, "labels": ()}
+    assert after.updated_at is not None and before.updated_at is not None
+    assert after.updated_at > before.updated_at
+    assert {**after.__dict__, "labels": (), "updated_at": None} == {
+        **before.__dict__,
+        "labels": (),
+        "updated_at": None,
+    }
 
 
 @pytest.mark.parametrize("run_state", ["done", "failed"])
@@ -351,7 +357,11 @@ def test_the_agent_labels_and_run_row_are_not_touched_and_no_sibling_is_called(
             13,
         )
     )
-    assert {**run.__dict__, "labels": ()} == {**before.__dict__, "labels": ()}
+    assert {**run.__dict__, "labels": (), "updated_at": None} == {
+        **before.__dict__,
+        "labels": (),
+        "updated_at": None,
+    }
     assert events_before == events_after == []
 
 

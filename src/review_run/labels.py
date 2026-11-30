@@ -1,11 +1,12 @@
 """``label add`` and ``label remove``: change the labels of a live run (interface.md, ``label``
-and Labels; design decision D-37; issue #50).
+and Labels; design decisions D-37 and D-39; issue #50).
 
 One invocation is one store transaction (``BEGIN IMMEDIATE``) that re-reads the run, refuses a
 terminal one, computes what changes and writes it. The labels live in their own table, so no
 compare-and-set on the run row and no run lease is needed: the transaction serializes against a
 terminal transition, and a blocking ``run`` that holds its lease for the whole session is never
-waited for. Nothing else of the run is touched, no hook fires and no sibling tool is called; the
+waited for. Nothing else of the run is touched except ``updated_at``, which advances with every
+change (a poller must see it), no hook fires and no sibling tool is called; the
 labels the agent was launched with stay as they were.
 
 * ``add`` appends the pairs the run does not hold yet; ``remove`` deletes every occurrence of the
@@ -122,6 +123,10 @@ def _apply(
                     "DELETE FROM labels WHERE run_id = ? AND key = ? AND value = ?",
                     [(run_id, *(label.partition("=")[0::2])) for label in applied],
                 )
+        if write and applied:
+            # the labels are a child table but part of the run object: advance ``updated_at``
+            # in the same transaction
+            store.touch_run(conn, run_id)
         run = store.get_run(run_id)  # the same connection: it sees this transaction's writes
         if run is None:  # unreachable: the row was read above under the write lock
             raise ReviewRunError("not_found", "no such run")
@@ -137,7 +142,7 @@ def change_labels(
     wanted = _split(labels)
     if not wanted:
         raise ReviewRunError("usage", "at least one label is required")
-    with Store.open(root) as store:
+    with Store.open(root, now=options.now) as store:
         run_id = store.resolve_run_id(ref)
         applied, skipped, run = _apply(store, run_id, op, wanted, write=not options.dry_run)
     result = LabelResult(run, op, applied, skipped, options.dry_run)

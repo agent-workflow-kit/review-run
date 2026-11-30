@@ -26,7 +26,7 @@ review-run run <pr> [--skill S] [--mode headless|interactive] [--label k=v] [--p
     [--model M] [--timeout D] [--hook NAME=CMD] [--actor A] [--override-escalation] [--dry-run] [--json]
 review-run resume <run> --prompt-file F|- [--no-wait] [--hook NAME=CMD] [--actor A] [--json]
 review-run wait <run> [--timeout D] [--json]
-review-run list [--state S] [--pr P] [--repo ID] [--label k[=v]] [--head SHA] [--since T] [--limit N] [--json]
+review-run list [--state S] [--pr P] [--repo ID] [--label k[=v]] [--head SHA] [--since T] [--limit N] [--cursor C] [--read-only] [--json]
 review-run show <run> [--no-refresh] [--draft] [--json]
 review-run cancel <run> [--actor A] [--dry-run] [--json]
 review-run label add|remove <run> <k=v>... [--actor A] [--decision-id ID]... [--dry-run] [--json]
@@ -37,7 +37,7 @@ review-run export [--log] [--since T]
 review-run validate [--json]
 ```
 
-Exit codes: 0 done, 1 internal error, 2 usage error, 10 not found, 11 vetoed, 12 failed outside the session, 13 escalated, 14 to 18 the session's outcome (passed through from agent-spawn), 20 refused, 21 ambiguous, 22 the session finished but its artifact is missing or invalid, 130 and 143 interrupted. Everything else is in `docs/interface.md`.
+Exit codes: 0 done, 1 internal error, 2 usage error, 10 not found, 11 vetoed, 12 failed outside the session, 13 escalated, 14 to 18 the session's outcome (passed through from agent-spawn), 20 refused, 21 ambiguous, 22 the session finished but its artifact is missing or invalid, 23 `list --read-only` found no store to read, 130 and 143 interrupted. Everything else is in `docs/interface.md`.
 
 ## Dependencies
 

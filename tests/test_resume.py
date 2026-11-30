@@ -47,8 +47,14 @@ def fresh(world: World) -> Run:
 
 
 def unchanged(world: World, before: Run) -> bool:
-    """The run is as it was, but for the launcher bookkeeping of a call that was made."""
-    skip = {"launcher_pid": None, "launcher_start": None, "launch_started_at": None}
+    """The run is as it was, but for the launcher bookkeeping of a call that was made (and the
+    ``updated_at`` that every write advances)."""
+    skip = {
+        "launcher_pid": None,
+        "launcher_start": None,
+        "launch_started_at": None,
+        "updated_at": None,
+    }
     return replace(fresh(world), **skip) == replace(before, **skip)
 
 
