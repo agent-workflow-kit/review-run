@@ -24,11 +24,16 @@ This executes untrusted code, so every path fails closed:
 * ``bwrap --json-status-fd`` tells whether the command ever started: a ``bwrap`` that ends without
   reporting a child is ``skipped(sandbox_failed)`` and its output is dropped (it holds host text).
   The child's pid line (written right after the clone) only means the clone happened; bwrap writes
-  ``{"exit-code": n}`` only after its setup finished and just before it execs, so that line is
-  what proves the command ran. A sandboxed run with the child but neither that line nor a stop
-  of ours (timeout, output cap, free-space or inode loss) is the same ``skipped(sandbox_failed)``;
-  with a stop the pid line alone counts as started. bwrap closes the status descriptor in the
-  cloned child, so the command cannot forge either line.
+  ``{ "exit-code": n }`` when the command ends, with its status (verified against bubblewrap
+  0.13.1, issue #36: a ``sleep 1`` command's line arrives after one second), and never when a
+  mount, ``chdir`` or ``exec`` failure kept the command from running, so that line is what proves
+  the command ran. A sandboxed run with the child but neither that line nor a stop of ours
+  (timeout, output cap, free-space or inode loss) is the same ``skipped(sandbox_failed)``; with a
+  stop the pid line alone counts as started. bwrap closes the status descriptor in the cloned
+  child, so the command cannot forge either line. A stop of ours ends the outer ``bwrap`` with
+  SIGTERM, which it does not handle: the pid namespace ends at once with it, so the 5 s grace
+  before SIGKILL matters only to an unsandboxed command (a SIGTERM-ignoring sandboxed command is
+  gone within the poll interval).
 * A non-zero exit, a signal, a timeout or truncation is a result, never an error. A signal or an
   error in the monitor ends the command first (SIGTERM, SIGKILL after the same grace, as on a
   timeout) and then propagates; the start of the command and the entry into the monitor are one
@@ -185,8 +190,8 @@ def _child_seen(buf: bytes) -> bool:
 
 
 def _exit_seen(buf: bytes) -> bool:
-    """bwrap's ``{"exit-code": n}`` line: written only after its setup finished, just before the
-    exec of the command."""
+    """bwrap's ``{ "exit-code": n }`` line: written when the command ends, never when it could not
+    be started (see the module docstring)."""
     return b'"exit-code"' in buf
 
 

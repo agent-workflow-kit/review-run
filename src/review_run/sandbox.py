@@ -120,8 +120,11 @@ def _system_flags(wsl_dir: bool, readlink: Callable[[str], str] | None = None) -
     ``/usr/lib/wsl`` tmpfs hides. A link that resolves inside ``/usr`` is recreated as a link
     (``--symlink``, after ``/usr/...`` is bound) instead.
 
-    UNVERIFIED live (TODO(#36)): the ``/dev/shm`` tmpfs over the ``--dev`` one, ``--remount-ro
-    /dev`` and the sizes' effect, and a ``--symlink`` over a mount point that does not exist."""
+    Verified against bubblewrap 0.13.1 (``tests/live``, issue #36): the ``/dev/shm`` tmpfs over
+    the ``--dev`` one, ``--remount-ro /dev`` and ``--remount-ro /`` (every tmpfs and the throwaway
+    stay writable), ``--size`` before each ``--tmpfs``, and the ``--symlink`` aliases. A
+    ``--tmpfs /usr/lib/wsl`` where the directory does not exist fails (hence the ``wsl_dir``
+    gate); not verified on a real WSL ``/usr/lib/wsl``."""
     read = _host_readlink if readlink is None else readlink
     size = ["--size", str(TMPFS_BYTES)]
     flags = [

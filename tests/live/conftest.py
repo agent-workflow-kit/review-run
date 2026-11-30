@@ -1,0 +1,84 @@
+"""The real-bubblewrap suite (issue #36).
+
+Every test here carries the markers ``live`` and ``live_bwrap`` (so the default ``-m 'not live'``
+leaves them out) and runs the product against the machine's real ``bwrap``. They skip, naming the
+reason, where ``bwrap`` is missing or unusable (no user namespaces, an AppArmor policy block,
+no ``prlimit``). Run with ``make live-bwrap`` (docs/live-tests.md).
+
+The unit-test guards of ``tests/conftest.py`` that stand between a test and a real program
+(``proc_tracker`` refuses any real binary, ``no_real_bwrap`` hides the machine's ``bwrap``) are
+replaced here: this suite exists to run the real one. The private HOME and the state-root guard
+stay. Only children that a test itself records (``Lab``-driven runs are ended by the product, a
+helper process by its test) are ever signaled, by exact PID.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from review_run import sandbox
+from tests.live.harness import Lab
+
+HERE = Path(__file__).resolve().parent
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        if Path(str(item.fspath)).resolve().is_relative_to(HERE):
+            item.add_marker(pytest.mark.live)
+            item.add_marker(pytest.mark.live_bwrap)
+
+
+@pytest.fixture(autouse=True)
+def proc_tracker() -> Iterator[None]:  # replaces tests/proc_guard.py's
+    yield
+
+
+@pytest.fixture(autouse=True)
+def no_real_bwrap() -> None:  # replaces tests/conftest.py's: the real bwrap is the subject
+    return None
+
+
+def unusable_reason() -> str | None:
+    """Why the real profile cannot run here (None when it can)."""
+    if not os.environ.get("PATH"):
+        return "PATH is empty"
+    if shutil.which("bwrap") is None:
+        return (
+            "bwrap is not on PATH (install bubblewrap >= 0.10.0 and put it on PATH, e.g. "
+            "make live-bwrap LIVE_ENV=<file that sets PATH>; see docs/live-tests.md)"
+        )
+    if shutil.which("prlimit") is None and not os.path.exists("/usr/bin/prlimit"):
+        return "util-linux prlimit is missing"
+    found = sandbox.probe()
+    if found.state != "ok":
+        version = subprocess.run(  # noqa: S603
+            [found.path or "bwrap", "--version"], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        return (
+            f"the sandbox probe says {found.state} ({version or 'no version'}): user namespaces "
+            "are disabled or blocked (AppArmor?), or bubblewrap is older than 0.10.0"
+        )
+    return None
+
+
+_REASON: list[str | None] = []
+
+
+@pytest.fixture
+def bwrap_ok() -> None:
+    if not _REASON:
+        _REASON.append(unusable_reason())
+    if _REASON[0] is not None:
+        pytest.skip(_REASON[0])
+
+
+@pytest.fixture
+def lab(bwrap_ok: None, tmp_path: Path) -> Lab:
+    return Lab.make(tmp_path)

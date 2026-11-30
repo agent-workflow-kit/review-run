@@ -19,7 +19,7 @@ Implements [interface.md](interface.md) and [design.md](design.md). Issues are e
 | a `setsid` daemon that outlives the command | gone when the command ends (pid namespace); `wtctl remove` succeeds |
 | symlink swap of the output file | review-run reads only through the descriptor it opened before the child; the swapped target is never read |
 | an output flood | stopped at the output cap; the run records `truncated` |
-| a command that ignores SIGTERM | SIGKILL 5 s after SIGTERM; the run records `timed_out` |
+| a command that ignores SIGTERM | gone with the pid namespace when the outer `bwrap` dies of SIGTERM (SIGKILL 5 s later is the backstop); the run records `timed_out` |
 | a nested user namespace (`unshare -Urm`) | fails |
 | a 2 GB write into the workspace | stopped by the workspace bound; the run records `failed` |
 
@@ -82,7 +82,7 @@ Implements [interface.md](interface.md) and [design.md](design.md). Issues are e
 **Tests**: process tests (need bubblewrap) holding the spike B attack table in Conventions (an `ro_binds` directory replaced by a symlink to a credential directory after validation still binds the original through `--ro-bind-fd`; a symlinked `~/.ssh` target is refused by the contains-or-inside test; a plugin file changed between run creation and launch or resume is `plugin_changed`; `unshare -Urm` fails, a 2 GB write is stopped, a 300 MB tmpfs write fails, a large legitimate file under 256 MiB passes); sanitizer fixtures (NUL, invalid UTF-8, ANSI, bidi, CR tricks, `</untrusted`, and the look-alikes: NBSP, ideographic space, braille blank, a combining mark, fullwidth `<`, long s, a forged closer without the nonce); output flood and `RLIMIT_FSIZE` bound; timeout with a SIGTERM-ignoring setsid grandchild; removal after `in_use`; skip when `bwrap` is faked unusable; the command never sees any variable from review-run's environment (a planted canary), and a canary value in the output is redacted before it enters the prompt; a test per skip reason and the leak cap; without bwrap an unrelated process holding the throwaway is never signaled and blocks removal; the `code_run` audit record; the dry run's code-run plan with the sandbox probe; on WSL, `/usr/lib/wsl/drivers` is absent inside the sandbox; a canary under a refused `ro_binds` path never appears in the output; a million empty files stop the command; SIGKILL of the runner during the code run: `reconcile` removes the throwaway.
 **Status**: Not Started
 
-**Status note:** the runner (#34: command, limits, process tree) is in; the output descriptor and final `code-run.json` and `code-run.txt` formats, the closed `incomplete` field and the prompt's trusted descriptor are in (#35); the real-bubblewrap suite is #36.
+**Status note:** the runner (#34: command, limits, process tree) is in; the output descriptor and final `code-run.json` and `code-run.txt` formats, the closed `incomplete` field and the prompt's trusted descriptor are in (#35); the real-bubblewrap suite (#36) is in `tests/live` and its results are in [live-tests.md](live-tests.md).
 
 ## Stage 5: Retention, cron, export, interactive mode, previous run
 
