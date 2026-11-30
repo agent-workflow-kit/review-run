@@ -56,6 +56,18 @@ class IsolationLeak(BaseException):
 
 # The test directory the guard enforces; None outside a test (the wrappers then pass through).
 _PRIVATE_ROOT: Path | None = None
+# Every leak message raised during the running test. A leak raised in a thread, an ``atexit``
+# hook or swallowed by an ``except BaseException`` would otherwise vanish: the teardown of the
+# test fails on a non-empty list.
+_LEAKS: list[str] = []
+
+
+def _fail_on_leaks() -> None:
+    """Fail the current test if a leak was recorded since it started, then forget them."""
+    leaks = list(_LEAKS)
+    _LEAKS.clear()
+    if leaks:
+        pytest.fail("isolation leaks during the test: " + "; ".join(leaks), pytrace=False)
 
 
 def _check_private(what: str, path: object) -> None:
@@ -64,10 +76,12 @@ def _check_private(what: str, path: object) -> None:
     resolved = os.path.realpath(os.fspath(path))  # type: ignore[arg-type]
     base = os.path.realpath(_PRIVATE_ROOT)
     if resolved != base and not resolved.startswith(base + os.sep):
-        raise IsolationLeak(
+        message = (
             f"{what} resolves to {resolved}, outside the test's directory {base}: "
             "HOME / XDG_* isolation was lost (monkeypatch.undo()? delenv?)"
         )
+        _LEAKS.append(message)
+        raise IsolationLeak(message)
 
 
 def _wrapped(real: Any, what: str, *, path_arg: bool, env_arg: int | None) -> Any:
@@ -75,9 +89,12 @@ def _wrapped(real: Any, what: str, *, path_arg: bool, env_arg: int | None) -> An
         if path_arg:
             _check_private(what, args[0] if args else next(iter(kwargs.values())))
         result = real(*args, **kwargs)
-        # a resolver run on the process environment (no explicit mapping) must stay private
-        if env_arg is not None and len(args) <= env_arg and kwargs.get("env") is None:
-            _check_private(what, result)
+        if env_arg is not None:
+            env = args[env_arg] if len(args) > env_arg else kwargs.get("env")
+            # a resolver run on the process environment (None, or ``os.environ`` itself) must
+            # stay private
+            if env is None or env is os.environ:
+                _check_private(what, result)
         return result
 
     return guard
@@ -93,8 +110,12 @@ def real_dirs_guard_installed() -> Iterator[None]:
     whatever was there before the test, i.e. the wrapper) cannot remove them, and patches a test
     makes on the same names undo in any order. Explicit config files (``--config``, repo
     fixtures) are plain inputs and not guarded; the default config path is.
+
+    A name imported into a test module at import time (``from review_run.store import
+    default_state_root``) is bound before this wrapping and bypasses it: call the seams through
+    their modules (``store.default_state_root()``).
     """
-    from review_run import audit, cli, config, preflight, store, validate
+    from review_run import audit, cli, config, dryrun, preflight, store, validate
 
     saved: list[tuple[Any, str, Any]] = []
 
@@ -107,6 +128,8 @@ def real_dirs_guard_installed() -> Iterator[None]:
     for mod in (store, audit, preflight):
         put(mod, "ensure_state_root", "the state root", path_arg=True, env_arg=None)
     put(audit, "_open_root", "the audit/log root", path_arg=True, env_arg=None)
+    for mod in (store, dryrun):
+        put(mod, "peek_leaked_throwaway_count", "the throwaway peek", path_arg=True, env_arg=None)
     for mod in (store, cli, preflight, validate):
         put(mod, "default_state_root", "the default state root", path_arg=False, env_arg=0)
     put(config, "default_config_path", "the default config path", path_arg=False, env_arg=0)
@@ -130,10 +153,12 @@ def real_dirs_guard(tmp_path: Path, real_dirs_guard_installed: None) -> Iterator
     """Arm the guard for this test: only paths under its ``tmp_path`` may be opened."""
     global _PRIVATE_ROOT  # noqa: PLW0603
     _PRIVATE_ROOT = tmp_path
+    _LEAKS.clear()
     try:
         yield
     finally:
         _PRIVATE_ROOT = None
+        _fail_on_leaks()
 
 
 @pytest.fixture(autouse=True)
