@@ -91,6 +91,7 @@ class RunRequest:
     previous: str | None = None
     model: str | None = None
     timeout: str | None = None  # as given (agent-spawn receives it unchanged)
+    pr_comments: str | None = None
     actor: str | None = None
     decision_ids: tuple[str, ...] = ()
     override_escalation: bool = False
@@ -102,6 +103,7 @@ class RunRequest:
             "mode": self.mode,
             "model": self.model,
             "timeout": self.timeout,
+            "pr_comments": self.pr_comments,
         }
         return {k: v for k, v in pairs.items() if v is not None}
 

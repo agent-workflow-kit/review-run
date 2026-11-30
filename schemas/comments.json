@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "review-run/comments.json",
+  "title": "review-run comments.json",
+  "description": "The run directory's record of the existing PR comments given to the reviewer (config pr_comments on or required). Counts only: no text of any comment, author or path is ever stored here. Not written with pr_comments off.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "mode": {
+      "enum": [
+        "on",
+        "required"
+      ]
+    },
+    "status": {
+      "enum": [
+        "included",
+        "none",
+        "unavailable"
+      ],
+      "description": "included: the input file pr-comments.txt exists; none: the read worked and no comment is shown; unavailable: the read failed (mode on; a required failure ends the run before this file exists)."
+    },
+    "complete": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "forgectl's completeness flag of the listing; null when unavailable."
+    },
+    "threads": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Threads forgectl listed."
+    },
+    "comments": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Comments forgectl listed, minimized ones included."
+    },
+    "minimized": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Comments hidden by the host (never shown)."
+    },
+    "shown": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 200
+    },
+    "omitted": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Comments not shown for the per-author cap, the total cap or the byte cap (minimized ones are counted in minimized, not here)."
+    },
+    "bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Size of pr-comments.txt, fence lines included; 0 without the file."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "mode",
+    "status",
+    "complete",
+    "threads",
+    "comments",
+    "minimized",
+    "shown",
+    "omitted",
+    "bytes"
+  ]
+}

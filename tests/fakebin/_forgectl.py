@@ -1,7 +1,7 @@
-"""Fake ``forgectl`` (pinned 0.56.0): ``show``, ``files``, ``diff`` and ``ci``.
+"""Fake ``forgectl`` (pinned 0.56.0): ``show``, ``files``, ``diff``, ``ci`` and ``comments``.
 
 Grammar and outputs follow forgectl's ``docs/interface.md`` (identifiers, global flags, exit codes,
-error envelope) and the pinned ``schemas/cli/{show,files,diff,ci,error}.json``.
+error envelope) and the pinned ``schemas/cli/{show,files,diff,ci,comments,error}.json``.
 Commands the real tool has but the fake does not emulate exit 99.
 """
 
@@ -44,11 +44,17 @@ _READ = CommandSpec(min_args=1, max_args=1)
 GRAMMAR = Grammar(
     tool=TOOL,
     global_flags=_GLOBAL,
-    commands={("show",): _READ, ("files",): _READ, ("diff",): _READ, ("ci",): _READ},
+    commands={
+        ("show",): _READ,
+        ("files",): _READ,
+        ("diff",): _READ,
+        ("ci",): _READ,
+        ("comments",): _READ,
+    },
     unimplemented=frozenset(
         (c,)
         for c in (
-            "prs snapshot snapshots poll compare comments reviews access whoami merge review "
+            "prs snapshot snapshots poll compare reviews access whoami merge review "
             "comment reply resolve unresolve approve browse export"
         ).split()
     ),
@@ -211,6 +217,11 @@ def default_ci(pr: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def default_comments(pr: dict[str, Any]) -> dict[str, Any]:
+    """No comment on the PR (a ``complete`` listing)."""
+    return {"pr": pr["pr"], "head_sha": pr["head"]["sha"], "threads": [], "complete": True}
+
+
 def handler(call: Call, parsed: Parsed) -> Out:
     command = parsed.command[0]
     cfg = scenario(TOOL)
@@ -240,7 +251,7 @@ def handler(call: Call, parsed: Parsed) -> Out:
         if not parsed.has("--json"):
             return Out(text=f"{pr['pr']} fake human output (use --json)\n")
         builders = {"show": lambda p: p, "files": default_files, "diff": default_diff,
-                    "ci": default_ci}  # fmt: skip
+                    "ci": default_ci, "comments": default_comments}  # fmt: skip
         return Out(doc=builders[command](pr))
 
     return apply_step(TOOL, step, default, call, schema=f"{TOOL}/cli/{command}.json")

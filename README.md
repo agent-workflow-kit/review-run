@@ -22,7 +22,7 @@ L3 (workflow)
 ## Commands
 
 ```text
-review-run run <pr> [--skill S] [--mode headless|interactive] [--label k=v] [--previous <run>] [--no-wait]
+review-run run <pr> [--skill S] [--mode headless|interactive] [--label k=v] [--previous <run>] [--pr-comments off|on|required] [--no-wait]
     [--model M] [--timeout D] [--hook NAME=CMD] [--actor A] [--override-escalation] [--dry-run] [--json]
 review-run resume <run> --prompt-file F|- [--no-wait] [--hook NAME=CMD] [--actor A] [--json]
 review-run wait <run> [--timeout D] [--json]

@@ -889,7 +889,9 @@
         "agent_unknown",
         "agent_mismatch",
         "tools_unexpected",
-        "tools_unchecked"
+        "tools_unchecked",
+        "comments_unavailable",
+        "comments_incomplete"
       ],
       "description": "Closed list of run-level warning codes."
     },

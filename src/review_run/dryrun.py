@@ -30,7 +30,7 @@ from typing import Any
 from . import launch as lc
 from . import sandbox
 from .errors import ExitCode, ReviewRunError
-from .inputs import compose_prompt, fetch_and_manifest
+from .inputs import compose_prompt, fetch_and_manifest, fetch_comments
 from .prefetch import PrefetchFailure
 from .preflight import PLACEHOLDER_RUN_ID, RunPlan, scratch_dir
 from .prompt import input_paths, write_prompt_files
@@ -135,8 +135,9 @@ def _unknown_code_run_plan(plan: RunPlan) -> dict[str, Any]:
 
 def _build(
     plan: RunPlan, root: Path, run_dir: Path, store: Store | None
-) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, int], list[str]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, int], list[str], list[str]]:
     fetched, manifest, previous = fetch_and_manifest(plan, store)
+    comments = fetch_comments(plan)  # a read of its own; nothing is stored
     with scratch_dir(Path(root)) as scratch:
         files = compose_prompt(
             plan,
@@ -144,6 +145,7 @@ def _build(
             fetched=fetched,
             manifest=manifest,
             previous=previous,
+            comments=comments,
         )
         write_prompt_files(scratch, files, manifest)  # the same writer a run uses
     argv = lc.launch_argv(
@@ -158,7 +160,8 @@ def _build(
         decision_ids=plan.request.decision_ids,
     )
     sizes = manifest.sizes(len(fetched.diff.encode("utf-8", errors="surrogatepass")))
-    return manifest.to_json(), manifest.coverage_preview(), sizes, argv
+    warnings = [] if comments is None else list(comments.warnings())
+    return manifest.to_json(), manifest.coverage_preview(), sizes, argv, warnings
 
 
 def build_plan(
@@ -172,6 +175,7 @@ def build_plan(
     sizes: dict[str, int] = {"files": 0, "diff_bytes": 0, "provided_bytes": 0, "provided_files": 0}
     argv: list[str] = []
     would_fail: list[str] = []
+    warnings: list[str] = []
     try:
         # A signal unwinds through the scratch directory's ``finally`` (``run`` is guarded by
         # ``signals.guarded``; the guard ignores a second signal during the removal).
@@ -180,7 +184,7 @@ def build_plan(
         else:
             with Store.open(Path(root)) as store:  # a store error is the command's (below)
                 built = _build(plan, root, run_dir, store)
-        manifest_json, coverage, sizes, argv = built
+        manifest_json, coverage, sizes, argv, warnings = built
     except PrefetchFailure as exc:
         would_fail = [exc.reason]
     except ReviewRunError:
@@ -216,7 +220,7 @@ def build_plan(
         "code_run_plan": code_plan,
         "would_fail": would_fail,
         "would_exit": int(would_exit),
-        "warnings": [],
+        "warnings": warnings,
     }
 
 

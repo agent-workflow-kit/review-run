@@ -166,6 +166,38 @@ class PreviousReview:
     review: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class CommentEntry:
+    """One comment of ``forgectl comments``: untrusted text (``author_login``, ``body``)."""
+
+    author_login: str | None
+    author_is_bot: bool | None
+    body: str
+    minimized: bool
+
+
+@dataclass(frozen=True)
+class ThreadEntry:
+    """One thread of ``forgectl comments`` (``path`` is untrusted); ``comments`` is not empty."""
+
+    path: str | None
+    line: int | None
+    start_line: int | None
+    side: str | None
+    outdated: bool | None
+    resolved: bool
+    comments: tuple[CommentEntry, ...]
+
+
+@dataclass(frozen=True)
+class CommentsListing:
+    """The answer of ``forgectl comments``: the threads in forgectl's order, and whether the host
+    cut the list off (``complete``)."""
+
+    threads: tuple[ThreadEntry, ...]
+    complete: bool
+
+
 class PrefetchFailure(Exception):
     """The pre-fetch failed after the run record existed; the run ends ``failed``.
 
@@ -537,6 +569,50 @@ def _parse_ci(d: dict[str, Any]) -> Ci:
     )
 
 
+def _parse_comments(doc: object, pr: str) -> CommentsListing:
+    """The used keys of ``forgectl comments`` (pinned ``cli/comments``); extra keys are ignored.
+    ``head_sha`` must be well-formed but is not compared (comments are not tied to the diff)."""
+    d = _obj(doc)
+    _need(d.get("pr") == pr)
+    _sha(d.get("head_sha"))
+    complete = _flag(d.get("complete"))
+    raw = d.get("threads")
+    _need(isinstance(raw, list))
+    assert isinstance(raw, list)
+    threads = []
+    for item in raw:
+        t = _obj(item)
+        side = t.get("side")
+        _need(side in ("left", "right", None))
+        items = t.get("comments")
+        _need(isinstance(items, list) and len(items) >= 1)
+        assert isinstance(items, list)
+        comments = []
+        for c_raw in items:
+            c = _obj(c_raw)
+            author = _obj(c.get("author"))
+            comments.append(
+                CommentEntry(
+                    author_login=_str(author.get("login"), null=True),
+                    author_is_bot=_flag(author.get("is_bot"), null=True),
+                    body=_str(c.get("body")),
+                    minimized=_flag(c.get("minimized")),
+                )
+            )
+        threads.append(
+            ThreadEntry(
+                path=_str(t.get("path"), null=True),
+                line=_int(t.get("line"), null=True, minimum=1),
+                start_line=_int(t.get("start_line"), null=True, minimum=1),
+                side=side,
+                outdated=_flag(t.get("outdated"), null=True),
+                resolved=_flag(t.get("resolved")),
+                comments=tuple(comments),
+            )
+        )
+    return CommentsListing(tuple(threads), complete)
+
+
 def _read(
     tool: str,
     args: list[str],
@@ -745,6 +821,23 @@ def prefetch(pr: str, *, hard_ceiling_bytes: int) -> Prefetch:
     raise PrefetchFailure(STALE_HEAD, lower_code="head_moved", retryable=True)
 
 
+def read_comments_listing(pr: str) -> CommentsListing:
+    """``forgectl comments <pr> --json`` (the canonical ``pr``), once, with no retry of its own.
+
+    Raises ``PrefetchFailure`` (``prefetch_failed``, closed codes only) for a failed call, a
+    stream above the gateway's cap or an answer of the wrong shape (``invalid_output``). The text
+    fields of the result are raw and untrusted."""
+    if not isinstance(pr, str) or not _PR.fullmatch(pr):
+        raise ValueError("pr must be a canonical host/path#N")
+    try:
+        listing: CommentsListing = _read(
+            "forgectl", ["comments", pr, "--json"], lambda d: _parse_comments(d, pr)
+        )
+    except LowerFailure as failure:
+        raise _failure(failure) from None
+    return listing
+
+
 def persist_prefetch(
     store: Store,
     run_id: str,
@@ -831,17 +924,21 @@ __all__ = [
     "Anchor",
     "Ci",
     "CiCheck",
+    "CommentEntry",
+    "CommentsListing",
     "FileEntry",
     "LowerFailure",
     "PrFacts",
     "Prefetch",
     "PrefetchFailure",
     "PreviousReview",
+    "ThreadEntry",
     "call_json",
     "check_pr_argument",
     "load_previous",
     "persist_prefetch",
     "prefetch",
+    "read_comments_listing",
     "resolve_error",
     "resolve_pr",
     "strict_json",
