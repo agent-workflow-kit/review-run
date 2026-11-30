@@ -10,10 +10,10 @@ the outcome. Only the lifecycle lives here; what runs in the throwaway is the ru
   runner is called, which receives the ready ``SandboxPlan`` (argv, environment, descriptors).
   ``sandbox_failed`` (bwrap started but failed before the command ran) belongs to the runner.
 * The runner (``codeexec``, #34: argv-only command, environment, limits, process tree) is the
-  default; it writes ``code-run.json`` and ``code-run.txt`` for a command that ran.
-  TODO(#35): the output descriptor and the final formats. This step writes ``code-run.json`` for a
-  skip; the runner of the flow writes the ``not_configured`` file (``not_configured_doc``) for a
-  repo without ``run_pr_code``.
+  default; it writes ``code-run.json`` and ``code-run.txt`` for a command that ran (#35, the
+  final formats). This step writes ``code-run.json`` for a skip and checks what a runner that ran
+  left (``_check_ran``); the runner of the flow writes the ``not_configured`` file
+  (``not_configured_doc``) for a repo without ``run_pr_code``.
 
 Nothing inside the throwaway is read, listed, executed or followed here.
 """
@@ -32,7 +32,7 @@ from . import sandbox, signals
 from .audit import FINALIZER_ACTOR, AuditWriter, Caller, LogWriter
 from .errors import ReviewRunError
 from .fsmodes import write_private_file
-from .meta import CODE_RUN_NAME
+from .meta import CODE_RUN_KEYS, CODE_RUN_NAME, CODE_RUN_OPTIONAL, code_run_of, load_code_run
 from .prompt import CodeRunInput
 from .store import Lease, Run, Store
 from .throwaway import (
@@ -88,8 +88,37 @@ def not_configured_doc() -> dict[str, Any]:
 
 
 def write_code_run_file(run_dir: Path, doc: Mapping[str, Any]) -> None:
-    data = json.dumps(doc, sort_keys=True, ensure_ascii=True).encode("ascii") + b"\n"
+    """Write ``code-run.json`` (0600, atomically): the ten keys of ``schemas/defs.json``
+    ``code_run`` plus ``incomplete`` when it applies, sorted, ASCII, one line and an LF. The
+    document is validated first (``meta.code_run_of`` holds the schema's rules, so what is
+    written is what ``meta.load_code_run`` accepts); a document that breaks them, or carries a
+    key the schema does not know, is a bug of this tool: ``internal``, never written."""
+    allowed = {*CODE_RUN_KEYS, *CODE_RUN_OPTIONAL}
+    if not isinstance(doc, Mapping) or not set(doc) <= allowed:  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise ReviewRunError("internal", "code-run.json would hold a key the schema does not know")
+    checked = code_run_of(dict(doc))
+    data = json.dumps(checked, sort_keys=True, ensure_ascii=True).encode("ascii") + b"\n"
     write_private_file(run_dir / CODE_RUN_NAME, data)
+
+
+def _check_ran(run_dir: Path, result: CodeRunInput) -> None:
+    """A runner that ran must have left a ``code-run.json`` that loads and agrees with what it
+    returned (the prompt's facts and output are the stored ones): else ``internal``. The stored
+    text itself is not read back; its sha256 is compared with the returned output's."""
+    doc = load_code_run(run_dir, configured=True)
+    text = result.output.encode("utf-8", "surrogatepass")
+    same = (
+        doc["status"] in ("ok", "failed")
+        and doc["exit_code"] == result.exit_code
+        and doc["signal"] == result.signal
+        and doc["timed_out"] == result.timed_out
+        and doc["truncated"] == result.truncated
+        and doc["duration_ms"] == result.duration_ms
+        and doc.get("incomplete") == result.incomplete
+        and doc["output_sha256"] == hashlib.sha256(text).hexdigest()
+    )
+    if not same:
+        raise ReviewRunError("internal", "code-run.json does not match the code run's result")
 
 
 def argv_sha256(command: object) -> str:
@@ -317,7 +346,8 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
         if result.kind == "skipped":
             assert result.reason is not None
             write_code_run_file(deps.run_dir, skipped_doc(result.reason))
-        # A runner that ran writes code-run.json and code-run.txt itself (TODO(#35): formats).
+        elif result.kind == "ran":  # the runner wrote code-run.json and code-run.txt itself
+            _check_ran(deps.run_dir, result)
     except BaseException as exc:
         _remove_recorded(deps, run, made.id, decision_ids)
         failed(made.id, exc)

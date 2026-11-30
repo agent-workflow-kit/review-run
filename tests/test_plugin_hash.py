@@ -445,12 +445,12 @@ def test_a_file_that_shrinks_or_grows_while_read_is_changed(
         return data if n != 1 else b"y"  # one more byte after the recorded size
 
     fd = _open_dir(base)
-    monkeypatch.setattr(os, "read", racing)
     try:
-        with pytest.raises(PluginTreeError) as exc:
-            ph._Walk().file("f", fd, info)
+        with monkeypatch.context() as racing_read:  # ends only this patch, not the isolation
+            racing_read.setattr(os, "read", racing)
+            with pytest.raises(PluginTreeError) as exc:
+                ph._Walk().file("f", fd, info)
     finally:
-        monkeypatch.undo()
         os.close(fd)
     assert exc.value.reason == "changed"
 

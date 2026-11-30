@@ -622,18 +622,17 @@ def test_the_default_runner_of_the_step_is_the_real_one() -> None:
 # -- review round 1: output, cap and redaction ----------------------------------------------------
 
 
-def test_control_bytes_within_the_raw_cap_are_neither_cut_nor_truncated(env: Env) -> None:
+def test_control_bytes_within_the_raw_cap_are_cut_to_the_cap_after_sanitizing(env: Env) -> None:
     cmd = script(env.tmp, 'import sys; sys.stdout.write("\\x01" * 30 + "x" * 70)')
     result = run(env, env.plan_off(cmd), config={"max_output_bytes": 100})
-    assert not result.truncated, "truncated means the raw size is over the cap"
-    assert result.output == "<U+0001>" * 30 + "x" * 70 and "omitted" not in result.output
+    assert result.truncated, "the stored text was cut to the cap"
+    assert result.output == "<U+0001>" * 12 and len(result.output.encode()) <= 100
     stored = (env.run_dir / "code-run.txt").read_text()
     assert stored == result.output
     assert env.doc()["output_sha256"] == hashlib.sha256(stored.encode()).hexdigest()
-    # the prompt applies its one budgeted pass to the stored text: one omitted line, no stray "["
-    text = prompt._code_run_text(result, 100)  # pyright: ignore[reportPrivateUsage]
-    assert text.count("omitted") == 1 and text.count("[") == 1 and text.count("]") == 1
-    assert "\n[... " in text and " bytes omitted ...]\n" in text
+    assert env.doc()["bytes"] == 100 and env.doc()["truncated"] is True
+    # the stored text is within the budget: the prompt's pass cuts nothing
+    assert prompt._code_run_text(result, 100) == stored  # pyright: ignore[reportPrivateUsage]
 
 
 def test_a_secret_straddling_the_cap_leaks_no_prefix(env: Env) -> None:
@@ -664,7 +663,7 @@ def test_one_byte_over_the_cap_is_truncated(env: Env) -> None:
 
 
 def test_the_output_cap_is_bounded(env: Env) -> None:
-    assert codeexec.limits_of({"max_output_bytes": 10**12}).max_output_bytes == 32 << 20
+    assert codeexec.limits_of({"max_output_bytes": 10**12}).max_output_bytes == 4 << 20
     assert codeexec.limits_of({"max_output_bytes": 5000}).max_output_bytes == 5000
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Final
 
+from .codeexec import MAX_OUTPUT_CEILING
 from .config_semantic import read_guidelines_file
 from .manifest import Manifest, build_manifest
 from .prefetch import Prefetch, PreviousReview, load_previous, prefetch
@@ -82,5 +83,7 @@ def compose_prompt(
         guidelines=guidelines,
         nits=bool(s.value("nits")),
         limits=run_limits(s),
-        max_output_bytes=int(code_cfg.get("max_output_bytes", DEFAULT_MAX_OUTPUT_BYTES)),
+        max_output_bytes=min(
+            int(code_cfg.get("max_output_bytes", DEFAULT_MAX_OUTPUT_BYTES)), MAX_OUTPUT_CEILING
+        ),
     )
