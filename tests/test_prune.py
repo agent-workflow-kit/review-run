@@ -262,11 +262,11 @@ def test_a_database_failure_after_the_directory_leaves_the_row_for_retry(
     def boom(*a: object, **k: object) -> None:
         raise RemoveError("lease_lost")
 
-    monkeypatch.setattr(mod, "_delete_rows", boom)
-    res = prune(root, opts())
+    with monkeypatch.context() as failing:  # ends only this patch, never the autouse isolation
+        failing.setattr(mod, "_delete_rows", boom)
+        res = prune(root, opts())
     assert outcome(res) == {rid: ("failed", "lease_lost")}
     assert exists(root, rid)
-    monkeypatch.undo()
     assert outcome(prune(root, opts())) == {rid: ("deleted", None)}
 
 
@@ -420,11 +420,11 @@ def test_an_unremovable_directory_is_a_closed_failure(
     def refuse(*a: object, **k: object) -> None:
         raise PermissionError(13, "denied")
 
-    monkeypatch.setattr(mod.os, "rmdir", refuse)
-    res = prune(root, opts())
+    with monkeypatch.context() as failing:  # ends only this patch, never the autouse isolation
+        failing.setattr(mod.os, "rmdir", refuse)
+        res = prune(root, opts())
     assert outcome(res) == {rid: ("failed", "delete_failed")}
     assert exists(root, rid) and res.warnings() == ["prune_failed"]
-    monkeypatch.undo()
     assert outcome(prune(root, opts())) == {rid: ("deleted", None)}
 
 
