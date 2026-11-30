@@ -901,8 +901,11 @@ child = 0
 if mode[0] == "kill":
     os._exit(1)
 try:
-    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, close_fds=True, process_group=0,
-                             preexec_fn=die_with_supervisor).pid
+    # Keep the Popen object alive: a dropped one reaps an already ended command in __del__, and
+    # the status below would never be seen (the loop would spin on "no children" forever).
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, close_fds=True, process_group=0,
+                            preexec_fn=die_with_supervisor)
+    child = proc.pid
 except OSError:
     os.write(fd, b'{"code": 127}')
     os._exit(0)
@@ -923,7 +926,9 @@ def reap():
                 result = {"code": os.WEXITSTATUS(st)}
 term_at = None
 while True:
-    reap()
+    gone = reap()
+    if result is None and gone:
+        result = {"code": 127}  # no child is left and none was seen to end: never spin on it
     if result is not None:
         break
     if mode[0] == "term" and term_at is None:

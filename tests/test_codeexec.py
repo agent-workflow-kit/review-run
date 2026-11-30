@@ -1019,3 +1019,41 @@ def test_a_process_holding_the_throwaway_is_never_signaled_without_a_sandbox(env
     finally:
         other.kill()  # the exact process this test started
         other.wait()
+
+
+_SLOW_AFTER_SPAWN = """
+import subprocess, time
+class _Slow(subprocess.Popen):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        time.sleep(0.5)  # the command is long gone before the supervisor looks at it again
+subprocess.Popen = _Slow
+"""
+
+
+def test_a_command_that_ends_before_the_supervisor_looks_is_still_reported(env: Env) -> None:
+    """Issue #111: the supervisor must not lose the status of a command that exits right after the
+    spawn (a loaded machine descheduling the supervisor there). The status came from ``waitpid``
+    in its own loop; a dropped ``Popen`` object reaped the command first, so the loop never saw
+    it and spun forever. The delay is injected after the spawn to force that interleaving."""
+    cmd = script(env.tmp, "import sys; sys.exit(7)")
+    r, w = os.pipe()
+    args = [sys.executable, "-I", "-c", _SLOW_AFTER_SPAWN + gateway._COMMAND_SUPERVISOR]  # pyright: ignore[reportPrivateUsage]
+    args += [str(w), "1", str(os.getpid()), "-", *cmd]
+    proc = subprocess.Popen(
+        args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        pass_fds=(w,), start_new_session=True, cwd=str(env.work),
+    )  # fmt: skip
+    os.close(w)
+    try:
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            pytest.fail("the supervisor lost the command's status and never finished")
+        data = os.read(r, 4096)
+    finally:
+        os.close(r)
+        if proc.poll() is None:
+            proc.kill()  # the exact process this test started
+            proc.wait()
+    assert json.loads(data) == {"code": 7}

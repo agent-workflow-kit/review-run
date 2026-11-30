@@ -177,8 +177,30 @@ def _finish(handle: gw.CommandHandle) -> gw.CommandExit:
         if done is not None:
             return done
         time.sleep(0.02)
+    state = _proc_state(handle.pid)
+    children = _proc_state_of_children(handle.pid)
     handle.stop(1.0)  # cleanup only; the stop result is not a test outcome
-    pytest.fail("the supervised command did not finish within 60 s")
+    pytest.fail(
+        f"the supervised command did not finish within 60 s (issue #111: the supervisor lost the "
+        f"command's status once); supervisor pid {handle.pid} state {state}, children {children}"
+    )
+
+
+def _proc_state(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            return f.read().rsplit(b")", 1)[1].split()[0].decode()
+    except (OSError, IndexError):
+        return "gone"
+
+
+def _proc_state_of_children(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/task/{pid}/children", encoding="ascii") as f:
+            kids = f.read().split()
+    except OSError:
+        return "unreadable"
+    return ", ".join(f"{k}:{_proc_state(int(k))}" for k in kids) or "none"
 
 
 def test_start_command_starts_a_found_command_by_its_absolute_path(
