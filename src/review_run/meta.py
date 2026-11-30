@@ -385,9 +385,8 @@ def run_pr_code_configured(settings: RunSettings) -> bool:
 
 def skill_version(skill: str) -> str | None:
     """The bundled plugin's ``plugin.json`` version for the default skill, else null.
-    TODO(#77): the file says ``0.0.0`` until the release keeps it in step; it is also read at
-    finalize time, not at launch time, so a plugin updated during the run is reported as it is
-    then."""
+    The release job stamps the file with the package version (#77); it is read at finalize
+    time, not at launch time, so a plugin updated during the run is reported as it is then."""
     if skill != DEFAULT_SKILL:
         return None
     data = read_plugin_json()

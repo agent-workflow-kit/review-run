@@ -50,6 +50,8 @@ addopts = "-m 'not live'"
 
 [tool.semantic_release]
 version_toml = ["pyproject.toml:project.version"]
+# The bundled plugin's version (meta.skill_version reads it); PSR stages the file with the release commit.
+version_variables = ["plugin/.claude-plugin/plugin.json:version"]
 commit_parser = "conventional"
 allow_zero_version = true
 major_on_zero = false

@@ -311,6 +311,30 @@ def test_the_wheel_includes_the_plugin() -> None:
     assert force["plugin"] == "review_run/plugin"
 
 
+def test_plugin_version_matches_the_package_version() -> None:
+    """The release job stamps both files (``version_variables`` in pyproject.toml); a mismatch
+    means the release config dropped plugin.json or someone edited a version by hand."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    plugin = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert plugin["version"] == project["project"]["version"], (
+        "plugin/.claude-plugin/plugin.json version differs from pyproject.toml: the release must "
+        "stamp both ([tool.semantic_release] version_variables); never edit either by hand"
+    )
+
+
+def test_release_config_stamps_plugin_json() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    psr = project["tool"]["semantic_release"]
+    assert "plugin/.claude-plugin/plugin.json:version" in psr["version_variables"]
+    assert psr["version_toml"] == ["pyproject.toml:project.version"]
+    text = (PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+    shape = r'(?<![\w.-])"version"\s*:\s*"\d+\.\d+\.\d+"'
+    assert len(re.findall(shape, text)) == 1, (
+        'plugin.json must hold exactly one "version": "X.Y.Z" entry of the shape the '
+        "release tool rewrites; it skips the file silently otherwise"
+    )
+
+
 # -- the deny list stays in step with the interface ---------------------------------------------
 
 
