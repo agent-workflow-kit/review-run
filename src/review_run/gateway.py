@@ -819,6 +819,8 @@ def on_kill(*_):
     mode[0] = "kill"
 signal.signal(signal.SIGTERM, on_term)
 signal.signal(signal.SIGUSR1, on_kill)
+# SIG_IGN survives exec and makes the kernel reap children, so waitpid would lose their status.
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 libc = None
 if sys.platform.startswith("linux"):
     libc = ctypes.CDLL(None, use_errno=True)

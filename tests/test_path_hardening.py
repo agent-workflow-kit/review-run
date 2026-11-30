@@ -181,8 +181,8 @@ def _finish(handle: gw.CommandHandle) -> gw.CommandExit:
     children = _proc_state_of_children(handle.pid)
     handle.stop(1.0)  # cleanup only; the stop result is not a test outcome
     pytest.fail(
-        f"the supervised command did not finish within 60 s (issue #111: the supervisor lost the "
-        f"command's status once); supervisor pid {handle.pid} state {state}, children {children}"
+        f"the supervised command did not finish within 60 s; supervisor pid {handle.pid} "
+        f"state {state}, children {children}"
     )
 
 
