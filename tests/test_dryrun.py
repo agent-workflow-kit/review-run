@@ -948,3 +948,64 @@ def test_the_leak_count_still_reads_leaks_without_side_files(world: World) -> No
     before = state_listing(root)
     assert peek_leaked_throwaway_count(root) == 5
     assert state_listing(root) == before
+
+
+def _dry_prompt(world: World, cli, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:  # type: ignore[no-untyped-def]
+    from review_run import dryrun
+
+    prompts: list[str] = []
+    real = dryrun.write_prompt_files
+
+    def spy(scratch: Path, files: Any, manifest: Any) -> None:
+        prompts.append(files.prompt)
+        real(scratch, files, manifest)
+
+    monkeypatch.setattr(dryrun, "write_prompt_files", spy)
+    res = cli("--json", "run", PR_URL, "--dry-run")
+    assert res.code == 0, res.err
+    assert len(prompts) == 1
+    return res.envelope(), prompts[0]
+
+
+def test_the_prompt_of_a_configured_repo_names_the_skip_a_real_run_would_report(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    with_bwrap(world, monkeypatch, usable=False)
+    doc, prompt = _dry_prompt(world, cli, monkeypatch)
+    assert doc["code_run_plan"]["would_skip"] == "sandbox_unavailable"
+    assert "No test output exists: the code run was skipped (sandbox_unavailable)." in prompt
+    assert "no code run is configured" not in prompt
+
+
+def test_the_prompt_of_a_configured_repo_without_a_skip_says_not_run_in_a_dry_run(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    with_bwrap(world, monkeypatch)
+    doc, prompt = _dry_prompt(world, cli, monkeypatch)
+    assert doc["code_run_plan"]["would_skip"] is None
+    assert "No test output exists: a code run is configured and is not run in a dry run." in prompt
+    assert "no code run is configured" not in prompt
+
+
+def test_the_prompt_of_a_repo_without_run_pr_code_is_unchanged(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    _, prompt = _dry_prompt(world, cli, monkeypatch)
+    assert "No test output exists: no code run is configured." in prompt
+
+
+def test_the_prompt_is_the_fixed_line_when_the_code_plan_facts_are_unknown(
+    world: World, cli, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    from review_run import dryrun
+
+    world.config_text += CODE
+    world.config()
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise RuntimeError("probe crash")
+
+    monkeypatch.setattr(dryrun, "code_run_plan", boom)
+    doc, prompt = _dry_prompt(world, cli, monkeypatch)
+    assert doc["code_run_plan"]["sandbox_probe"] == "unknown"
+    assert "a code run is configured and is not run in a dry run." in prompt

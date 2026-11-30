@@ -15,9 +15,11 @@ Any other failure while the plan is built (an unreadable guidelines file, a prom
 fit, a write error) is the plan's ``would_fail`` ``["internal"]``, as a real run ends ``internal``
 (exit 12) there. A SIGTERM unwinds (exit 143) so the scratch directory is still removed.
 
-The code-run plan runs the bubblewrap probe (read-only, through the gateway) and decides the
-sandbox skip with ``sandbox.decide``, the function a real run uses. ``tools`` lists the sibling
-tools steps 1 and 2 resolved, then ``bwrap`` (whatever ``would_skip`` is).
+The code-run plan is computed first: the prompt says what it decides (the skip a real run would
+report, else a fixed not-run line; ``CodeRunInput.for_dry_run``). It runs the bubblewrap probe
+(read-only, through the gateway) and decides the sandbox skip with ``sandbox.decide``, the
+function a real run uses. ``tools`` lists the sibling tools steps 1 and 2 resolved, then ``bwrap``
+(whatever ``would_skip`` is).
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from .errors import ExitCode, ReviewRunError
 from .inputs import compose_prompt, fetch_and_manifest, fetch_comments
 from .prefetch import PrefetchFailure
 from .preflight import PLACEHOLDER_RUN_ID, RunPlan, scratch_dir
-from .prompt import input_paths, write_prompt_files
+from .prompt import CodeRunInput, input_paths, write_prompt_files
 from .sanitizer import sanitize_inline
 from .store import Store, peek_leaked_throwaway_count
 from .throwaway import LEAK_LIMIT
@@ -133,8 +135,21 @@ def _unknown_code_run_plan(plan: RunPlan) -> dict[str, Any]:
     }
 
 
+def _prompt_code_run(plan: RunPlan, code_plan: dict[str, Any]) -> CodeRunInput:
+    """What the prompt says about the code run: nothing configured is the real run's own line; a
+    configured one is the skip a real run would report now, else the fixed not-run line (also
+    when the facts are unknown, ``would_skip`` being ``None`` then)."""
+    if not code_plan["configured"]:
+        return CodeRunInput.not_configured()
+    return CodeRunInput.for_dry_run(code_plan["would_skip"])
+
+
 def _build(
-    plan: RunPlan, root: Path, run_dir: Path, store: Store | None
+    plan: RunPlan,
+    root: Path,
+    run_dir: Path,
+    store: Store | None,
+    code_run: CodeRunInput,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, int], list[str], list[str]]:
     fetched, manifest, previous = fetch_and_manifest(plan, store)
     comments = fetch_comments(plan)  # a read of its own; nothing is stored
@@ -146,6 +161,7 @@ def _build(
             manifest=manifest,
             previous=previous,
             comments=comments,
+            code_run=code_run,
         )
         write_prompt_files(scratch, files, manifest)  # the same writer a run uses
     argv = lc.launch_argv(
@@ -176,14 +192,23 @@ def build_plan(
     argv: list[str] = []
     would_fail: list[str] = []
     warnings: list[str] = []
+    code_failed = False
+    try:
+        code_plan, tools = code_run_plan(plan, root, host_env)
+    except ReviewRunError:
+        raise  # state_unsafe, schema_newer: the command's error envelope, not a plan outcome
+    except Exception:  # a real run ends ``internal`` here too; its facts are then unknown
+        code_failed = True
+        code_plan, tools = _unknown_code_run_plan(plan), []
+    code_run = _prompt_code_run(plan, code_plan)
     try:
         # A signal unwinds through the scratch directory's ``finally`` (``run`` is guarded by
         # ``signals.guarded``; the guard ignores a second signal during the removal).
         if plan.previous is None:
-            built = _build(plan, root, run_dir, None)
+            built = _build(plan, root, run_dir, None, code_run)
         else:
             with Store.open(Path(root)) as store:  # a store error is the command's (below)
-                built = _build(plan, root, run_dir, store)
+                built = _build(plan, root, run_dir, store, code_run)
         manifest_json, coverage, sizes, argv, warnings = built
     except PrefetchFailure as exc:
         would_fail = [exc.reason]
@@ -191,14 +216,8 @@ def build_plan(
         raise  # state_unsafe, schema_newer, ...: the command's error envelope, not a plan outcome
     except Exception:  # a real run ends ``internal`` (the runner's catch-all) wherever this fails
         would_fail = ["internal"]
-    try:
-        code_plan, tools = code_run_plan(plan, root, host_env)
-    except ReviewRunError:
-        raise  # state_unsafe, schema_newer: the command's error envelope, not a plan outcome
-    except Exception:  # a real run ends ``internal`` here too; its facts are then unknown
-        if "internal" not in would_fail:
-            would_fail.append("internal")
-        code_plan, tools = _unknown_code_run_plan(plan), []
+    if code_failed and "internal" not in would_fail:
+        would_fail.append("internal")
     would_exit = ExitCode.FAILED if would_fail else ExitCode.OK
     return {
         "schema_version": SCHEMA_VERSION,

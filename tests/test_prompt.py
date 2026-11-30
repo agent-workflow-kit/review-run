@@ -1045,3 +1045,12 @@ def test_previous_review_body_cut_between_cr_and_lf_leaves_no_marker() -> None:
     line = next(ln for ln in out.inputs[-1].text.split("\n") if ln.startswith("{"))
     assert "U+000D" not in line
     assert json.loads(line)["body"] == "a" * 299
+
+
+def test_code_run_configured_but_not_run_is_one_fixed_trusted_line() -> None:
+    out = build(code_run=pr.CodeRunInput.configured_not_run())
+    assert "code-run" not in [s for s, _ in fenced_blocks(out.prompt)]
+    assert (
+        "No test output exists: a code run is configured and is not run in a dry run." in out.prompt
+    )
+    assert "no code run is configured" not in out.prompt
