@@ -62,7 +62,13 @@ class Probe:
     spent: float = 0.0
 
     def run(
-        self, name: str, deny: list[str], prompt: str, *, mcp: bool = False, profile: Path | None = None
+        self,
+        name: str,
+        deny: list[str],
+        prompt: str,
+        *,
+        mcp: bool = False,
+        profile: Path | None = None,
     ) -> tuple[dict[str, Any], list[str], str]:
         """One ``claude -p`` run: ``(init object, tool_reference names ToolSearch returned, result text)``."""
         settings = self.root / f"{name}.settings.json"
@@ -70,7 +76,8 @@ class Probe:
             settings.write_text(profile.read_text(encoding="utf-8"), encoding="utf-8")
         else:
             settings.write_text(
-                json.dumps({"permissions": {"allow": ["ToolSearch"], "deny": deny}}), encoding="utf-8"
+                json.dumps({"permissions": {"allow": ["ToolSearch"], "deny": deny}}),
+                encoding="utf-8",
             )
         argv = [
             "claude", "-p", "--output-format", "stream-json", "--verbose", "--model", rt.MODEL,
@@ -140,7 +147,16 @@ def probe(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Probe]:
         copy.chmod(0o600)
         (root / "stub_mcp.py").write_text(STUB_MCP, encoding="utf-8")
         (root / "mcp.json").write_text(
-            json.dumps({"mcpServers": {"probe": {"command": "/usr/bin/python3", "args": [str(root / "stub_mcp.py")]}}}),
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "probe": {
+                            "command": "/usr/bin/python3",
+                            "args": [str(root / "stub_mcp.py")],
+                        }
+                    }
+                }
+            ),
             encoding="utf-8",
         )
         env = Probe(root)
@@ -151,7 +167,9 @@ def probe(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Probe]:
         shutil.rmtree(root / "home", ignore_errors=True)
 
 
-def test_mcp_star_leaves_the_resource_tools_and_the_bundled_profile_removes_them(probe: Probe) -> None:
+def test_mcp_star_leaves_the_resource_tools_and_the_bundled_profile_removes_them(
+    probe: Probe,
+) -> None:
     """Control: a connected stub server and only ``mcp__*`` denied: its own tool is gone, the three
     resource tools stay (the finding of #127). Under the bundled profile none of them is listed."""
     init, _, _ = probe.run("mcpstar", ["mcp__*"], PROMPT_OK, mcp=True)
@@ -177,7 +195,9 @@ def test_a_wildcard_deny_matches_a_non_mcp_tool_name(probe: Probe) -> None:
 
 def test_a_denied_deferred_tool_is_not_returned_by_tool_search(probe: Probe) -> None:
     _, control, _ = probe.run("search-none", [], PROMPT_SEARCH)
-    assert {"CronCreate", "SendMessage", "EnterWorktree"} <= set(control), "control lost its meaning"
+    assert {"CronCreate", "SendMessage", "EnterWorktree"} <= set(control), (
+        "control lost its meaning"
+    )
     init, refs, _ = probe.run("search-deny", ["CronCreate", "Send*"], PROMPT_SEARCH)
     assert "CronCreate" not in init["tools"]
     assert "CronCreate" not in refs and "SendMessage" not in refs
