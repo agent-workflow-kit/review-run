@@ -256,12 +256,11 @@ def test_missing_skill_ends_exit_22(live: rt.Live) -> None:
     assert "review-run:review-pr" in init["skills"]
 
 
-def test_notebook_edit_deny_leaves_write_working(live: rt.Live) -> None:
-    """The bundled profile (which denies ``NotebookEdit``) as a configured profile: the tool is
-    absent from the init list and the session still writes ``artifacts/review.json`` and ends
-    ``done``."""
+def test_bundled_profile_as_configured_profile_leaves_write_working(live: rt.Live) -> None:
+    """The bundled profile (which denies ``NotebookEdit``; tests/test_settings.py pins that) used
+    as a configured profile: the tool is absent from the init list and the session still writes
+    ``artifacts/review.json`` and ends ``done``."""
     profile = json.loads((REPO / "plugin" / "permission_profile.json").read_text())
-    assert "NotebookEdit" in profile["permissions"]["deny"]
     path = live.root / "profile-nb.json"
     path.write_text(json.dumps(profile))
     path.chmod(0o600)
@@ -271,7 +270,7 @@ def test_notebook_edit_deny_leaves_write_working(live: rt.Live) -> None:
     doc = cli.doc
     assert cli.rc == 0, (cli.err, doc)
     assert doc["state"] == "done" and doc["artifact"] is not None
-    init = live.session_of(doc, "notebook_edit_deny")
+    init = live.session_of(doc, "bundled_as_configured")
     assert "NotebookEdit" not in init["tools"]
     assert "tools_unchecked" in doc["warnings"]  # a configured profile is never compared
 

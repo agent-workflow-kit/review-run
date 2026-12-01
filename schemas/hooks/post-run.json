@@ -126,7 +126,7 @@
     "tools_unexpected": {
       "type": "integer",
       "minimum": 0,
-      "description": "How many tools outside the pinned set the init list held; never their names. Always 0 when tools_checked is false (the tools were not checked)."
+      "description": "How many tools outside the expected set of the tool inventory rule (interface.md) the init list held; never their names. Always 0 when tools_checked is false (the tools were not checked)."
     },
     "verdict": {
       "$ref": "../defs.json#/$defs/verdict"
