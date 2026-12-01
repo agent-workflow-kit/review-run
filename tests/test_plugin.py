@@ -165,8 +165,8 @@ def test_header_states_coverage_is_required(needle: str) -> None:
 
 DENIED_RULE = (
     "A denied command is denied for that command only, not for all of Bash for the session; "
-    "`claude-session report` is always allowed and must be your last command, and the run is "
-    "lost without it."
+    "`claude-session report`, run as a bare command with absolute paths, is always allowed and "
+    "must be your last command, and the run is lost without it."
 )
 
 
