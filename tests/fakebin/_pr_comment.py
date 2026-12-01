@@ -90,7 +90,8 @@ def check_draft(raw: str) -> tuple[int, dict[str, Any]]:
         draft = json.loads(raw)
     except ValueError:
         doc = {"valid": False, "schema_version": None, "draft_id": None, "findings": None,
-               "errors": [{"pointer": "", "message": "not valid JSON", "kind": None}]}  # fmt: skip
+               "errors": [{"pointer": "", "message": "draft is not valid JSON",
+                           "kind": None}]}  # fmt: skip
         return 2, doc
     errors: list[dict[str, Any]] = []
     for err in sorted(
@@ -147,14 +148,19 @@ def check_draft(raw: str) -> tuple[int, dict[str, Any]]:
     return (0 if doc["valid"] else 2), doc
 
 
+# Real pr-comment 0.39.1 flags a "```suggestion" fence (any case, optional blanks after the
+# backticks) in a suggestion line and nothing else: "```", "~~~" and "x ```" alone pass.
+_SUGGESTION_FENCE = re.compile(r"```\s*suggestion", re.IGNORECASE)
+
+
 def _text_errors(node: Any, pointer: str) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     if isinstance(node, str):
         if any(unicodedata.category(c) == "Cc" and c not in "\n\t" for c in node):
-            found.append({"pointer": pointer, "message": "control character",
+            found.append({"pointer": pointer, "message": "control character or lone surrogate",
                           "kind": "control_character"})  # fmt: skip
         elif pointer.endswith("/suggestion/lines") or "/suggestion/lines/" in pointer:
-            if "```" in node:
+            if _SUGGESTION_FENCE.search(node):
                 found.append({"pointer": pointer, "message": "suggestion fence",
                               "kind": "suggestion_fence"})  # fmt: skip
     elif isinstance(node, dict):
@@ -210,7 +216,15 @@ def handler(call: Call, parsed: Parsed) -> Out:
 def _check(call: Call, parsed: Parsed, cfg: dict[str, Any]) -> Out:
     if parsed.has("--expect-plan"):
         raise Usage("--expect-plan applies to posting commands only")
-    raw = _read_source(call, parsed.args[0])
+    try:
+        raw = _read_source(call, parsed.args[0])
+    except Usage:
+        # Real pr-comment 0.39.1: an unreadable path is an ordinary invalid-draft document (exit
+        # 2, no error envelope).
+        doc = {"valid": False, "schema_version": None, "draft_id": None, "findings": None,
+               "errors": [{"pointer": "", "message": "draft file cannot be opened",
+                           "kind": None}]}  # fmt: skip
+        return Out(exit=2, doc=doc, stderr="invalid draft")
     step = next_step(TOOL, "draft check")
 
     def default() -> Out:

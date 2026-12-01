@@ -123,7 +123,7 @@ def mutate(path: tuple[Any, ...], value: Any) -> dict[str, Any]:
         ),  # fmt: skip
         (lambda d: d.update(findings=[finding(body="a\x07b")]), "/findings/0/body"),
         (
-            lambda d: d.update(findings=[finding(suggestion={"lines": ["```"]})]),
+            lambda d: d.update(findings=[finding(suggestion={"lines": ["```suggestion"]})]),
             "/findings/0/suggestion/lines/0",
         ),  # fmt: skip
         (
@@ -173,7 +173,20 @@ def test_check_reads_a_file_path(fakebin: FakeBin) -> None:
     code, doc, _ = run(fakebin, "draft", "check", str(path), "--json")
     assert code == 0 and doc["valid"]
     code, doc, _ = run(fakebin, "draft", "check", str(fakebin.dir / "missing.json"), "--json")
-    assert code == 2 and doc["error"]["code"] == "invalid_draft"
+    assert code == 2 and doc["valid"] is False and doc["findings"] is None
+    assert doc["errors"] == [
+        {"pointer": "", "message": "draft file cannot be opened", "kind": None}
+    ]  # the real tool's document, not an error envelope
+
+
+def test_check_flags_only_a_suggestion_fence_like_the_real_tool(fakebin: FakeBin) -> None:
+    for line, valid in (("```", True), ("x ```", True), ("~~~", True), ("``` SuggestION", False)):
+        draft = new_draft(fakebin)
+        draft["findings"] = [finding(suggestion={"lines": [line]})]
+        code, doc = check(fakebin, draft)
+        assert (code == 0) is valid, line
+        if not valid:
+            assert doc["errors"][0]["kind"] == "suggestion_fence"
 
 
 @pytest.mark.parametrize(

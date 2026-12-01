@@ -19,6 +19,7 @@ import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -32,7 +33,18 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if Path(str(item.fspath)).resolve().is_relative_to(HERE):
             item.add_marker(pytest.mark.live)
-            item.add_marker(pytest.mark.live_bwrap)
+            if not Path(str(item.fspath)).name.startswith("test_roundtrip"):
+                item.add_marker(pytest.mark.live_bwrap)  # the round trip needs no bubblewrap
+
+
+def pytest_terminal_summary(terminalreporter: Any) -> None:
+    from tests.live.rt_harness import COSTS
+
+    if COSTS:
+        terminalreporter.write_sep("-", "live model spend (USD, from the session result files)")
+        for label, cost in sorted(COSTS.items()):
+            terminalreporter.write_line(f"{label}: {cost:.4f}")
+        terminalreporter.write_line(f"total: {sum(COSTS.values()):.4f}")
 
 
 @pytest.fixture(autouse=True)
