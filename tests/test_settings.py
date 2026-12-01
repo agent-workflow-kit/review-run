@@ -67,8 +67,10 @@ DENIES = [
     "Agent", "Task", "WebFetch", "WebSearch", "mcp__*", "SendMessage", "ListAgents", "TaskStop",
     "Workflow", "ReportFindings", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup",
     "EnterWorktree", "ExitWorktree", "RemoteTrigger", "PushNotification", "PublishPlugin",
-    "ShareOnboardingGuide", "DesignSync", "Monitor", "NotebookEdit", "Bash(gh:*)", "Bash(glab:*)",
-    "Bash(agent-spawn:*)", "Bash(memoctl add:*)",
+    "ShareOnboardingGuide", "DesignSync", "Monitor", "NotebookEdit",
+    "Artifact", "ClaudeDesign", "Projects", "SendUserFile", "SendUserMessage", "SendFeedback", "SetGoal",
+    "OfferChromeSetup", "ReadNotifications",
+    "Bash(gh:*)", "Bash(glab:*)", "Bash(agent-spawn:*)", "Bash(memoctl add:*)",
 ]  # fmt: skip
 
 
@@ -84,6 +86,17 @@ def test_the_bundled_profile_does_not_deny_the_write_tools_by_bare_name() -> Non
     deny = json.loads((REPO_PLUGIN / "permission_profile.json").read_text("utf-8"))
     names = deny["permissions"]["deny"]
     assert not {"Edit", "Write"} & set(names)
+
+
+def test_the_bundled_profile_denies_the_account_bound_tools_by_bare_name() -> None:
+    deny = json.loads((REPO_PLUGIN / "permission_profile.json").read_text("utf-8"))
+    names = set(deny["permissions"]["deny"])
+    account = {
+        "Artifact", "ClaudeDesign", "Projects", "SendUserFile", "SendUserMessage",
+        "SendFeedback", "SetGoal", "OfferChromeSetup", "ReadNotifications",
+    }  # fmt: skip
+    assert account <= names
+    assert not {"Skill", "Read", "Write", "Edit", "Bash", "ToolSearch"} & names
 
 
 def test_the_bundled_profile_denies_notebook_edit_by_bare_name() -> None:
