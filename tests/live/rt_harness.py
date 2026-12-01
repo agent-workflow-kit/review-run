@@ -169,11 +169,14 @@ class Live:
         for path in results:
             if path in self.counted:
                 continue
+            last: float | None = None
             for item in read_stream(path):
                 cost = item.get("total_cost_usd")
                 if item.get("type") == "result" and isinstance(cost, float):
-                    COSTS[label] = COSTS.get(label, 0.0) + cost
-                    self.counted.add(path)
+                    last = cost  # one result line per file: the last one, never a sum
+            if last is not None:
+                COSTS[label] = COSTS.get(label, 0.0) + last
+                self.counted.add(path)
 
     def session_of(self, doc: dict[str, Any], label: str) -> dict[str, Any]:
         """The init object of the run's session (its last result file); the cost of every run of
@@ -256,8 +259,10 @@ def wipe_root(root: Path) -> None:
         (root.joinpath(*name)).unlink(missing_ok=True)
     for dirpath, dirnames, _ in os.walk(root):
         for name in (".", *dirnames):
+            target = Path(dirpath) / name
             try:
-                (Path(dirpath) / name).chmod(0o700)
+                if not target.is_symlink():  # never chmod through a link
+                    target.chmod(0o700)
             except OSError:
                 pass  # rmtree reports what it cannot delete
     shutil.rmtree(root)
@@ -275,7 +280,7 @@ def pid_is_review_run(pid: int) -> bool:
 
 def stop_leftovers(live: Live) -> list[str]:
     """Stop what a test left running: recorded ``review-run`` children (SIGTERM to the exact pid
-    whose command line is confirmed) and the running agents of the private state (by exact id).
+    whose command line is confirmed) and the launching and live agents of the private state (by exact id).
     Returns what could not be stopped."""
     problems: list[str] = []
     for pid in live.pids:
@@ -284,15 +289,19 @@ def stop_leftovers(live: Live) -> list[str]:
         os.kill(pid, signal.SIGTERM)
         if not wait_for(lambda pid=pid: not pid_is_review_run(pid), 60):
             problems.append(f"review-run pid {pid} still running after SIGTERM")
-    listed = live.tool("agent-spawn", "list", "--json")
-    if listed.returncode != 0:
-        problems.append(f"agent-spawn list failed (rc {listed.returncode})")
-        return problems
-    for agent in json.loads(listed.stdout)["agents"]:
-        if agent.get("status") == "running":
+    try:
+        listed = live.tool("agent-spawn", "list", "--json")
+        if listed.returncode != 0:
+            problems.append(f"agent-spawn list failed (rc {listed.returncode})")
+            return problems
+        for agent in json.loads(listed.stdout)["agents"]:
+            if agent.get("status") not in ("launching", "live"):
+                continue
             stopped = live.tool("agent-spawn", "stop", "--json", str(agent["agent_id"]))
             if stopped.returncode != 0:
                 problems.append(f"agent {agent['agent_id']} not stopped (rc {stopped.returncode})")
+    except (ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
+        problems.append(f"agent cleanup failed: {type(exc).__name__}: {exc}")
     return problems
 
 

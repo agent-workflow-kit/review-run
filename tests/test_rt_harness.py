@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -69,3 +70,76 @@ def test_make_live_wipes_the_tree_when_a_copy_fails(
 def test_a_pid_that_is_not_review_run_is_not_ours() -> None:
     assert rt.pid_is_review_run(1) is False
     assert rt.pid_is_review_run(2**22 + 1) is False
+
+
+def fake_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: bytes
+) -> tuple[rt.Live, list[str]]:
+    live = rt.Live(tmp_path, "pr", {})
+    stopped: list[str] = []
+
+    def tool(*argv: str, stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(list(argv), 0, listing, b"")
+        stopped.append(argv[-1])
+        return subprocess.CompletedProcess(list(argv), 0, b"{}", b"")
+
+    monkeypatch.setattr(live, "tool", tool)
+    return live, stopped
+
+
+def test_stop_leftovers_stops_launching_and_live_agents_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agents = [
+        {"agent_id": "a1", "status": "live"},
+        {"agent_id": "a2", "status": "launching"},
+        {"agent_id": "a3", "status": "torn_down"},
+        {"agent_id": "a4", "status": "parked"},
+    ]
+    live, stopped = fake_live(tmp_path, monkeypatch, json.dumps({"agents": agents}).encode())
+    assert rt.stop_leftovers(live) == []
+    assert stopped == ["a1", "a2"]
+
+
+@pytest.mark.parametrize("listing", [b"not json", b"{}", b'{"agents": [1]}'])
+def test_stop_leftovers_reports_a_malformed_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: bytes
+) -> None:
+    live, _ = fake_live(tmp_path, monkeypatch, listing)
+    assert rt.stop_leftovers(live) != []
+
+
+def test_stop_leftovers_reports_a_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    live = rt.Live(tmp_path, "pr", {})
+
+    def tool(*argv: str, stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        raise subprocess.TimeoutExpired(list(argv), 120)
+
+    monkeypatch.setattr(live, "tool", tool)
+    assert rt.stop_leftovers(live) != []
+
+
+def test_wipe_root_does_not_chmod_through_symlinks(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o755)
+    root = tmp_path / "rr"
+    root.mkdir()
+    (root / "link").symlink_to(outside, target_is_directory=True)
+    rt.wipe_root(root)
+    assert not root.exists()
+    assert outside.stat().st_mode & 0o777 == 0o755
+
+
+def test_record_costs_counts_one_result_line_per_file(tmp_path: Path) -> None:
+    rt.COSTS.pop("t4", None)
+    path = tmp_path / "result.json"
+    path.write_text(
+        '{"type": "result", "total_cost_usd": 0.5}\n{"type": "result", "total_cost_usd": 0.75}\n',
+        encoding="utf-8",
+    )
+    live = rt.Live(tmp_path, "pr", {})
+    live.record_costs("t4", path)
+    assert rt.COSTS["t4"] == 0.75
+    rt.COSTS.pop("t4")
