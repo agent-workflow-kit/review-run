@@ -164,8 +164,9 @@ def marked(marker: str) -> list[int]:
 
 
 def reap(pids: list[int], marker: str) -> None:
-    """End exactly these PIDs (found by ``marked``), each re-verified just before the signal; only
-    to clean up after a failed test."""
+    """Signal only the PIDs in ``pids`` (the survivors list a test captured from ``marked`` or
+    ``wait_gone``), each re-verified against ``marker`` just before the signal; only to clean up
+    after a failed test."""
     for pid in pids:
         if not verified(pid, marker):
             continue

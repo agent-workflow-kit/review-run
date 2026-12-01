@@ -715,9 +715,13 @@ def test_many_empty_files_stop_the_command_by_the_inode_bound(lab: Lab) -> None:
         made = len(list(lab.work.iterdir()))
         # the bound counts every inode the file system lost, ours and other processes' (a build
         # on the same disk, the cause of the one failure seen under load: made fell below 3000):
-        # take the other processes' share out of the lower bound
+        # allow only a small capped share of other processes' churn in the lower bound, and
+        # require that the bound (not the 60 s timeout) stopped the command
         ambient = max(0, before.f_favail - os.statvfs(lab.work).f_favail - made)
-        assert "FINISHED" not in result.out and 3000 <= made + ambient < 390000, (made, ambient)
+        allowance = min(ambient, 200)
+        assert result.doc["timed_out"] is False, result.doc
+        assert "FINISHED" not in result.out, result.out
+        assert 3000 - allowance <= made < 390000, (made, ambient)
         assert result.doc["status"] == "failed" and result.doc["signal"] == "SIGTERM"
     finally:
         for entry in lab.work.iterdir():
@@ -739,20 +743,23 @@ def test_exit_codes_and_signals_are_mapped(lab: Lab) -> None:
 def test_a_timeout_ends_the_namespace_with_sigterm(lab: Lab) -> None:
     tag = "7" + str(secrets.randbelow(10**6)).zfill(6)
     started = time.monotonic()
+    survivors: list[int] = []
     try:
         result = lab.sh(f"sleep 100{tag}", config={"timeout": "1s"})
         elapsed = time.monotonic() - started
         assert result.doc["timed_out"] is True and result.doc["signal"] == "SIGTERM"
         assert elapsed < 4.0
-        assert wait_gone(tag) == []
+        survivors = wait_gone(tag)
+        assert survivors == []
     finally:
-        reap(marked(tag), tag)
+        reap(survivors or marked(tag), tag)
 
 
 def test_die_with_parent_ends_the_whole_namespace(lab: Lab) -> None:
     tag = "6" + str(secrets.randbelow(10**6)).zfill(6)
     cfg = {"command": ["/bin/sh", "-c", f"setsid sleep 200{tag} & sleep 201{tag}"]}
     launcher: subprocess.Popen[bytes] | None = None
+    survivors: list[int] = []
     try:
         with sandbox.prepare(cfg, str(lab.work), host_env=dict(os.environ)) as plan:
             assert plan.argv is not None
@@ -770,10 +777,10 @@ def test_die_with_parent_ends_the_whole_namespace(lab: Lab) -> None:
             assert with_argv("sleep", f"201{tag}"), "the foreground sleep never started"
             os.kill(launcher.pid, signal.SIGKILL)  # the parent of bwrap dies without a word
             launcher.wait()
-        pids = wait_gone(tag, 5.0)
-        assert pids == [], f"the sandbox outlived its parent: {pids}"
+        survivors = wait_gone(tag, 5.0)
+        assert survivors == [], f"the sandbox outlived its parent: {survivors}"
     finally:
-        reap(marked(tag), tag)
+        reap(survivors or marked(tag), tag)
         if launcher is not None and launcher.poll() is None:
             launcher.kill()
             launcher.wait()

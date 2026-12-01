@@ -172,16 +172,17 @@ def test_a_setsid_daemon_does_not_outlive_the_command(lab: Lab) -> None:
         f"sh -c 'sh -c \"sleep 7{tag} &\" &' ; sleep 0.3; echo spawned; "
         f"echo SLEEPS=$(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' '\\n' | grep -c '^[3-7]{tag}$')"
     )
+    survivors: list[int] = []
     try:
         result = lab.sh(script)
         assert "spawned" in result.out and result.doc["status"] == "ok"
         started = re.search(r"SLEEPS=(\d+)", result.out)
         assert started is not None and int(started.group(1)) >= 5, result.out  # they did start
-        left = wait_gone(tag)
-        assert left == [], f"daemons survived the command: {left}"
+        survivors = wait_gone(tag)
+        assert survivors == [], f"daemons survived the command: {survivors}"
         assert holding(lab.work) == []  # nothing holds the throwaway: a removal is not in_use
     finally:
-        reap(marked(tag), tag)
+        reap(survivors or marked(tag), tag)
 
 
 @attack("symlink swap of the output file")
@@ -225,6 +226,7 @@ def test_an_output_flood_is_stopped_at_the_cap(lab: Lab) -> None:
 def test_a_command_that_ignores_sigterm_is_ended_and_recorded_as_timed_out(lab: Lab) -> None:
     tag = "8" + str(secrets.randbelow(10**6)).zfill(6)
     started = time.monotonic()
+    survivors: list[int] = []
     try:
         result = lab.sh(
             f"trap '' TERM INT HUP; (trap '' TERM; sleep 60{tag}) & sleep 61{tag}",
@@ -237,9 +239,10 @@ def test_a_command_that_ignores_sigterm_is_ended_and_recorded_as_timed_out(lab: 
         # "gone at once" (docs/plan.md): at the SIGTERM, not after the SIGKILL grace
         assert 2.0 <= elapsed < 2.0 + 2.0, elapsed
         assert result.doc["signal"] == "SIGTERM"
-        assert wait_gone(tag) == []
+        survivors = wait_gone(tag)
+        assert survivors == []
     finally:
-        reap(marked(tag), tag)
+        reap(survivors or marked(tag), tag)
 
 
 @attack("a nested user namespace (`unshare -Urm`)")
