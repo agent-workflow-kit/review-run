@@ -31,7 +31,7 @@ from . import settings as run_settings
 from .config import Config, Resolved
 from .config_semantic import PLACEHOLDERS
 from .config_semantic import _plugin_name as plugin_name
-from .errors import ReviewRunError
+from .errors import HUMAN_MAX, ReviewRunError
 from .fsmodes import DIR_MODE, create_private_file, ensure_private_dir
 from .plugin_hash import PluginTreeError, plugin_dirs_sha256
 from .prefetch import PrFacts, check_pr_argument, resolve_pr, strict_json
@@ -343,12 +343,14 @@ _BUNDLED_REFUSALS: Final = {
 
 
 def _writable_message(bundled: str) -> str:
-    """The command comes right after the prefix so the 200-character human line keeps it. A path
-    with a character outside printable ASCII is not echoed: the user runs the command on it."""
+    """The command comes right after the prefix so the 200-character human line keeps it. The
+    path is echoed only when it is printable ASCII and the whole command fits that line (a cut
+    path could be pasted as another one); otherwise the user runs the command on the directory."""
+    command = "run `chmod -R g-w,o-w` on the installed review-run plugin directory"
     if all(0x20 <= ord(ch) <= 0x7E for ch in bundled):
-        command = f"run `chmod -R g-w,o-w {shlex.quote(bundled)}`"
-    else:
-        command = "run `chmod -R g-w,o-w` on it"
+        quoted = f"run `chmod -R g-w,o-w {shlex.quote(bundled)}`"
+        if len(_WRITABLE_PREFIX) + len(": ") + len(quoted) <= HUMAN_MAX:
+            command = quoted
     return f"{_WRITABLE_PREFIX}: {command} ({_WRITABLE_CAUSE}) and retry"
 
 
