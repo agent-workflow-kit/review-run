@@ -416,17 +416,21 @@ def test_evaluate_a_pinned_tool_absent_from_the_list_is_not_flagged(tmp_path: Pa
     assert (out.tools_checked, out.tools_unexpected, out.warnings) == (True, 0, ())
 
 
-REAL_2_1_333 = ["Bash", "Edit", "McpTaskCheck", "Read", "Skill", "ToolSearch", "Write"]
-REAL_2_1_333_SECOND = ["Bash", "Edit", "Read", "Skill", "ToolSearch", "Write"]
+# The one recorded post-#119 init list (live run 2026-11-30, docs/live-tests.md).
+REAL_2_1_333 = ["Bash", "Edit", "Read", "Skill", "ToolSearch", "Write"]
+# Not a recorded run: the pre-#119 recorded list (which also held NotebookEdit) minus NotebookEdit,
+# a list with the observed extra McpTaskCheck that the rule must accept.
+WITH_MCP_TASK_CHECK = ["Bash", "Edit", "McpTaskCheck", "Read", "Skill", "ToolSearch", "Write"]
 
 
 def test_the_real_claude_code_tool_list_has_no_unexpected_tool() -> None:
-    # The first-run list of Claude Code 2.1.333 under the bundled profile (docs/live-tests.md): it lacks
-    # Glob, Grep and TodoWrite (not required) and holds the observed extra McpTaskCheck; the
-    # second run had the same list without McpTaskCheck.
+    # The recorded post-#119 list of Claude Code 2.1.333 under the bundled profile (docs/live-tests.md)
+    # lacks Glob, Grep and TodoWrite (not required) and McpTaskCheck (account- or flag-dependent,
+    # seen only in the pre-#119 run); the rule accepts it with or without McpTaskCheck.
     assert sc.unexpected_tools({"tools": REAL_2_1_333}, subagents=False) == 0
     assert sc.unexpected_tools({"tools": REAL_2_1_333}, subagents=True) == 0
-    assert sc.unexpected_tools({"tools": REAL_2_1_333_SECOND}, subagents=False) == 0
+    assert sc.unexpected_tools({"tools": WITH_MCP_TASK_CHECK}, subagents=False) == 0
+    assert sc.unexpected_tools({"tools": WITH_MCP_TASK_CHECK}, subagents=True) == 0
 
 
 def test_mcp_task_check_is_the_only_observed_extra() -> None:

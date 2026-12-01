@@ -44,12 +44,12 @@ PINNED_TOOLS: Final = frozenset(
     {"Skill", "Read", "Write", "Edit", "Glob", "Grep", "Bash", "ToolSearch", "TodoWrite"}
 )
 # Tools the real Claude Code lists that no deny rule names: the deferred, read-only, account- or
-# flag-dependent ``McpTaskCheck`` (observed on 2.1.333 on some runs). It only asks an already
-# connected MCP server for a background task's status (``tasks/get``); with no MCP server connected
-# (isolated kinds run ``--strict-mcp-config``) and ``mcp__*`` denied it sends nothing, but
-# ``mcp__*`` does not match its name, so a configuration that connects a server loses that guard.
-# Not unexpected. ``NotebookEdit`` is not
-# here: the profile denies it, so a list that holds it means the deny failed.
+# flag-dependent ``McpTaskCheck`` (observed on 2.1.333 in the pre-#119 run, absent from the
+# post-#119 run). It only asks an already connected MCP server for a background task's status
+# (``tasks/get``); with no MCP server connected (isolated kinds run ``--strict-mcp-config``) and
+# ``mcp__*`` denied it sends nothing, but ``mcp__*`` does not match its name, so a configuration
+# that connects a server loses that guard. Not unexpected. ``NotebookEdit`` is not here: the
+# profile denies it, so a list that holds it means the deny failed.
 OBSERVED_EXTRAS: Final = frozenset({"McpTaskCheck"})
 SUBAGENT_TOOL: Final = "Task"
 ALIASES: Final = frozenset({"Task", "Agent"})
