@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -1395,6 +1396,31 @@ def test_a_group_writable_bundled_plugin_has_its_own_message(plugin: Path) -> No
     (plugin / "skills").chmod(0o775)
     assert (
         "the bundled plugin directory is writable"
+        in fails(pre.hash_plugin_dirs, [str(plugin.resolve())]).message
+    )
+
+
+def test_the_group_writable_message_states_cause_and_the_exact_fix(plugin: Path) -> None:
+    for item in [plugin, *plugin.rglob("*")]:
+        item.chmod(0o775 if item.is_dir() else 0o664)  # a whole clone made at umask 002
+    real = str(plugin.resolve())
+    err = fails(pre.hash_plugin_dirs, [real])
+    assert "umask 002" in err.message
+    assert f"chmod -R g-w,o-w {shlex.quote(real)}" in err.message
+    for item in [Path(real), *Path(real).rglob("*")]:
+        item.chmod(0o755 if item.is_dir() else 0o644)  # the advertised fix
+    assert len(pre.hash_plugin_dirs([real])) == 64
+
+
+def test_a_world_writable_bundled_plugin_is_still_refused(plugin: Path) -> None:
+    (plugin / "CLAUDE.md").chmod(0o646)
+    err = fails(pre.hash_plugin_dirs, [str(plugin.resolve())])
+    assert err.code == "config_invalid" and err.details is None
+    assert "the bundled plugin directory is writable by group or others" in err.message
+    (plugin / "CLAUDE.md").chmod(0o644)
+    (plugin / "skills").chmod(0o757)
+    assert (
+        "writable by group or others"
         in fails(pre.hash_plugin_dirs, [str(plugin.resolve())]).message
     )
 

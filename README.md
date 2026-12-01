@@ -58,6 +58,8 @@ A missing sibling tool exits 12 (`tool_missing`) and names its install command.
 uv tool install git+https://github.com/agent-workflow-kit/review-run
 ```
 
+Quick-start note: review-run refuses a bundled plugin directory that group or others can write to, so a clone or install made under `umask 002` (the default on some distributions) ends every run, and `review-run validate`, with `config_invalid`. The message names the fix; for a clone it is `chmod -R g-w,o-w plugin` run in the checkout. The check is deliberate (the plugin is trusted input) and is not relaxed.
+
 ## Documentation
 
 - System architecture: [`../awkit-docs/architecture.md`](../awkit-docs/architecture.md) ([published](https://github.com/agent-workflow-kit/awkit-docs/blob/main/architecture.md))

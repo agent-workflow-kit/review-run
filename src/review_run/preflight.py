@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import shlex
 import shutil
 import stat
 from collections.abc import Iterator, Mapping, Sequence
@@ -333,9 +334,10 @@ def plugin_dirs_for(skill: str, plugin_dirs: Sequence[str]) -> tuple[str, ...]:
 
 
 _BUNDLED_REFUSALS: Final = {
-    "writable": "the bundled plugin directory is writable by group or others "
-    "(an install or checkout made at umask 002 needs chmod -R g-w)",
-    "foreign_owner": "the bundled plugin directory is owned by someone else",
+    "writable": "the bundled plugin directory is writable by group or others, as a clone or "
+    "install made under umask 002 leaves it; run `chmod -R g-w,o-w {path}` and retry",
+    "foreign_owner": "the bundled plugin directory is owned by someone else; reinstall "
+    "review-run as the user that runs it, or `chown -R` the directory to that user",
 }
 
 
@@ -351,7 +353,8 @@ def _bundled_refusal(directories: Sequence[str], exc: PluginTreeError) -> None:
         plugin_dirs_sha256([bundled])
     except PluginTreeError as own:
         if own.reason in _BUNDLED_REFUSALS:
-            raise ReviewRunError("config_invalid", _BUNDLED_REFUSALS[own.reason]) from None
+            message = _BUNDLED_REFUSALS[own.reason].replace("{path}", shlex.quote(bundled))
+            raise ReviewRunError("config_invalid", message) from None
 
 
 def hash_plugin_dirs(directories: Sequence[str]) -> str:
