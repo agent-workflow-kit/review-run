@@ -1382,6 +1382,12 @@ def test_a_hash_refusal_names_its_closed_reason_in_the_message(
     assert fails(pre.hash_plugin_dirs, [str(other)]).details == {"key": "plugin_dirs"}
 
 
+def apply_advertised_fix(root: Path) -> None:
+    """`chmod -R g-w,o-w`: clear the group and other write bits, keep everything else."""
+    for item in [root, *root.rglob("*")]:
+        item.chmod(item.stat().st_mode & 0o7777 & ~0o022)
+
+
 def tmp_path_of(plugin: Path) -> Path:
     return plugin.parent
 
@@ -1403,12 +1409,12 @@ def test_a_group_writable_bundled_plugin_has_its_own_message(plugin: Path) -> No
 def test_the_group_writable_message_states_cause_and_the_exact_fix(plugin: Path) -> None:
     for item in [plugin, *plugin.rglob("*")]:
         item.chmod(0o775 if item.is_dir() else 0o664)  # a whole clone made at umask 002
+    (plugin / "CLAUDE.md").chmod(0o775)  # an executable file, so the mode mask is exercised
     real = str(plugin.resolve())
     err = fails(pre.hash_plugin_dirs, [real])
     assert "umask 002" in err.message
     assert f"chmod -R g-w,o-w {shlex.quote(real)}" in err.message
-    for item in [Path(real), *Path(real).rglob("*")]:
-        item.chmod(0o755 if item.is_dir() else 0o644)  # the advertised fix
+    apply_advertised_fix(Path(real))
     assert len(pre.hash_plugin_dirs([real])) == 64
 
 
@@ -1417,6 +1423,7 @@ def test_a_world_writable_bundled_plugin_is_still_refused(plugin: Path) -> None:
     err = fails(pre.hash_plugin_dirs, [str(plugin.resolve())])
     assert err.code == "config_invalid" and err.details is None
     assert "the bundled plugin directory is writable by group or others" in err.message
+    assert "typically a clone or install made under umask 002" in err.message
     (plugin / "CLAUDE.md").chmod(0o644)
     (plugin / "skills").chmod(0o757)
     assert (
@@ -1430,8 +1437,50 @@ def test_a_foreign_owned_bundled_plugin_has_its_own_message(
 ) -> None:
     monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
     err = fails(pre.hash_plugin_dirs, [str(plugin.resolve())])
-    assert "the bundled plugin directory is owned by someone else" in err.message
+    assert err.message == (
+        "the bundled plugin directory is owned by someone else; "
+        "reinstall review-run as the user that runs it"
+    )
     assert err.details is None
+
+
+def bundled_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> Path:
+    copy = tmp_path / name / "plugin"
+    shutil.copytree(REPO_PLUGIN, copy)
+    for item in [copy, *copy.rglob("*")]:
+        item.chmod(0o775 if item.is_dir() else 0o664)
+    monkeypatch.setattr(rs, "bundled_plugin_dir", lambda: copy)
+    return copy
+
+
+def test_the_command_survives_the_human_line_for_a_long_bundled_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy = bundled_at(tmp_path, monkeypatch, "d" * 12)
+    real = str(copy.resolve())
+    err = fails(pre.hash_plugin_dirs, [real])
+    line = err.human()
+    assert err.message.startswith("the bundled plugin directory is writable by group or others")
+    assert f"chmod -R g-w,o-w {shlex.quote(real)}" in line
+
+
+def test_a_bundled_path_with_a_space_is_quoted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy = bundled_at(tmp_path, monkeypatch, "with space")
+    err = fails(pre.hash_plugin_dirs, [str(copy.resolve())])
+    assert f"chmod -R g-w,o-w '{copy.resolve()}'" in err.message
+
+
+def test_a_bundled_path_with_a_non_printable_character_gets_a_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy = bundled_at(tmp_path, monkeypatch, "new\nline")
+    err = fails(pre.hash_plugin_dirs, [str(copy.resolve())])
+    assert "the bundled plugin directory is writable by group or others" in err.message
+    assert "`chmod -R g-w,o-w` on it" in err.message
+    assert all(0x20 <= ord(c) <= 0x7E for c in err.message)
+    assert "new" not in err.message
 
 
 def test_a_symlink_in_the_bundled_plugin_keeps_the_generic_message(plugin: Path) -> None:

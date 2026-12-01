@@ -333,12 +333,23 @@ def plugin_dirs_for(skill: str, plugin_dirs: Sequence[str]) -> tuple[str, ...]:
     return tuple(sorted(passed, key=os.fsencode))
 
 
+_WRITABLE_PREFIX: Final = "the bundled plugin directory is writable by group or others"
+_WRITABLE_CAUSE: Final = "typically a clone or install made under umask 002"
 _BUNDLED_REFUSALS: Final = {
-    "writable": "the bundled plugin directory is writable by group or others, as a clone or "
-    "install made under umask 002 leaves it; run `chmod -R g-w,o-w {path}` and retry",
+    "writable": "",  # built by _writable_message: the command follows the prefix at once
     "foreign_owner": "the bundled plugin directory is owned by someone else; reinstall "
-    "review-run as the user that runs it, or `chown -R` the directory to that user",
+    "review-run as the user that runs it",
 }
+
+
+def _writable_message(bundled: str) -> str:
+    """The command comes right after the prefix so the 200-character human line keeps it. A path
+    with a character outside printable ASCII is not echoed: the user runs the command on it."""
+    if all(0x20 <= ord(ch) <= 0x7E for ch in bundled):
+        command = f"run `chmod -R g-w,o-w {shlex.quote(bundled)}`"
+    else:
+        command = "run `chmod -R g-w,o-w` on it"
+    return f"{_WRITABLE_PREFIX}: {command} ({_WRITABLE_CAUSE}) and retry"
 
 
 def _bundled_refusal(directories: Sequence[str], exc: PluginTreeError) -> None:
@@ -353,14 +364,20 @@ def _bundled_refusal(directories: Sequence[str], exc: PluginTreeError) -> None:
         plugin_dirs_sha256([bundled])
     except PluginTreeError as own:
         if own.reason in _BUNDLED_REFUSALS:
-            message = _BUNDLED_REFUSALS[own.reason].replace("{path}", shlex.quote(bundled))
+            message = (
+                _writable_message(bundled)
+                if own.reason == "writable"
+                else _BUNDLED_REFUSALS[own.reason]
+            )
             raise ReviewRunError("config_invalid", message) from None
 
 
 def hash_plugin_dirs(directories: Sequence[str]) -> str:
     """``plugin_dirs_sha256`` of the directories; a refused entry (a symlink, a foreign owner,
     group or world write, a special file, an oversize tree) is ``config_invalid`` (exit 2,
-    ``details.key: plugin_dirs``, the closed reason in the message, never a path)."""
+    ``details.key: plugin_dirs``, the closed reason in the message, never a path;
+    the one exception is the refused bundled plugin directory, whose own message names its
+    install path in the fix command)."""
     try:
         return plugin_dirs_sha256(directories)
     except PluginTreeError as exc:
