@@ -126,7 +126,7 @@ Every test skips, naming the reason, when `REVIEW_RUN_LIVE_PR` is unset, a sibli
 
 ### Results
 
-Run 2026-11-30 (the tests ran the real `pr-comment` 0.39.1 against the schemas pinned at 0.39.0; the pinned artifacts were not changed): Claude Code 2.1.333, forgectl 0.56.2, pr-comment 0.39.1, agent-spawn 0.38.3, claude-session 0.45.4, wtctl 1.2.2, Python 3.13, model `claude-haiku-5-5`. 13 tests pass; spend $0.027.
+Run 2026-11-30 (the tests ran the real `pr-comment` 0.39.1 against the schemas pinned at 0.39.0; the pinned artifacts were not changed): Claude Code 2.1.333, forgectl 0.56.2, pr-comment 0.39.1, agent-spawn 0.38.3, claude-session 0.45.4, wtctl 1.2.2, Python 3.13, model `claude-haiku-5-5`. 13 tests pass and 1 is an expected failure (xfail: `test_init_tools_equal_pinned_set`, the criterion of the #25 follow-up); spend $0.026.
 
 | Test | Expected | Actual | Result |
 |---|---|---|---|
