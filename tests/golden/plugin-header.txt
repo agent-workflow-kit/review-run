@@ -38,7 +38,7 @@ Write `review.json` to `artifacts/` of your session directory (use its absolute 
 - `findings`: a list of objects with `id` (unique, for example `r1`), `path`, `line`, `severity` (`blocker`, `major`, `minor`, `nit` or `info`), a one-line `title` of at most 256 characters and a non-empty `body`. `id` matches `^[A-Za-z0-9._-]{1,64}$`. Optional: `start_line`, `side` and `suggestion`.
 - `meta`: an object with `verdict` (`approve`, `comment` or `request_changes`), `risk` (`low`, `medium` or `high`), `risk_reasons` (at most 10 strings of 1 to 200 characters, each on one line), `summary` (1 to 2000 characters, line feeds allowed, no other line break) and `coverage` (required, see below).
 
-`meta.coverage` is required: it is an object with one key, `reviewed`, the list of file ids you fully reviewed (an empty list when you reviewed none). A `review.json` without `meta.coverage` is rejected and the whole review is lost. Every key of `meta` is required. The shape, with its values only as examples:
+`meta.coverage` is required: it is an object with one key, `reviewed`, the list of file ids you fully reviewed, each id once, in the form `f0001` (a repeated id or a path is rejected and the whole review is lost; an empty list when you reviewed none). A `review.json` without `meta.coverage` is rejected and the whole review is lost. Every key of `meta` is required. The shape, for format only: replace every value, copy none of them (`findings` may be an empty list; list in `reviewed` only ids you fully reviewed):
 
 ```json
 {
@@ -71,7 +71,7 @@ Coverage: go through every manifest entry in order. List in `coverage.reviewed` 
 
 ## Reporting
 
-Before you report, read `review.json` back and confirm that `event`, `body`, `findings` and `meta` are present and that `meta` holds `verdict`, `risk`, `risk_reasons`, `summary` and `coverage`.
+Before you report, read `review.json` back and confirm that `event`, `body`, `findings` and `meta` are present and that `meta` holds `verdict`, `risk`, `risk_reasons`, `summary` and `coverage`; if any is missing, fix `review.json` first.
 
 Write your summary to `artifacts/summary.md` of your session directory with the Write tool, then run this command with absolute paths (a command containing `$CSESSION_DIR` is denied, so write the real directory):
 

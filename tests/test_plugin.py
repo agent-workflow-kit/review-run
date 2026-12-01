@@ -152,6 +152,11 @@ def test_header_example_is_a_valid_claim_set_with_coverage() -> None:
         "an empty list when you reviewed none",
         "without `meta.coverage` is rejected",
         "Before you report, read `review.json` back",
+        "The shape, for format only: replace every value, copy none of them",
+        "list in `reviewed` only ids you fully reviewed",
+        "if any is missing, fix `review.json` first",
+        "each id once, in the form `f0001`",
+        "present and that `meta` holds `verdict`, `risk`, `risk_reasons`, `summary` and `coverage`",
     ],
 )
 def test_header_states_coverage_is_required(needle: str) -> None:
@@ -231,6 +236,10 @@ SKILL_NEEDLES = (
     "Report them only when the header says nits are on",
     '`meta.coverage` is required, an object `{"reviewed": [file ids]}`',  # issue 123
     "Before you report, read `review.json` back",  # issue 123
+    "check that `event`, `body`, `findings` and `meta` are present and that `meta` holds "
+    "`verdict`, `risk`, `risk_reasons`, `summary` and `coverage`; if any is missing, fix "
+    "`review.json` first",
+    "each id once, in the form `f0001`",
     "Use absolute paths in the command (a command containing `$CSESSION_DIR` is denied)",
     "Attach `review.json` on every report once it exists; if it does not exist yet, report "
     "without `--artifact`",
