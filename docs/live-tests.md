@@ -146,6 +146,27 @@ Run 2026-11-30 after issue #119 (the profile denies `NotebookEdit`; tool invento
 | SIGTERM to a blocking `run` | `canceled`, 143, nothing left | `canceled`, 143, no agent left | pass |
 | plain `pytest` | collects nothing of this file | all deselected | pass |
 
+### Missing `meta.coverage` (issue #123)
+
+Measured 2026-12-01 with Claude Code 2.1.333, model `claude-haiku-5-5`, the fixture pull request, a private `HOME` per measurement, runs alternating between the default profile (odd runs) and the bundled profile as the configured profile (even runs, the configuration of the run that failed in #119). Per run: the end state, reason, exit code, the `{pointer, kind}` errors of a failure and `total_cost_usd`.
+
+| Measurement | Runs | `done` | `artifact_invalid` (missing `meta.coverage`) | Other failure | Cost |
+|---|---|---|---|---|---|
+| Before (wording of #119) | 15 | 14 | 0 | 1 (`unreported`, exit 14) | $0.1472 |
+| After (this change) | 15 | 15 | 0 | 0 | $0.1260 |
+
+Three smoke runs before the first measurement (all `done`, $0.0251 in all) are not in the table. Every one of the 30 stored `review.json` files carried `meta.coverage` (`{"reviewed": ["f0001"]}`). The failure of #119 did not reproduce: the observed rate of the missing field is 0 of 33 runs here, against 1 of 14 in the #119 run, so the true rate is low (a 95% upper bound of about 10% from 30 runs) and the table does not show an improvement from the wording, only that the rate after is not above the rate before. Total spend of the task: $0.2983.
+
+Findings.
+
+- **Cause of the original failure** (not reproducible, so a diagnosis from the contract rather than from a failing artifact): the model omitted a field it was only told about in passing. The header named it as the last item of a long sentence in a dotted form (`coverage.reviewed`), the skill as the end of a bullet, and no example showed the nesting.
+- **`draft check` cannot catch it.** `pr-comment draft check` ignores `meta` (pr-comment's schema has no such key), so a `review.json` without `meta.coverage` passes it; only review-run's own claim check (`artifact.extract_claims`, kind `meta_missing`) sees the field. The skill also never tells the agent to run the check, and the bundled profile leaves `pr-comment` allowed. A check that covers `meta` would have to live in review-run or in a new pr-comment option; this change adds neither.
+- **The one other failure** (run 15 of "before", `failed`/`unreported`, exit 14) is unrelated: the model ran a compound `ls ...; which claude-session` command that the profile's Bash rules did not allow, was denied ("don't ask" mode), concluded that Bash was denied for the session, wrote `review.json` (with `meta.coverage`) and `summary.md` and then did not run `claude-session report`. Rate 1 of 33 here. The skill could tell the agent that a denied command is per command and that `claude-session report` is allowed; that is a separate issue.
+
+Change: the header now states that `meta.coverage` is required, that it is an object with one key `reviewed` (an empty list when nothing was reviewed), that the review is lost without it, and shows one literal JSON example of the whole `review.json` with all five `meta` keys; both texts tell the agent to read `review.json` back before reporting. `tests/test_plugin.py` parses the example out of the rendered header and runs it through `artifact.extract_claims`, so the example cannot drift from the contract. The schema is not relaxed and review-run does not default the field.
+
+Recommendation: the observed rate (0 of 30) is below the 5% threshold, so no retry is added. If a later live run shows the field missing again, add one bounded repair turn: on `artifact_invalid` with only `meta_missing` or `type` errors, send the session a continuation prompt naming the pointers (closed codes only, never values) and re-check once; the run still ends `artifact_invalid` when the second artifact is invalid.
+
 ### Corrections found
 
 1. **The init `tools` list was not the pinned set on Claude Code 2.1.333 (fixed by issue #119).** It held `NotebookEdit` and, on this account, `McpTaskCheck` (a deferred, account- or flag-dependent tool that no deny names), and lacked `Glob`, `Grep` and `TodoWrite`. Resolution: the profile denies `NotebookEdit` (denying it removes the tool and Write still works); `McpTaskCheck` is a documented observed extra (`session_check.OBSERVED_EXTRAS`) that is not counted; the pinned set stays an upper bound, so a pinned tool that the list lacks is not a difference (the review requires only `Skill`, `Read`, `Write`, `Bash` and `ToolSearch`). Any other name is unexpected. The strict test asserts the rule on every run and prints the list; `make live-roundtrip` passes `-s` so the list is shown. The one recorded list after the change (Claude Code 2.1.333) is `Bash Edit Read Skill ToolSearch Write`, within the rule; the pre-#119 run listed `Bash Edit McpTaskCheck NotebookEdit Read Skill ToolSearch Write` (`McpTaskCheck` is an allowed extra when present).
