@@ -36,7 +36,26 @@ Write `review.json` to `artifacts/` of your session directory (use its absolute 
 - `event`: `comment`, or `request_changes` only when at least one finding has severity `blocker` or `major`. Never `approve`.
 - `body`: a short plain-text summary of the review, may be empty.
 - `findings`: a list of objects with `id` (unique, for example `r1`), `path`, `line`, `severity` (`blocker`, `major`, `minor`, `nit` or `info`), a one-line `title` of at most 256 characters and a non-empty `body`. `id` matches `^[A-Za-z0-9._-]{1,64}$`. Optional: `start_line`, `side` and `suggestion`.
-- `meta`: an object with `verdict` (`approve`, `comment` or `request_changes`), `risk` (`low`, `medium` or `high`), `risk_reasons` (at most 10 strings of 1 to 200 characters, each on one line), `summary` (1 to 2000 characters, line feeds allowed, no other line break) and `coverage.reviewed` (the file ids you reviewed).
+- `meta`: an object with `verdict` (`approve`, `comment` or `request_changes`), `risk` (`low`, `medium` or `high`), `risk_reasons` (at most 10 strings of 1 to 200 characters, each on one line), `summary` (1 to 2000 characters, line feeds allowed, no other line break) and `coverage` (required, see below).
+
+`meta.coverage` is required: it is an object with one key, `reviewed`, the list of file ids you fully reviewed, each id once, in the form `f0001` (a repeated id or a path is rejected and the whole review is lost; an empty list when you reviewed none). A `review.json` without `meta.coverage` is rejected and the whole review is lost. Every key of `meta` is required. The shape, for format only: replace every value, copy none of them (`findings` may be an empty list; list in `reviewed` only ids you fully reviewed):
+
+```json
+{
+  "event": "comment",
+  "body": "Short summary.",
+  "findings": [
+    {"id": "r1", "path": "src/a.py", "line": 12, "severity": "minor", "title": "One line", "body": "Why."}
+  ],
+  "meta": {
+    "verdict": "comment",
+    "risk": "low",
+    "risk_reasons": ["one short reason"],
+    "summary": "Plain-text summary.",
+    "coverage": {"reviewed": ["f0001"]}
+  }
+}
+```
 
 Rules for findings:
 
@@ -51,6 +70,8 @@ Rules for findings:
 Coverage: go through every manifest entry in order. List in `coverage.reviewed` the id of each entry whose whole patch you read and reviewed. Never list an entry that is skipped or truncated, or that you did not finish. Binary and empty entries have no patch and are listed nowhere. Say in your summary when coverage is partial.
 
 ## Reporting
+
+Before you report, read `review.json` back and confirm that `event`, `body`, `findings` and `meta` are present and that `meta` holds `verdict`, `risk`, `risk_reasons`, `summary` and `coverage`; if any is missing, fix `review.json` first.
 
 Write your summary to `artifacts/summary.md` of your session directory with the Write tool, then run this command with absolute paths (a command containing `$CSESSION_DIR` is denied, so write the real directory):
 
