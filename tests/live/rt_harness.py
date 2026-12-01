@@ -39,6 +39,14 @@ MIN_LOGIN_LIFE_MS = 30 * 60 * 1000
 COSTS: dict[str, float] = {}
 
 
+def profile_denied_names() -> frozenset[str]:
+    """The bare tool names the bundled permission profile denies (no ``Bash(...)`` rule, no ``*``)."""
+    doc = json.loads((REPO / "plugin" / "permission_profile.json").read_text(encoding="utf-8"))
+    names = frozenset(n for n in doc["permissions"]["deny"] if "(" not in n and "*" not in n)
+    assert names, "the bundled profile denies no bare tool name"
+    return names
+
+
 def real_home() -> Path:
     return Path(pwd.getpwuid(os.getuid()).pw_dir)
 

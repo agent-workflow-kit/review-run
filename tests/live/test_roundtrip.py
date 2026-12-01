@@ -28,8 +28,7 @@ from tests.fakebin import _schemas
 from tests.live import rt_harness as rt
 
 REPO = rt.REPO
-DENIED = {"Agent", "Task", "WebFetch", "WebSearch", "SendMessage", "Workflow", "CronCreate",
-          "ScheduleWakeup", "RemoteTrigger", "EnterWorktree", "Monitor", "TaskStop"}  # fmt: skip
+DENIED = rt.profile_denied_names()
 
 
 @pytest.fixture(scope="module")
