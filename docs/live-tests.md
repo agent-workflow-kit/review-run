@@ -126,20 +126,19 @@ Every test skips, naming the reason, when `REVIEW_RUN_LIVE_PR` is unset, a sibli
 
 ### Results
 
-Run 2026-11-30 (the tests ran the real `pr-comment` 0.39.1 against the schemas pinned at 0.39.0; the pinned artifacts were not changed): Claude Code 2.1.333, forgectl 0.56.2, pr-comment 0.39.1, agent-spawn 0.38.3, claude-session 0.45.4, wtctl 1.2.2, Python 3.13, model `claude-haiku-5-5`. 13 tests pass and 1 is an expected failure (xfail: `test_init_tools_equal_pinned_set`, the criterion of the #25 follow-up); spend $0.026.
+Run 2026-11-30 after issue #119 (the profile denies `NotebookEdit`; tool inventory rule of interface.md): Claude Code 2.1.333, forgectl 0.56.2, pr-comment 0.39.1, agent-spawn 0.38.3, claude-session 0.45.4, wtctl 1.2.2, Python 3.13, model `claude-haiku-5-5`. 13 tests pass, none is an expected failure; spend $0.027. The tests ran the real `pr-comment` 0.39.1 against the schemas pinned at 0.39.0; the pinned artifacts were not changed. The first run of the same day, before #119, had 13 passing and 1 expected failure (the strict pinned-set test); Correction 1 records what it found.
 
 | Test | Expected | Actual | Result |
 |---|---|---|---|
 | round trip | `done`, schema-valid `review.json`, real `draft check` exit 0 | `done` in about 30 s, one finding on line 16 right side, coverage `full` | pass |
-| init tools equal the pinned set | init `tools` equals the pinned set, `tools_unexpected` 0 | `Bash Edit McpTaskCheck NotebookEdit Read Skill ToolSearch Write` (no `Glob`, `Grep`, `TodoWrite`): `tools_unexpected` 1 or 2, warning `tools_unexpected`, run `done` | xfail (non-strict; the profile follow-up of #25 tracks it) |
-| init tools within the pinned set plus the observed extras | required tools present, nothing denied, no name beyond `NotebookEdit` and `McpTaskCheck`, product count agrees | as above | pass (a guard, not the criterion) |
+| init tools match the tool inventory rule | every name in the pinned set or an observed extra (`McpTaskCheck`), required tools present, no denied tool (`NotebookEdit` included), `tools_unexpected` 0 and no warning | passes: no `NotebookEdit` in the list, `tools_unexpected` 0 (before #119 the list held `NotebookEdit` and `McpTaskCheck` and lacked `Glob`, `Grep`, `TodoWrite`: `tools_unexpected` 1 or 2) | pass (no xfail) |
 | init skills and posture | `review-run:review-pr` listed | listed exactly; `permissionMode` `dontAsk`; no MCP servers | pass |
 | model output discipline | exact path, line and side, honest coverage | line 16, `right`, `full` with `f0001` reviewed | pass |
 | frozen artifact | regular file, one link | one link, size matches | pass |
 | `draft check` shapes | see Corrections | see Corrections | pass |
 | dry run, real siblings | exit 0, `--setting-sources ""`, `--env-allowlist-only PATH` in the dry-run argv | exit 0, schema-valid, all four tool versions parsed | pass |
 | missing skill | exit 22 `skill_missing` | an empty `SKILL.md` is absent from the init `skills` (while `review-run:review-pr` is listed): exit 22, no artifact | pass |
-| `NotebookEdit` deny | tool leaves the init list, Write still works | list loses `NotebookEdit`, `artifacts/review.json` written, run `done` | pass |
+| `NotebookEdit` deny | the bundled profile (now denying it) as a configured profile: tool absent from the init list, Write still works | list lacks `NotebookEdit`, `artifacts/review.json` written, run `done` | pass |
 | `run --no-wait`, then `wait` | `run: null` launch, `wait` finalizes | `running`/`session` with an agent id; `wait` ends `done`, teardown `done` | pass |
 | `cancel` of a live session | stop, teardown, 143 | `canceled`, 143, teardown `done`, no agent left | pass |
 | SIGTERM to a blocking `run` | `canceled`, 143, nothing left | `canceled`, 143, no agent left | pass |
@@ -147,7 +146,7 @@ Run 2026-11-30 (the tests ran the real `pr-comment` 0.39.1 against the schemas p
 
 ### Corrections found
 
-1. **The init `tools` list is not the pinned set on Claude Code 2.1.333.** It holds `NotebookEdit` (denying it removes it and Write still works, so the profile could add it) and, on this account, `McpTaskCheck` (an internal tool that no deny in the profile names). `Glob`, `Grep` and `TodoWrite` are not listed. The product treats the pinned set as an upper bound, so the run is `done` with the warning `tools_unexpected`; the guard test accepts only the recorded extras (`rt_harness.OBSERVED_EXTRAS`) and fails on any other name, a missing required tool or any denied tool, while the criterion test (equal to the pinned set) is an expected failure until the profile follow-up. The bundled profile was not changed.
+1. **The init `tools` list was not the pinned set on Claude Code 2.1.333 (fixed by issue #119).** It held `NotebookEdit` and, on this account, `McpTaskCheck` (an account-level tool that no deny names), and lacked `Glob`, `Grep` and `TodoWrite`. Resolution: the profile denies `NotebookEdit` (denying it removes the tool and Write still works); `McpTaskCheck` is a documented observed extra (`session_check.OBSERVED_EXTRAS`) that is not counted; the pinned set stays an upper bound, so a pinned tool that the list lacks is not a difference (the review requires only `Skill`, `Read`, `Write`, `Bash` and `ToolSearch`). Any other name is unexpected. The strict test asserts the rule on every run (the list itself is printed only with `-s`; the last recorded list is the earlier one without `NotebookEdit`).
 2. **`pr-comment draft check` differs from the fake in four places** (the fake now matches): a missing path is an ordinary exit 2 document (`draft file cannot be opened`, pointer empty, kind null), not an `invalid_draft` envelope; invalid JSON reads `draft is not valid JSON`; a control character reads `control character or lone surrogate`; only a ```` ```suggestion ```` fence (any case, blanks allowed) has kind `suggestion_fence`, a bare ```` ``` ```` passes.
 3. A real `draft check` accepts U+2065 (an unassigned code point; no bidi control was tried); a draft of more than 500 findings (501 tested) is refused at `/findings`; over 64 KiB of body is refused at `/body`; a U+2028 in a title is `must be one line` (kind null).
 4. `claude-session status` no longer knows a session after the run's teardown forgot it; the finalizer reads the result file while the session still exists, and the tests read the private result file in place.

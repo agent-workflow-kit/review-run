@@ -24,6 +24,7 @@
       "ShareOnboardingGuide",
       "DesignSync",
       "Monitor",
+      "NotebookEdit",
       "Bash(gh:*)",
       "Bash(glab:*)",
       "Bash(agent-spawn:*)",

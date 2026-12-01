@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from review_run.session_check import PINNED_TOOLS
+from review_run.session_check import OBSERVED_EXTRAS, PINNED_TOOLS
 from tests.conftest import validate_against
 from tests.fakebin import _schemas
 from tests.live import rt_harness as rt
@@ -75,46 +75,32 @@ def test_round_trip_ends_done_with_a_valid_review(
     assert review["meta"]["review_run"]["skill_checked"] is True
 
 
-def test_init_tools_within_pinned_set_plus_observed_extras(
+def test_init_tools_match_the_tool_inventory_rule(
     round_trip: tuple[rt.Cli, dict[str, Any], dict[str, Any]], live: rt.Live
 ) -> None:
-    """Guard, not the criterion: every init ``tools`` name is in the pinned set or in the recorded
-    extras of the tested Claude Code, the required tools are present, nothing the profile denies is
-    listed, and the product's own count agrees. ``test_init_tools_equal_pinned_set`` is the
-    criterion (expected to fail until the profile follow-up)."""
+    """The criterion of issues #25 and #119 (interface.md, tool inventory rule): every init
+    ``tools`` name is in the pinned set or is an observed extra, the required tools are present,
+    nothing the profile denies (``NotebookEdit`` included) is listed, and the product reports
+    ``tools_unexpected`` 0 with no warning. A pinned tool the list lacks (``Glob``, ``Grep``,
+    ``TodoWrite`` on Claude Code 2.1.333) is not a difference."""
     _, doc, init = round_trip
     names = {"Task" if t == "Agent" else t for t in init["tools"]}
-    extras = names - PINNED_TOOLS
+    unexpected = names - PINNED_TOOLS - OBSERVED_EXTRAS
     print(
-        f"init tools of this Claude Code: {sorted(init['tools'])}; outside the pinned set: {sorted(extras)}"
+        f"init tools of this Claude Code: {sorted(init['tools'])}; unexpected: {sorted(unexpected)}"
     )
+    assert unexpected == set()
     assert not (set(init["tools"]) & DENIED)
+    assert "NotebookEdit" not in init["tools"]
     assert rt.REQUIRED_TOOLS <= names, f"missing: {sorted(rt.REQUIRED_TOOLS - names)}"
-    assert extras <= rt.OBSERVED_EXTRAS, (
-        f"new unexpected tools: {sorted(extras - rt.OBSERVED_EXTRAS)}"
-    )
     session = stored(live, doc)["meta"]["review_run"]["session"]
     assert (session["profile"], session["sandbox"], session["tools_checked"]) == (
         "bundled",
         "required",
         True,
     )
-    assert session["tools_unexpected"] == len(extras)
-    assert ("tools_unexpected" in doc["warnings"]) == bool(extras)
-
-
-@pytest.mark.xfail(
-    strict=False,
-    reason="Claude Code 2.1.333 also lists NotebookEdit and McpTaskCheck; the bundled profile "
-    "follow-up of #25 tracks it (docs/live-tests.md)",
-)
-def test_init_tools_equal_pinned_set(
-    round_trip: tuple[rt.Cli, dict[str, Any], dict[str, Any]],
-) -> None:
-    """The criterion of issue #25: no tool outside the pinned set in the init list."""
-    _, _, init = round_trip
-    names = {"Task" if t == "Agent" else t for t in init["tools"]}
-    assert names - PINNED_TOOLS == set()
+    assert session["tools_unexpected"] == 0
+    assert "tools_unexpected" not in doc["warnings"]
 
 
 def test_init_lists_the_plugin_skill_exactly(
@@ -271,10 +257,11 @@ def test_missing_skill_ends_exit_22(live: rt.Live) -> None:
 
 
 def test_notebook_edit_deny_leaves_write_working(live: rt.Live) -> None:
-    """The bundled profile plus a ``NotebookEdit`` deny (as a configured profile): the tool leaves
-    the init list and the session still writes ``artifacts/review.json`` and ends ``done``."""
+    """The bundled profile (which denies ``NotebookEdit``) as a configured profile: the tool is
+    absent from the init list and the session still writes ``artifacts/review.json`` and ends
+    ``done``."""
     profile = json.loads((REPO / "plugin" / "permission_profile.json").read_text())
-    profile["permissions"]["deny"].append("NotebookEdit")
+    assert "NotebookEdit" in profile["permissions"]["deny"]
     path = live.root / "profile-nb.json"
     path.write_text(json.dumps(profile))
     path.chmod(0o600)

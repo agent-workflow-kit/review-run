@@ -414,3 +414,30 @@ def test_evaluate_a_pinned_tool_absent_from_the_list_is_not_flagged(tmp_path: Pa
     write(tmp_path / "res.json", dict(INIT, tools=["Read"]))
     out = evaluate(doc)
     assert (out.tools_checked, out.tools_unexpected, out.warnings) == (True, 0, ())
+
+
+REAL_2_1_333 = ["Bash", "Edit", "McpTaskCheck", "Read", "Skill", "ToolSearch", "Write"]
+
+
+def test_the_real_claude_code_tool_list_has_no_unexpected_tool() -> None:
+    # The list Claude Code 2.1.333 gives under the bundled profile (docs/live-tests.md): it lacks
+    # Glob, Grep and TodoWrite (not required) and holds the observed extra McpTaskCheck.
+    assert sc.unexpected_tools({"tools": REAL_2_1_333}, subagents=False) == 0
+    assert sc.unexpected_tools({"tools": REAL_2_1_333}, subagents=True) == 0
+
+
+def test_mcp_task_check_is_the_only_observed_extra() -> None:
+    base = list(DEFAULT_TOOLS)
+    assert sc.OBSERVED_EXTRAS == frozenset({"McpTaskCheck"})
+    assert sc.unexpected_tools({"tools": base + ["McpTaskCheck"]}, subagents=False) == 0
+    assert sc.unexpected_tools({"tools": base + ["mcptaskcheck"]}, subagents=False) == 1
+    assert sc.unexpected_tools({"tools": base + ["McpTaskCheck2"]}, subagents=False) == 1
+    assert sc.unexpected_tools({"tools": base + ["mcp__x__McpTaskCheck"]}, subagents=False) == 1
+
+
+def test_a_listed_notebook_edit_is_unexpected_because_the_profile_denies_it() -> None:
+    # NotebookEdit is not an observed extra: a list that holds it means the deny did not work.
+    assert sc.unexpected_tools({"tools": REAL_2_1_333 + ["NotebookEdit"]}, subagents=False) == 1
+    assert (
+        sc.unexpected_tools({"tools": REAL_2_1_333 + ["NotebookEdit", "Foo"]}, subagents=False) == 2
+    )
