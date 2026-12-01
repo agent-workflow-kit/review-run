@@ -1,20 +1,22 @@
 """Fake ``bwrap`` (bubblewrap): a strict argv grammar and a recorded call, nothing is sandboxed.
 
-NOT VERIFIED AGAINST A RUNNING BINARY. The option table and the checks below follow the C source of
-bubblewrap 0.10.0 (``parse_args_recurse`` and ``main``), the release the profile needs as a
+Compared with a real bubblewrap 0.13.1 by the live suite (``tests/live``, issue #36): the
+status-line format and timing were corrected there; the mount, descriptor and limit semantics
+of the profile were verified. Otherwise the option table and the checks below follow the C source
+of bubblewrap 0.10.0 (``parse_args_recurse`` and ``main``), the release the profile needs as a
 minimum because ``--ro-bind-fd`` first appears there (0.9.0's source has no ``bind-fd``). Which of
-the other flags are older than 0.10.0 was not checked. No real ``bwrap`` is installed where this
-was written. Issue #36's process suite and #42's matrix must run the same argv under the real
-program. Modeled as in the source: an unknown flag, a missing argument, ``--size`` and ``--perms``
+the other flags are older than 0.10.0 was not checked. Modeled as in the source: an unknown flag,
+a missing argument, ``--size`` and ``--perms``
 that no following ``--tmpfs`` (``--size``) or file-creating option (``--perms``) consumes,
 modifiers given twice, ``--perms`` that is not octal up to 07777, ``--size`` that is not a
 non-zero number, a capability that is neither ``ALL`` nor a ``CAP_*`` name, ``--disable-userns``
-without ``--unshare-user`` and ``--hostname`` without ``--unshare-uts`` (both checked after all
-options, in any order) and a missing command (usage on stderr, exit 1) all exit 1. ``--help`` and
-``--version`` act when they are parsed (later options are not read, earlier ones are checked).
+without ``--unshare-user`` (real: refused, verified) and ``--hostname`` without ``--unshare-uts``
+(both checked after all options, in any order) and a missing command (usage on stderr, exit 1)
+all exit 1. ``--help`` and ``--version`` act when they are parsed (later options are not read,
+earlier ones are checked).
 Stricter than the real program: a relative source or destination and an fd that is not 1 to 9
 digits are refused at parse time. Mounts are not modeled (a path alias such as ``/lib`` for
-``/usr/lib`` is invisible here; see issue #36).
+``/usr/lib`` is invisible here; see ``tests/live``).
 
 ``--version`` prints ``bubblewrap <version>``; ``--help`` prints the golden usage text
 ``bwrap-help.txt`` (upstream's ``usage()``, not derived from this table). A run never executes the
@@ -26,9 +28,10 @@ scenario (``scenario["bwrap"]``, set with ``FakeBin.install_bwrap``) knows:
 * ``hide_flags``: flags left out of ``--help`` (an older bubblewrap),
 * ``exit``: the exit code of a command that is not ``true``,
 * ``execute``: really run the command (see ``_execute``; ``ignore_term`` too). Without it the
-  command is never run. Either way ``--json-status-fd`` gets ``{"child-pid": n}`` first and
-  ``{"exit-code": n}`` last, only after the command was launched (as upstream, which writes it just
-  before the exec; never written when the fake dies by a signal or for ``fail_after_pid``),
+  command is never run. Either way ``--json-status-fd`` gets ``{ "child-pid": n, ... }`` first
+  and ``{ "exit-code": n }`` last, when the command has ended (real 0.13.1: written when the child
+  ends, with its status, so a long command's line comes at its end; never written when exec
+  fails, when the process dies by a signal or for ``fail_after_pid``),
 * ``fail_after_pid``: a message; after the child-pid line the run prints ``bwrap: <message>`` on
   stderr and exits 1, with no exit-code line (a mount, ``chdir`` or ``exec`` failure after the
   clone).
@@ -246,8 +249,13 @@ def _help_text(hidden: set[str]) -> str:
 
 
 def _status(fd: int, doc: dict[str, int]) -> None:
+    """One line as the real program writes it (verified against 0.13.1, issue #36): braces with
+    inner spaces, ``child-pid`` followed by the namespace ids, ``exit-code`` alone."""
+    if "child-pid" in doc:
+        doc = {**doc, "mnt-namespace": 4026531841, "pid-namespace": 4026531842}
+    body = ", ".join(f"{json.dumps(k)}: {v}" for k, v in doc.items())
     try:
-        os.write(fd, (json.dumps(doc) + "\n").encode())
+        os.write(fd, f"{{ {body} }}\n".encode())
     except OSError:
         pass
 

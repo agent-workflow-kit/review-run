@@ -17,7 +17,7 @@ Run a review skill on a pull request and store the resulting review draft. Layer
 | agent-spawn | A | `launch` (without `--wait`), `wait`, `show`, `stop`, `resume`, `teardown`, `list` for the one label recovery ([Launch](interface.md#launch), [Cancel](interface.md#cancel)); never `--ephemeral`, never promotion |
 | wtctl | A | `create --throwaway`, `remove`, and `list --throwaways` to find a killed run's leaked throwaway, only when a repo configures `run_pr_code` ([Code run](interface.md#code-run)) |
 | `git` | none directly | review-run runs no git itself; wtctl creates the throwaway |
-| `bwrap`, `socat` | third party | the sandbox for `run_pr_code` (Linux and WSL2); `bwrap` 0.10.0 or later |
+| `bwrap`, `socat` | third party | the sandbox for `run_pr_code` (Linux and WSL2); `bwrap` 0.10.0 or later (only 0.13.1 was exercised, issue #36) |
 | claude-session | A | `status --run <n> --json` for the skill and tool checks (headless only: they read the init object of the run's `result_path`); the frozen artifact path comes from agent-spawn's outcome object. Its per-call `--no-implicit-done` is passed through agent-spawn ([Finalize](interface.md#finalize)); its `status` schema is pinned in tests |
 
 No tool is aware of review-run. review-watch (its caller) is not a dependency.
@@ -134,4 +134,4 @@ Run time: PyYAML (config) and `jsonschema` (config validation against `schemas/c
 
 ## Test strategy
 
-See [plan.md](plan.md). In brief: one gateway module with fakes in `tests/fakebin/` and pinned sibling schemas; golden files for `--json`; process tests with real bubblewrap (skipped when absent) holding the spike B attack set as regressions; `live` tests (haiku, deselected, never in CI) for the round trip, missing-skill detection, denied tools, the report-resume recovery and large-PR coverage; a small skill eval for the default skill's output discipline.
+See [plan.md](plan.md). In brief: one gateway module with fakes in `tests/fakebin/` and pinned sibling schemas; golden files for `--json`; process tests with real bubblewrap (`tests/live`, marker `live_bwrap`, deselected by default and never in CI, run by `make live-bwrap`; skipped with a reason where bubblewrap is unusable) holding the spike B attack set as regressions, with the results and the corrections they caused in [live-tests.md](live-tests.md); `live` tests (haiku, deselected, never in CI) for the round trip, missing-skill detection, denied tools, the report-resume recovery and large-PR coverage; a small skill eval for the default skill's output discipline.

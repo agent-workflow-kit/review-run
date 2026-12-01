@@ -1,8 +1,9 @@
 """The code-run sandbox (issue #33): argv golden, hostile inputs, the from-scratch environment,
 ``ro_binds`` by descriptor, the probe against the fake bwrap, and the decision matrix.
 
-The fake ``bwrap`` is unverified against the real binary (see ``tests/fakebin/_bwrap.py``); what
-these tests prove is that the argv is well formed by that grammar and says what the interface says.
+The fake ``bwrap`` was compared with a real bubblewrap 0.13.1 (``tests/live``, issue #36; see
+``tests/fakebin/_bwrap.py``); what these tests prove is that the argv is well formed by that
+grammar and says what the interface says.
 """
 
 # ruff: noqa: E501

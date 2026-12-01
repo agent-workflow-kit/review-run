@@ -667,6 +667,12 @@ def test_the_output_cap_is_bounded(env: Env) -> None:
     assert codeexec.limits_of({"max_output_bytes": 5000}).max_output_bytes == 5000
 
 
+def test_the_default_workspace_bound_is_two_gib() -> None:
+    assert codeexec.DEFAULT_MAX_WORKSPACE == 2 * 1024**3
+    assert codeexec.limits_of({}).max_workspace_bytes == 2 * 1024**3
+    assert codeexec.limits_of({"max_workspace_bytes": 5000}).max_workspace_bytes == 5000
+
+
 # -- review round 1: limits of the wrapper ---------------------------------------------------------
 
 
