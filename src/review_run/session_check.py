@@ -43,7 +43,8 @@ CHUNK: Final = 64 * 1024
 PINNED_TOOLS: Final = frozenset(
     {"Skill", "Read", "Write", "Edit", "Glob", "Grep", "Bash", "ToolSearch", "TodoWrite"}
 )
-# Tools the real Claude Code lists that no deny rule names: the deferred, read-only, account- or
+# Tools the real Claude Code lists that the pre-#127 profile did not deny (the bundled profile now
+# denies it by bare name; a custom profile may not): the deferred, read-only, account- or
 # flag-dependent ``McpTaskCheck`` (observed on 2.1.333 in the pre-#119 run, absent from the
 # post-#119 run). It only asks an already connected MCP server for a background task's status
 # (``tasks/get``); with no MCP server connected (isolated kinds run ``--strict-mcp-config``) and

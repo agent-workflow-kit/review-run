@@ -89,7 +89,9 @@ class Probe:
             argv[at:at] = ["--mcp-config", str(self.root / "mcp.json")]
         home = self.root / "home"
         env = {
-            "PATH": os.environ["PATH"],
+            "PATH": os.pathsep.join(
+                p for p in os.environ["PATH"].split(os.pathsep) if os.path.isabs(p)
+            ),
             "HOME": str(home),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_STATE_HOME": str(home / ".state"),
@@ -122,7 +124,7 @@ class Probe:
             elif doc.get("type") == "result":
                 result = str(doc.get("result"))
                 self.spent += float(doc.get("total_cost_usd") or 0)
-        assert init, done.stderr[-500:]
+        assert init, f"no init object (claude exited {done.returncode})"
         return init, refs, result
 
 
@@ -163,8 +165,7 @@ def probe(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Probe]:
         yield env
         print(f"deny probe spend: ${env.spent:.4f}")
     finally:
-        copy.unlink(missing_ok=True)
-        shutil.rmtree(root / "home", ignore_errors=True)
+        rt.wipe_root(root)
 
 
 def test_mcp_star_leaves_the_resource_tools_and_the_bundled_profile_removes_them(
