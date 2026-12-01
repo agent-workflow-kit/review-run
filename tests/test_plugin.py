@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from review_run import artifact
 from review_run import prompt as pr
 from review_run import settings as rs
 from review_run.plugin_hash import plugin_dirs_sha256
@@ -123,6 +124,45 @@ def test_header_states_the_required_things(needle: str) -> None:
     assert needle in render(nits=True)
 
 
+def header_example() -> dict[str, object]:
+    """The one fenced JSON example of the rendered header, parsed."""
+    blocks = re.findall(r"```json\n(.*?)\n```", render(nits=True), flags=re.DOTALL)
+    assert len(blocks) == 1
+    return json.loads(blocks[0])
+
+
+def test_header_example_is_a_valid_claim_set_with_coverage() -> None:
+    """Issue #123: a live review once ended `artifact_invalid` for a missing `meta.coverage`. The
+    header spells the required `meta` out in a literal example that review-run itself accepts."""
+    example = header_example()
+    assert set(example) >= {"event", "body", "findings", "meta"}
+    meta = example["meta"]
+    assert isinstance(meta, dict)
+    assert set(meta) == {"verdict", "risk", "risk_reasons", "summary", "coverage"}
+    assert meta["coverage"] == {"reviewed": ["f0001"]}
+    claims = artifact.extract_claims(example, max_files=300)
+    assert claims.reviewed == ("f0001",)
+
+
+@pytest.mark.parametrize(
+    "needle",
+    [
+        "`meta.coverage` is required",
+        "an object with one key, `reviewed`",
+        "an empty list when you reviewed none",
+        "without `meta.coverage` is rejected",
+        "Before you report, read `review.json` back",
+        "The shape, for format only: replace every value, copy none of them",
+        "list in `reviewed` only ids you fully reviewed",
+        "if any is missing, fix `review.json` first",
+        "each id once, in the form `f0001`",
+        "present and that `meta` holds `verdict`, `risk`, `risk_reasons`, `summary` and `coverage`",
+    ],
+)
+def test_header_states_coverage_is_required(needle: str) -> None:
+    assert needle in render(nits=True)
+
+
 def test_header_has_no_subagent_text() -> None:
     assert "subagent" not in TEMPLATE.lower()
 
@@ -194,6 +234,12 @@ SKILL_NEEDLES = (
     "list the ids you fully reviewed in `meta.coverage.reviewed`; never list skipped or "
     "truncated entries",
     "Report them only when the header says nits are on",
+    '`meta.coverage` is required, an object `{"reviewed": [file ids]}`',  # issue 123
+    "Before you report, read `review.json` back",  # issue 123
+    "check that `event`, `body`, `findings` and `meta` are present and that `meta` holds "
+    "`verdict`, `risk`, `risk_reasons`, `summary` and `coverage`; if any is missing, fix "
+    "`review.json` first",
+    "each id once, in the form `f0001`",
     "Use absolute paths in the command (a command containing `$CSESSION_DIR` is denied)",
     "Attach `review.json` on every report once it exists; if it does not exist yet, report "
     "without `--artifact`",

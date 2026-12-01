@@ -25,7 +25,8 @@ The header states the full rules; the ones most often broken:
 - Never quote secrets, tokens or keys in the summary, reason, body or findings; name the file and line instead. Each `risk_reasons` string is one line; use plain text with no control, invisible or non-ASCII space characters.
 - No `<`, `@` or images in prose.
 - `request_changes` only with at least one `blocker` or `major` finding; otherwise `comment`. Never `approve` as `event`.
-- Review every manifest entry in order and list the ids you fully reviewed in `meta.coverage.reviewed`; never list skipped or truncated entries.
+- `meta.coverage` is required, an object `{"reviewed": [file ids]}` (each id once, in the form `f0001`; an empty list when you reviewed none); a `review.json` without it is rejected and the review is lost. Review every manifest entry in order and list the ids you fully reviewed in `meta.coverage.reviewed`; never list skipped or truncated entries.
+- Before you report, read `review.json` back and check that `event`, `body`, `findings` and `meta` are present and that `meta` holds `verdict`, `risk`, `risk_reasons`, `summary` and `coverage`; if any is missing, fix `review.json` first.
 
 ## Reporting
 
