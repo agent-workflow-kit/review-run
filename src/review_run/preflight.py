@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import shlex
 import shutil
 import stat
 from collections.abc import Iterator, Mapping, Sequence
@@ -30,7 +31,7 @@ from . import settings as run_settings
 from .config import Config, Resolved
 from .config_semantic import PLACEHOLDERS
 from .config_semantic import _plugin_name as plugin_name
-from .errors import ReviewRunError
+from .errors import HUMAN_MAX, ReviewRunError
 from .fsmodes import DIR_MODE, create_private_file, ensure_private_dir
 from .plugin_hash import PluginTreeError, plugin_dirs_sha256
 from .prefetch import PrFacts, check_pr_argument, resolve_pr, strict_json
@@ -332,11 +333,25 @@ def plugin_dirs_for(skill: str, plugin_dirs: Sequence[str]) -> tuple[str, ...]:
     return tuple(sorted(passed, key=os.fsencode))
 
 
+_WRITABLE_PREFIX: Final = "the bundled plugin directory is writable by group or others"
+_WRITABLE_CAUSE: Final = "typically a clone or install made under umask 002"
 _BUNDLED_REFUSALS: Final = {
-    "writable": "the bundled plugin directory is writable by group or others "
-    "(an install or checkout made at umask 002 needs chmod -R g-w)",
-    "foreign_owner": "the bundled plugin directory is owned by someone else",
+    "writable": "",  # built by _writable_message: the command follows the prefix at once
+    "foreign_owner": "the bundled plugin directory is owned by someone else; reinstall "
+    "review-run as the user that runs it",
 }
+
+
+def _writable_message(bundled: str) -> str:
+    """The command comes right after the prefix so the 200-character human line keeps it. The
+    path is echoed only when it is printable ASCII and the whole command fits that line (a cut
+    path could be pasted as another one); otherwise the user runs the command on the directory."""
+    command = "run `chmod -R g-w,o-w` on the installed review-run plugin directory"
+    if all(0x20 <= ord(ch) <= 0x7E for ch in bundled):
+        quoted = f"run `chmod -R g-w,o-w {shlex.quote(bundled)}`"
+        if len(_WRITABLE_PREFIX) + len(": ") + len(quoted) <= HUMAN_MAX:
+            command = quoted
+    return f"{_WRITABLE_PREFIX}: {command} ({_WRITABLE_CAUSE}) and retry"
 
 
 def _bundled_refusal(directories: Sequence[str], exc: PluginTreeError) -> None:
@@ -351,13 +366,20 @@ def _bundled_refusal(directories: Sequence[str], exc: PluginTreeError) -> None:
         plugin_dirs_sha256([bundled])
     except PluginTreeError as own:
         if own.reason in _BUNDLED_REFUSALS:
-            raise ReviewRunError("config_invalid", _BUNDLED_REFUSALS[own.reason]) from None
+            message = (
+                _writable_message(bundled)
+                if own.reason == "writable"
+                else _BUNDLED_REFUSALS[own.reason]
+            )
+            raise ReviewRunError("config_invalid", message) from None
 
 
 def hash_plugin_dirs(directories: Sequence[str]) -> str:
     """``plugin_dirs_sha256`` of the directories; a refused entry (a symlink, a foreign owner,
     group or world write, a special file, an oversize tree) is ``config_invalid`` (exit 2,
-    ``details.key: plugin_dirs``, the closed reason in the message, never a path)."""
+    ``details.key: plugin_dirs``, the closed reason in the message, never a path;
+    the one exception is the refused bundled plugin directory, whose own message names its
+    install path in the fix command)."""
     try:
         return plugin_dirs_sha256(directories)
     except PluginTreeError as exc:

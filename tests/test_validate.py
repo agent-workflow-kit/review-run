@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import shlex
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -122,6 +124,27 @@ def test_a_writable_bundled_plugin_is_config_invalid(cli, world: World) -> None:
     res = cli("--json", "validate")
     assert res.code == 2
     assert res.envelope()["error"]["code"] == "config_invalid"
+
+
+def test_validate_explains_a_umask_002_checkout_and_passes_after_the_fix(cli, world: World) -> None:  # type: ignore[no-untyped-def]
+    for item in [world.plugin, *world.plugin.rglob("*")]:
+        item.chmod(0o775 if item.is_dir() else 0o664)
+    (world.plugin / "CLAUDE.md").chmod(0o775)  # an executable file exercises the mode mask
+    res = cli("--json", "validate")
+    error = res.envelope()["error"]
+    assert res.code == 2 and error["code"] == "config_invalid"
+    assert "umask 002" in error["message"]
+    real = str(world.plugin.resolve())
+    assert f"chmod -R g-w,o-w {shlex.quote(real)}" in error["message"]
+    assert "details" not in error or "key" not in (error["details"] or {})
+    for item in [Path(real), *Path(real).rglob("*")]:
+        item.chmod(item.stat().st_mode & 0o7777 & ~0o022)  # `chmod -R g-w,o-w`
+    assert cli("--json", "validate").code == 0
+
+
+def test_a_world_writable_bundled_plugin_stays_refused_by_validate(cli, world: World) -> None:  # type: ignore[no-untyped-def]
+    (world.plugin / "CLAUDE.md").chmod(0o646)
+    assert cli("--json", "validate").code == 2
 
 
 def test_a_code_run_without_wtctl_warns(cli, world: World, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]

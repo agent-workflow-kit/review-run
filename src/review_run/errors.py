@@ -18,7 +18,7 @@ PROG = "review-run"
 # and the ``pre-run`` hook output (tests/test_cli.py checks it against the schema).
 DECISION_ID_RE = re.compile(r"[A-Za-z0-9._:@/-]{1,128}", re.ASCII)
 MAX_DECISION_IDS = 32
-_HUMAN_MAX = 200
+HUMAN_MAX = 200
 
 
 class ExitCode(enum.IntEnum):
@@ -60,7 +60,7 @@ ERROR_EXIT: dict[str, int] = {
 }
 
 
-def printable(text: str, limit: int = _HUMAN_MAX) -> str:
+def printable(text: str, limit: int = HUMAN_MAX) -> str:
     """One line of ``text`` safe for a terminal: control, format, separator-line and unassigned
     characters become ``?`` and the result is cut to ``limit`` characters."""
     out = []
