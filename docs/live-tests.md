@@ -31,6 +31,7 @@ The suite skips, saying why, when `bwrap` is missing, when `prlimit` is missing,
 | `tests/live/test_attacks.py` | one test per row of the spike B attack table |
 | `tests/live/test_profile.py` | flag semantics, descriptors, mounts, isolation, limits, process ends |
 | `tests/live/test_output.py` | output floods, a secret straddling the cap, the unsandboxed paths |
+| `tests/live/test_roundtrip_deny_probe.py` | how deny rules act on the tool list: `mcp__*` against the MCP resource tools, wildcard match, `ToolSearch` visibility (issue #127; billed, Claude login only) |
 
 ## Results
 
@@ -182,6 +183,24 @@ Every run ended `done`, reason `null`, exit code 0, with no errors. Spend of the
 Change: the header and the skill now say in one sentence that a denied command is denied for that command only, not for all of Bash for the session, that `claude-session report`, run as a bare command with absolute paths, is always allowed and must be the last command, and that the run is lost without it. `tests/test_plugin.py` pins the exact sentence in the header (nits on and off) and in the skill, and the golden header files were regenerated on purpose. No schema, profile or allow rule changed.
 
 What this does not show. The failure of #125 was 1 run in 33 (about 3%). With 15 runs the chance of seeing no failure is about 63% at that rate (0.97 to the 15th power), so 15 clean runs are what one expects with or without the wording, and the 95% upper bound on the failure rate from 15 runs is about 18%. The sample cannot show an effect and no fix is claimed. It also did not check whether any of the 15 runs hit a denied command at all: the trigger (a compound `ls ...; which claude-session` command) is a model choice that was not forced, so the wording was possibly never exercised. The 15 live runs measured the sentence without the clause "run as a bare command with absolute paths", which was added in review afterwards because the allow rule matches only the bare `claude-session report` command; no new live run was made for the clause. The only claim is that the wording is in place, pinned by tests, and that 15 live runs ended `done`.
+
+### Further deny probes (issue #127)
+
+Measured 2026-12-01 with Claude Code 2.1.334 (the binary inspected for names is the same), model `claude-haiku-5-5`, `claude -p --setting-sources "" --permission-mode dontAsk --settings <file>` under a private `HOME` and `XDG_*` tree holding a copy of the login (deleted afterwards), a settings file holding only the deny list under test and, where noted, a local stub MCP server (one tool, one resource, no network; `--mcp-config`). Observed through the init `tools` list of the stream-json output. Nothing was posted to any pull request. About 30 one-line runs, under $0.10 in all; the three kept tests spend about $0.012 (`tests/live/test_roundtrip_deny_probe.py`, run with `make live`, or `pytest -m live tests/live/test_roundtrip_deny_probe.py -s`; it needs only a Claude Code login, no fixture pull request).
+
+| Question | Observation | Result |
+|---|---|---|
+| Does a wildcard deny match a non-MCP tool name? | `Send*` removed `SendMessage` from the init list in 3 of 3 runs (it stayed with no deny and with `mcp__*`); `Notebook*` removed `NotebookEdit`; `ReadMcp*` and `ListMcp*` removed the resource tools. A prefix wildcard on a bare name works. | yes, observed |
+| Does `mcp__*` also remove `ListMcpResourcesTool`, `ReadMcpResourceTool`, `ReadMcpResourceDirTool`? | With a connected stub server, `mcp__*` removed `mcp__probe__echo` and left all three in the list (2 of 2 runs; with claude.ai connectors connected in an earlier run they were listed too, `mcp__*` run included). With no server connected none of them is listed. A bare-name deny of the three removed them (2 of 2). | no: they need their own deny |
+| Do `RefreshMcpTools` and `WaitForMcpServers` appear? | Not in any init list, with or without a connected stub server. | unobservable here; the denies rest on the binary's names |
+| Are the other new names (`SendFile`, `ReadCloudSession`, `FetchInboxMessage`, `ListConnectors`, `SearchMcpRegistry`, `SuggestConnectors`, `AppifactRepl`, `memory_*`, `self_hosted_runner_*`) listed on this account? | None appeared in any init list. | unobservable here |
+| Is a denied deferred tool hidden from `ToolSearch`? | A run asked to call `ToolSearch` with `select:CronCreate,SendMessage,EnterWorktree`: with no deny it returned all three tool references (2 of 2); with `CronCreate` and `Send*` denied it returned only `EnterWorktree` (2 of 2). Not tried: a keyword query, and a denied tool called by name (the tool is absent from the list, so the model has nothing to call). | yes for `select:`, observed |
+| Does a bare-name deny of a name absent from the session drop the settings file? | After the change, the real round trip under the bundled profile (with 24 new names, most absent here) ends `done`, the init list is `Bash Edit Read Skill ToolSearch Write`, `tools_unexpected` 0, and the bundled profile used as a configured profile still hides `NotebookEdit` with Write working (3 tests, $0.0169). | pass |
+| `McpTaskCheck` | A bare-name deny removed it (it is not matched by `mcp__*` or by the new list; it is still an allowed observed extra and is not denied by this change). | observed, not changed |
+
+Names were confirmed by a read-only regex search of the binary (quoted tool-name strings), not by running a model. `memory_search`, `memory_str_replace`, `memory_append` and `memory_delete` appear in the same binary table as the three `memory_*` names the issue listed; they are not denied here (not in the issue's list; a follow-up can add them).
+
+`sandbox.allowUnsandboxedCommands` was checked and left out of the profile: see issue #127.
 
 ### Corrections found
 
