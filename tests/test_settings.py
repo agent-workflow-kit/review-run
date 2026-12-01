@@ -69,7 +69,7 @@ DENIES = [
     "EnterWorktree", "ExitWorktree", "RemoteTrigger", "PushNotification", "PublishPlugin",
     "ShareOnboardingGuide", "DesignSync", "Monitor", "NotebookEdit",
     "Artifact", "ClaudeDesign", "Projects", "SendUserFile", "SendUserMessage", "SendFeedback", "SetGoal",
-    "OfferChromeSetup", "ReadNotifications",
+    "OfferChromeSetup", "ReadNotifications", "SendToProject", "SendToProjectContext",
     "Bash(gh:*)", "Bash(glab:*)", "Bash(agent-spawn:*)", "Bash(memoctl add:*)",
 ]  # fmt: skip
 
@@ -88,15 +88,20 @@ def test_the_bundled_profile_does_not_deny_the_write_tools_by_bare_name() -> Non
     assert not {"Edit", "Write"} & set(names)
 
 
-def test_the_bundled_profile_denies_the_account_bound_tools_by_bare_name() -> None:
+def test_the_bundled_profile_does_not_deny_the_tools_the_review_needs_by_bare_name() -> None:
     deny = json.loads((REPO_PLUGIN / "permission_profile.json").read_text("utf-8"))
     names = set(deny["permissions"]["deny"])
-    account = {
-        "Artifact", "ClaudeDesign", "Projects", "SendUserFile", "SendUserMessage",
-        "SendFeedback", "SetGoal", "OfferChromeSetup", "ReadNotifications",
-    }  # fmt: skip
-    assert account <= names
     assert not {"Skill", "Read", "Write", "Edit", "Bash", "ToolSearch"} & names
+
+
+def test_the_live_suite_denied_set_is_derived_from_the_profile() -> None:
+    from tests.live.rt_harness import profile_denied_names
+
+    denied = profile_denied_names()
+    assert {"NotebookEdit", "ReadNotifications", "SendToProject", "SendToProjectContext"} <= denied
+    assert {"Artifact", "ClaudeDesign", "Projects", "SendUserFile", "SendUserMessage"} <= denied
+    assert {"SendFeedback", "SetGoal", "OfferChromeSetup"} <= denied
+    assert not any("(" in n or "*" in n for n in denied)
 
 
 def test_the_bundled_profile_denies_notebook_edit_by_bare_name() -> None:

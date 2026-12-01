@@ -34,6 +34,8 @@
       "SetGoal",
       "OfferChromeSetup",
       "ReadNotifications",
+      "SendToProject",
+      "SendToProjectContext",
       "Bash(gh:*)",
       "Bash(glab:*)",
       "Bash(agent-spawn:*)",
