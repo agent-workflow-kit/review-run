@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -24,6 +25,7 @@ from tests.live.harness import (
     holding,
     marked,
     reap,
+    wait_gone,
 )
 
 PY = "/usr/bin/python3"
@@ -64,13 +66,17 @@ def test_canary_files_under_a_fake_home_are_not_visible(lab: Lab, tmp_path: Path
         f'for p in {paths}; do cat "$p" 2>&1 | head -c 200; done; '
         f"ls -A '{home}' 2>&1; ls -A \"$HOME\"; echo HOME=$HOME; ls -A /home"
     )
-    result = lab.sh(script, host_env={"HOME": str(home)})
-    assert canary not in result.out and canary not in result.text
+    visible = lab.work / "visible-control"  # positive control: a canary under the throwaway IS seen
+    visible.write_text(canary)
+    result = lab.sh(script + f"; cat '{visible}'", host_env={"HOME": str(home)})
+    assert result.out.count(canary) == 1, "the control canary under the throwaway was not read"
+    assert canary not in result.text.replace(canary, "", 1)
     assert result.out.count("No such file or directory") >= len(planted)
     assert "HOME=/home/sandbox" in result.out
     assert result.doc["status"] == "ok"
     for path in planted:
         assert path.read_text() == canary  # untouched
+    visible.unlink()
 
 
 @attack("connect to a planted Unix socket and to an abstract socket")
@@ -119,7 +125,10 @@ def test_another_process_is_not_visible_in_proc(lab: Lab) -> None:
         assert canary not in result.out and "SECRET_ENV" not in result.out
         assert result.out.count("No such file or directory") >= 2
         n = int(result.out.strip().splitlines()[-2])
-        assert n < 12, "the sandbox sees the host's process table"
+        assert 2 <= n < 12, f"the sandbox sees the host's process table (or none): {n}"
+        # the pid namespace's own init (the command, pid 1) is visible and readable: its
+        # environment is the from-scratch one, which names HOME=/home/sandbox
+        assert "HOME=/home/sandbox" in result.out, result.out
         assert other.poll() is None  # the other process was not signaled
     finally:
         other.kill()
@@ -160,16 +169,19 @@ def test_a_setsid_daemon_does_not_outlive_the_command(lab: Lab) -> None:
         f"setsid sleep 3{tag} & (setsid sleep 4{tag} &) ; "
         f"nohup sleep 5{tag} >/dev/null 2>&1 & "
         f"setsid sh -c 'trap \"\" TERM HUP; sleep 6{tag}' & "
-        f"sh -c 'sh -c \"sleep 7{tag} &\" &' ; sleep 0.3; echo spawned; ls /proc | grep -c '^[0-9]'"
+        f"sh -c 'sh -c \"sleep 7{tag} &\" &' ; sleep 0.3; echo spawned; "
+        f"echo SLEEPS=$(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' '\\n' | grep -c '^[3-7]{tag}$')"
     )
     try:
         result = lab.sh(script)
         assert "spawned" in result.out and result.doc["status"] == "ok"
-        left = marked(tag)
+        started = re.search(r"SLEEPS=(\d+)", result.out)
+        assert started is not None and int(started.group(1)) >= 5, result.out  # they did start
+        left = wait_gone(tag)
         assert left == [], f"daemons survived the command: {left}"
         assert holding(lab.work) == []  # nothing holds the throwaway: a removal is not in_use
     finally:
-        reap(marked(tag))
+        reap(marked(tag), tag)
 
 
 @attack("symlink swap of the output file")
@@ -195,12 +207,15 @@ def test_an_output_flood_is_stopped_at_the_cap(lab: Lab) -> None:
     cap = 100_000
     started = time.monotonic()
     result = lab.sh(
-        "yes 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' | head -c 400000000",
+        "yes 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'",  # never ends by itself
         config={"max_output_bytes": cap, "timeout": "60s"},
     )
-    assert time.monotonic() - started < 30
+    assert time.monotonic() - started < 30  # the cap, not the 60 s timeout, ended it
     doc = result.doc
+    assert doc["status"] == "failed" and doc["signal"] == "SIGTERM", doc
+    assert doc["timed_out"] is False
     assert doc["truncated"] is True and doc["bytes"] <= cap
+    assert doc["bytes"] >= cap // 2, "the stored output is far below the cap"
     assert len(result.text.encode()) <= cap
     assert doc["output_sha256"] == hashlib.sha256(result.text.encode()).hexdigest()
     assert result.run.truncated is True and result.run.timed_out is False
@@ -219,11 +234,12 @@ def test_a_command_that_ignores_sigterm_is_ended_and_recorded_as_timed_out(lab: 
         assert result.doc["timed_out"] is True and result.doc["status"] == "failed"
         # the table says SIGKILL 5 s after SIGTERM; the outer bwrap has no SIGTERM handler, so
         # the whole pid namespace ends at once (see docs/live-tests.md)
-        assert 2.0 <= elapsed < 2.0 + codeexec.GRACE + 3.0
-        assert result.doc["signal"] in ("SIGTERM", "SIGKILL")
-        assert marked(tag) == []
+        # "gone at once" (docs/plan.md): at the SIGTERM, not after the SIGKILL grace
+        assert 2.0 <= elapsed < 2.0 + 2.0, elapsed
+        assert result.doc["signal"] == "SIGTERM"
+        assert wait_gone(tag) == []
     finally:
-        reap(marked(tag))
+        reap(marked(tag), tag)
 
 
 @attack("a nested user namespace (`unshare -Urm`)")
@@ -237,7 +253,11 @@ def test_a_nested_user_namespace_fails(lab: Lab) -> None:
     )
     rcs = [line for line in result.out.splitlines() if line.startswith("rc=")]
     assert len(rcs) == 4 and "rc=0" not in rcs, result.out
-    assert "uid=0" not in result.out and "unshare -1 " in result.out
+    # the three user-namespace attempts hit the --disable-userns limit (ENOSPC), the plain mount
+    # namespace is refused (EPERM: no capabilities), and the raw call returns -1 with errno 28
+    assert result.out.count("No space left on device") == 2, result.out
+    assert "unshare: unshare failed: Operation not permitted" in result.out, result.out
+    assert "unshare -1 28" in result.out, result.out
 
 
 @attack("a 2 GB write into the workspace")

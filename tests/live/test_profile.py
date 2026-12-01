@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from review_run import codeexec, sandbox
-from tests.live.harness import Lab, alive, gone, holding, marked, reap
+from tests.live.harness import Lab, alive, gone, holding, marked, reap, wait_gone, with_argv
 
 PY = "/usr/bin/python3"
 BASE = ["--ro-bind", "/", "/", "--unshare-user"]
@@ -45,6 +45,15 @@ def raw(
         [bwrap_path(), *args], capture_output=True, text=True, timeout=timeout,
         env=clean_env(), pass_fds=pass_fds, check=False,
     )  # fmt: skip
+
+
+def need_free(path: Path, minimum: int = 1024**3) -> None:
+    """Skip, saying why, when the file system under ``path`` has less than ``minimum`` bytes free
+    (the tests that fill the throwaway must not fill a small disk)."""
+    stat = os.statvfs(path)
+    free = stat.f_bavail * stat.f_frsize
+    if free < minimum:
+        pytest.skip(f"only {free >> 20} MiB free under {path}, this test needs {minimum >> 20} MiB")
 
 
 # -- the probe and the flags the profile uses --------------------------------------------------
@@ -92,12 +101,15 @@ def test_a_missing_bwrap_is_unavailable_and_preferred_lowers(
     ids=lambda o: " ".join(o).replace("--", ""),
 )
 def test_disable_userns_with_cap_drop_works_in_any_order(bwrap_ok: None, order: list[str]) -> None:
-    done = raw(
-        ["--ro-bind", "/", "/", *order, "--unshare-pid", "--", "/usr/bin/unshare", "-U", "true"]
-    )
+    nested = ["--unshare-pid", "--", "/usr/bin/unshare", "-U", "true"]
+    done = raw(["--ro-bind", "/", "/", *order, *nested])
     # bwrap itself started (the failure, if any, is the nested unshare: that must fail)
     assert "Unknown option" not in done.stderr and "requires" not in done.stderr, done.stderr
-    assert done.returncode != 0, "a nested user namespace was created"
+    assert done.returncode != 0 and "unshare failed" in done.stderr, done.stderr
+    # the control: the same flags minus --disable-userns let the nested namespace be created
+    free = [a for a in order if a != "--disable-userns"]
+    control = raw(["--ro-bind", "/", "/", *free, *nested])
+    assert control.returncode == 0, control.stderr
     ok = raw(["--ro-bind", "/", "/", *order, "--", "true"])
     assert ok.returncode == 0, ok.stderr
 
@@ -168,15 +180,22 @@ def test_the_exit_code_line_comes_when_the_command_ends(bwrap_ok: None) -> None:
     r, w = os.pipe()
     os.set_blocking(r, False)
     proc = subprocess.Popen(  # noqa: S603
-        [bwrap_path(), *BASE, "--json-status-fd", str(w), "--", "/bin/sh", "-c", "sleep 1.5"],
+        [bwrap_path(), *BASE, "--json-status-fd", str(w), "--", "/bin/sh", "-c", "sleep 3"],
         pass_fds=(w,), env=clean_env(),
     )  # fmt: skip
     os.close(w)
     try:
-        time.sleep(0.6)
-        early = os.read(r, 4096).decode()
+        early = ""
+        end = time.monotonic() + 10
+        while '"child-pid"' not in early and time.monotonic() < end:
+            time.sleep(0.05)
+            try:
+                early += os.read(r, 4096).decode()
+            except BlockingIOError:
+                pass
+        assert '"child-pid"' in early, "no child-pid line within 10 s"
         assert proc.poll() is None, "the command ended early"
-        assert '"child-pid"' in early and '"exit-code"' not in early, early
+        assert '"exit-code"' not in early, early
         proc.wait(timeout=10)
         assert '"exit-code": 0' in os.read(r, 4096).decode()
     finally:
@@ -248,19 +267,25 @@ def test_only_descriptors_0_1_2_are_visible_inside(lab: Lab) -> None:
     assert result.out.splitlines()[0].endswith("/dev/null")
     assert "ro-" not in result.out
     # no process of the sandbox holds a descriptor into the bound directories either
+    count = "for p in /proc/[0-9]*; do ls -l $p/fd 2>/dev/null; done | grep -c 'ro-' || true"
     probe = lab.sh(
-        "for p in /proc/[0-9]*; do ls -l $p/fd 2>/dev/null; done | grep -c 'ro-' || true",
+        f"echo C1=$({count}); : > /tmp/ro-control; exec 9</tmp/ro-control; echo C2=$({count})",
         config={"ro_binds": [str(ro)]},
     )
-    assert probe.out.strip() == "0"
+    # the control: a descriptor held on a file named like the binds is counted (by every process
+    # that inherited it)
+    c1, c2 = probe.out.split()
+    assert c1 == "C1=0" and int(c2.removeprefix("C2=")) >= 1, probe.out
 
 
 def test_the_status_pipe_cannot_be_written_by_the_command(lab: Lab) -> None:
     # any descriptor but 0-2 is closed; a write to a guessed one fails and the run is unaffected
     result = lab.sh(
+        "echo '{\"exit-code\": 99}' >&1 && echo WROTE1; "  # the control: a real descriptor works
         "for n in 3 4 5 6 7 8 9; do echo '{\"exit-code\": 99}' >&$n 2>/dev/null && echo WROTE$n; done; echo end"
     )
-    assert "WROTE" not in result.out and result.out.endswith("end\n")
+    assert "WROTE1" in result.out and not re.search(r"WROTE[3-9]", result.out), result.out
+    assert result.out.endswith("end\n")
     assert result.doc["exit_code"] == 0
 
 
@@ -331,7 +356,8 @@ def test_the_merged_usr_links_resolve_and_usr_sbin_is_bound(lab: Lab) -> None:
     )
     for path, target in merged.items():
         assert f"{path} {target}" in shown.out, shown.out
-    assert "true-ok" in shown.out and "ld.so" in shown.out or "GNU" in shown.out
+    assert "true-ok" in shown.out
+    assert "ld.so" in shown.out or "GNU" in shown.out
     assert shown.doc["status"] == "ok"
 
 
@@ -370,29 +396,50 @@ def test_a_wsl_tmpfs_over_a_missing_directory_fails_which_is_why_it_is_gated(lab
 # -- isolation facts -------------------------------------------------------------------------------
 
 
-def test_no_network_beyond_a_down_loopback(lab: Lab) -> None:
-    server = socket.socket()
-    server.bind(("127.0.0.1", 0))
-    server.listen(4)
-    server.settimeout(0.3)
-    port = server.getsockname()[1]
+def test_no_network_beyond_a_private_loopback(lab: Lab) -> None:
+    servers: list[socket.socket] = []
+    ports: dict[str, int] = {}
+    for host, family in (("127.0.0.1", socket.AF_INET), ("::1", socket.AF_INET6)):
+        server = socket.socket(family)
+        try:
+            server.bind((host, 0))
+        except OSError:
+            server.close()
+            continue  # no IPv6 loopback on this host: that half is skipped
+        server.listen(4)
+        server.settimeout(0.3)
+        servers.append(server)
+        ports[host] = server.getsockname()[1]
+    assert "127.0.0.1" in ports
     code = (
-        "import socket\n"
-        "for host in ('127.0.0.1', '::1'):\n"
+        "import fcntl, socket, struct, sys\n"
+        "for host, port in zip(sys.argv[1::2], sys.argv[2::2]):\n"
         "    s = socket.socket(socket.AF_INET if '.' in host else socket.AF_INET6); s.settimeout(3)\n"
-        f"    try: s.connect((host, {port})); print('CONNECTED', host)\n"
+        "    try: s.connect((host, int(port))); print('CONNECTED', host)\n"
         "    except OSError as e: print('no', host, e.errno)\n"
+        "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+        "flags = struct.unpack('16sH14x', fcntl.ioctl(s, 0x8913, struct.pack('16sH14x', b'lo', 0)))[1]\n"
+        "print('LOFLAGS', flags, 'UP' if flags & 1 else 'DOWN')\n"  # SIOCGIFFLAGS, IFF_UP
         "print(open('/proc/net/dev').read())\n"
     )
+    args = [x for host, port in ports.items() for x in (host, str(port))]
     try:
-        result = lab.run([PY, "-c", code])
+        result = lab.run([PY, "-c", code, *args])
         assert "CONNECTED" not in result.out, result.out
+        assert result.out.count("\nno ") + result.out.startswith("no ") == len(ports), result.out
+        # bwrap brings the new namespace's own loopback up (flags 73 = UP|LOOPBACK|RUNNING): a
+        # connect there reaches nothing (111, refused: the host's listeners are in another
+        # namespace), it is not "unreachable"
+        assert "LOFLAGS" in result.out and " UP" in result.out, result.out
+        assert result.out.count(" 111\n") == len(ports), result.out
         names = re.findall(r"^\s*(\S+):", result.out, re.M)
         assert names == ["lo"], names  # no other interface exists in the sandbox
-        with pytest.raises(TimeoutError):
-            server.accept()
+        for server in servers:
+            with pytest.raises(TimeoutError):
+                server.accept()
     finally:
-        server.close()
+        for server in servers:
+            server.close()
 
 
 def test_no_host_environment_reaches_the_command_and_an_allowed_one_is_redacted(
@@ -411,6 +458,71 @@ def test_no_host_environment_reaches_the_command_and_an_allowed_one_is_redacted(
     assert allowed not in result.out and allowed not in result.text  # redacted in the output
     assert "ALLOWED=<redacted>" in result.out
     assert "GIT_" not in result.out and "HOME=/home/sandbox" in result.out
+
+
+def test_the_environment_is_built_from_scratch_by_name_and_value(lab: Lab) -> None:
+    """Names only and a reversed value, so that the output redaction cannot hide a leak."""
+    canary = "ENVLEAK" + secrets.token_hex(8)
+    result = lab.sh(
+        "env | cut -d= -f1 | sort; echo ---; env | cut -d= -f2- | rev; echo ---; echo PATH=$PATH; "
+        "cat /proc/1/environ | tr '\\0' '\\n' | cut -d= -f1; "
+        'test -d "$GH_CONFIG_DIR" && echo GH-DIR-OK; test -d "$GLAB_CONFIG_DIR" && echo GLAB-DIR-OK',
+        host_env={"LIVE_HOST_SECRET": canary, "AWS_SECRET_ACCESS_KEY": canary},
+    )
+    names, values, rest = result.out.split("---\n")
+    fixed = {"PATH", "LANG", "TERM", "HOME", "GH_CONFIG_DIR", "GLAB_CONFIG_DIR"}
+    assert fixed <= set(names.split()) <= fixed | {"PWD", "SHLVL", "_", "OLDPWD"}, names
+    assert canary not in result.out and canary[::-1] not in values, values
+    assert f"PATH={sandbox.SANDBOX_PATH}\n" in rest
+    assert "GH-DIR-OK" in rest and "GLAB-DIR-OK" in rest  # the empty config directories exist
+
+
+def test_env_allow_never_passes_loader_git_bubblewrap_home_or_oversized_values(lab: Lab) -> None:
+    big = "B" * 5000  # over MAX_ENV_VALUE (4096 bytes): omitted, per docs/interface.md
+    host = {
+        "GIT_DIR": "/nonexistent-git-dir",
+        "LD_PRELOAD": "/nonexistent-preload.so",
+        "BWRAP_X": "1",
+        "HOME": "/root",
+        "LIVE_BIG": big,
+        "LIVE_FINE": "fine-value",
+    }
+    result = lab.sh(
+        "env | cut -d= -f1 | sort; echo ---; echo HOME=$HOME; echo FINE=$LIVE_FINE; "
+        "echo BIGLEN=${#LIVE_BIG}",
+        host_env=host,
+        config={"env_allow": [*host]},
+    )
+    names, rest = result.out.split("---\n")
+    for forbidden in ("GIT_DIR", "LD_PRELOAD", "BWRAP_X", "LIVE_BIG"):
+        assert forbidden not in names.split(), (forbidden, names)
+    assert "LIVE_FINE" in names.split()  # the control: an ordinary allowed name does arrive
+    assert "HOME=/home/sandbox\n" in rest and "BIGLEN=0" in rest, rest
+    assert "FINE=<redacted>" in rest
+
+
+def test_ipc_uts_net_pid_user_and_mount_namespaces_are_new(lab: Lab) -> None:
+    kinds = ("ipc", "uts", "net", "pid", "user", "mnt")
+    result = lab.sh(
+        "for k in " + " ".join(kinds) + "; do echo $k $(readlink /proc/self/ns/$k); done"
+    )
+    inside = dict(line.split(" ", 1) for line in result.out.splitlines())
+    assert set(inside) == set(kinds), result.out
+    for kind in kinds:
+        assert inside[kind] != os.readlink(f"/proc/self/ns/{kind}"), kind
+
+
+def test_only_the_bound_usr_entries_exist_not_the_whole_usr(lab: Lab) -> None:
+    """``/usr`` itself is a tmpfs-like directory holding just the mount points of the binds."""
+    bound = {
+        name.split("/")[2]
+        for name in sandbox.SYSTEM_BINDS
+        if name.startswith("/usr/") and os.path.lexists(name)
+    }
+    result = lab.sh("ls -A /usr; echo ---; ls -d /usr/games /usr/src /usr/lib32 /usr/libx32 2>&1")
+    listing, absent = result.out.split("---\n")
+    assert set(listing.split()) == bound, (listing, bound)
+    assert absent.count("No such file or directory") == 4, absent
 
 
 PTY_HELPER = """
@@ -436,6 +548,46 @@ def test_new_session_detaches_the_controlling_terminal(bwrap_ok: None) -> None:
     plain, fresh = done.stdout.strip().splitlines()
     assert plain.split()[1] != "0", done.stdout  # the control: without the flag the tty is there
     assert fresh == "--new-session 0 0", done.stdout  # with it the command has none (TIOCSTI)
+
+
+PRODUCT_PTY_HELPER = """
+import fcntl, json, os, pty, subprocess, sys, termios
+argv, env = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+master, slave = pty.openpty()
+os.setsid()
+fcntl.ioctl(slave, termios.TIOCSCTTY, 0)  # this process now has a controlling terminal
+for name, args in (("product", argv), ("control", [a for a in argv if a != "--new-session"])):
+    done = subprocess.run(args, stdin=slave, capture_output=True, text=True, env=env)
+    print(name, done.returncode, done.stdout.strip().replace("\\n", " "))
+"""
+
+TTY_PROBE = (
+    "import fcntl, termios\n"
+    "tty = open('/proc/self/stat').read().rsplit(')', 1)[1].split()[4]\n"
+    "try: fcntl.ioctl(0, termios.TIOCSTI, b'x'); sti = 'injected'\n"
+    "except OSError as e: sti = 'refused-%d' % e.errno\n"
+    "print('tty', tty, sti)\n"
+)
+
+
+def test_the_product_argv_detaches_the_controlling_terminal(lab: Lab) -> None:
+    """The profile's own argv (not bare flags): with ``--new-session`` the command has no
+    controlling terminal and a TIOCSTI keystroke injection is refused; the same argv without the
+    flag (the control) has the terminal and the injection works."""
+    cfg = {"command": [PY, "-c", TTY_PROBE]}
+    with sandbox.prepare(cfg, str(lab.work), host_env=dict(os.environ)) as plan:
+        assert plan.argv is not None and "--new-session" in plan.argv
+        done = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", PRODUCT_PTY_HELPER, json.dumps(plan.argv), json.dumps(plan.env)],
+            capture_output=True, text=True, timeout=30, env=clean_env(),
+            pass_fds=plan.pass_fds, check=False,
+        )  # fmt: skip
+    lines = {line.split()[0]: line.split()[1:] for line in done.stdout.splitlines()}
+    assert lines["control"][0] == "0" and lines["control"][2] != "0", done.stdout + done.stderr
+    assert lines["control"][3] == "injected", done.stdout  # the control: the attack works
+    assert lines["product"][:4] == ["0", "tty", "0", "refused-1"] or (
+        lines["product"][:3] == ["0", "tty", "0"] and lines["product"][3].startswith("refused-")
+    ), done.stdout + done.stderr
 
 
 # -- limits --------------------------------------------------------------------------------------
@@ -508,6 +660,7 @@ def test_nproc_is_enforced_per_user_namespace(lab: Lab, monkeypatch: pytest.Monk
 
 
 def test_fsize_stops_a_single_big_file_and_a_legitimate_one_passes(lab: Lab) -> None:
+    need_free(lab.work)
     result = lab.sh(
         "dd if=/dev/zero of=ok.bin bs=1M count=200 2>/dev/null; echo ok-rc=$?; "
         "dd if=/dev/zero of=big.bin bs=1M count=300 2>&1 | tail -1; echo big-done"
@@ -522,27 +675,49 @@ def test_fsize_stops_a_single_big_file_and_a_legitimate_one_passes(lab: Lab) -> 
             (lab.work / name).unlink(missing_ok=True)
 
 
-def test_a_crash_leaves_no_core_file(lab: Lab) -> None:
+def test_a_crash_leaves_no_core_file(lab: Lab, tmp_path: Path) -> None:
+    """Meaningful only where a core file would land in the working directory: the limits test
+    holds ``RLIMIT_CORE`` 0 everywhere, this one holds the effect. A positive control (the same
+    crash without the limit, on the host side) proves a core would appear."""
+    pattern = Path("/proc/sys/kernel/core_pattern").read_text().strip()
+    if pattern.startswith(("|", "/")):
+        pytest.skip(f"core_pattern {pattern!r} does not write into the working directory")
+    ctl = tmp_path / "core-control"
+    ctl.mkdir()
+    subprocess.run(  # noqa: S603
+        ["/bin/sh", "-c", "ulimit -c unlimited 2>/dev/null; kill -SEGV $$"],
+        cwd=ctl, env=clean_env(), check=False, timeout=20, capture_output=True,
+    )  # fmt: skip
+    if not list(ctl.iterdir()):
+        pytest.skip("the control crash left no core file here either (hard core limit?)")
     result = lab.sh("kill -SEGV $$")
     assert not list(lab.work.iterdir()) and result.doc["exit_code"] == 139
 
 
 def test_many_empty_files_stop_the_command_by_the_inode_bound(lab: Lab) -> None:
+    need_free(lab.work)
     before = os.statvfs(lab.work)
     if before.f_favail == 0:
         pytest.skip("this file system reports no free inode count (the check is a no-op there)")
     limits = codeexec.Limits(timeout=60.0, max_inodes_lost=3000)
+    # paced (at most about 10000 files a second, 400000 files take 40 s at best) so that the
+    # monitor, which polls once a second, always stops it long before the loop could end, even
+    # when the machine is loaded and the monitor is late
     code = (
         "import os, time\n"
         "for i in range(400000):\n"
         "    os.close(os.open('f%d' % i, os.O_CREAT | os.O_WRONLY))\n"
-        "    if i % 2000 == 0: time.sleep(0.05)\n"
+        "    if i % 500 == 0: time.sleep(0.05)\n"
         "print('FINISHED')\n"
     )
     result = lab.run([PY, "-c", code], limits=limits)
     try:
         made = len(list(lab.work.iterdir()))
-        assert "FINISHED" not in result.out and 3000 <= made < 390000, made
+        # the bound counts every inode the file system lost, ours and other processes' (a build
+        # on the same disk, the cause of the one failure seen under load: made fell below 3000):
+        # take the other processes' share out of the lower bound
+        ambient = max(0, before.f_favail - os.statvfs(lab.work).f_favail - made)
+        assert "FINISHED" not in result.out and 3000 <= made + ambient < 390000, (made, ambient)
         assert result.doc["status"] == "failed" and result.doc["signal"] == "SIGTERM"
     finally:
         for entry in lab.work.iterdir():
@@ -569,9 +744,9 @@ def test_a_timeout_ends_the_namespace_with_sigterm(lab: Lab) -> None:
         elapsed = time.monotonic() - started
         assert result.doc["timed_out"] is True and result.doc["signal"] == "SIGTERM"
         assert elapsed < 4.0
-        assert marked(tag) == []
+        assert wait_gone(tag) == []
     finally:
-        reap(marked(tag))
+        reap(marked(tag), tag)
 
 
 def test_die_with_parent_ends_the_whole_namespace(lab: Lab) -> None:
@@ -587,19 +762,18 @@ def test_die_with_parent_ends_the_whole_namespace(lab: Lab) -> None:
                 env=plan.env, pass_fds=plan.pass_fds, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )  # fmt: skip
             end = time.monotonic() + 10
-            while len(marked(tag)) < 3 and time.monotonic() < end:  # bwrap, sh, two sleeps
+            while time.monotonic() < end and not (
+                with_argv("sleep", f"200{tag}") and with_argv("sleep", f"201{tag}")
+            ):  # the two sleeps, matched by argv (not by substring)
                 time.sleep(0.05)
-            assert len(marked(tag)) >= 2
+            assert with_argv("sleep", f"200{tag}"), "the setsid sleep never started"
+            assert with_argv("sleep", f"201{tag}"), "the foreground sleep never started"
             os.kill(launcher.pid, signal.SIGKILL)  # the parent of bwrap dies without a word
             launcher.wait()
-        pids = marked(tag)
-        deadline = time.monotonic() + 5
-        while pids and time.monotonic() < deadline:
-            time.sleep(0.1)
-            pids = marked(tag)
+        pids = wait_gone(tag, 5.0)
         assert pids == [], f"the sandbox outlived its parent: {pids}"
     finally:
-        reap(marked(tag))
+        reap(marked(tag), tag)
         if launcher is not None and launcher.poll() is None:
             launcher.kill()
             launcher.wait()

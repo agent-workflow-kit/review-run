@@ -17,7 +17,7 @@ Run a review skill on a pull request and store the resulting review draft. Layer
 | agent-spawn | A | `launch` (without `--wait`), `wait`, `show`, `stop`, `resume`, `teardown`, `list` for the one label recovery ([Launch](interface.md#launch), [Cancel](interface.md#cancel)); never `--ephemeral`, never promotion |
 | wtctl | A | `create --throwaway`, `remove`, and `list --throwaways` to find a killed run's leaked throwaway, only when a repo configures `run_pr_code` ([Code run](interface.md#code-run)) |
 | `git` | none directly | review-run runs no git itself; wtctl creates the throwaway |
-| `bwrap`, `socat` | third party | the sandbox for `run_pr_code` (Linux and WSL2); `bwrap` 0.10.0 or later |
+| `bwrap`, `socat` | third party | the sandbox for `run_pr_code` (Linux and WSL2); `bwrap` 0.10.0 or later (only 0.13.1 was exercised, issue #36) |
 | claude-session | A | `status --run <n> --json` for the skill and tool checks (headless only: they read the init object of the run's `result_path`); the frozen artifact path comes from agent-spawn's outcome object. Its per-call `--no-implicit-done` is passed through agent-spawn ([Finalize](interface.md#finalize)); its `status` schema is pinned in tests |
 
 No tool is aware of review-run. review-watch (its caller) is not a dependency.

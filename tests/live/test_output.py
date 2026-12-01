@@ -69,6 +69,9 @@ def test_a_secret_straddling_the_cap_leaks_no_prefix(lab: Lab, back: int) -> Non
     )
     consistent(lab, result, cap)
     assert result.doc["truncated"] is True
+    # exactly the filler before the value: the value's part that fits under the cap is dropped
+    # whole, not kept as a prefix (a vacuous check for back=1 or 3, where no fragment fits)
+    assert result.out == "x" * (cap - back), (back, result.out[-40:])
     for fragment in ("alph", "betas", "line-one", "secret", "line-two"):
         assert fragment not in result.out, (back, fragment)
 
@@ -97,7 +100,7 @@ def test_an_unsandboxed_run_whose_supervisor_is_killed_is_incomplete(lab: Lab) -
         assert any(code == "supervisor_lost" for code, _ in result.logged)
     finally:
         left = marked(tag)  # a setsid descendant of a dead supervisor: the documented residual
-        reap(left)
+        reap(left, tag)
 
 
 def test_an_unsandboxed_run_has_the_from_scratch_environment(

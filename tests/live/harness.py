@@ -131,30 +131,75 @@ def lines(result: Result) -> list[str]:
     return result.out.splitlines()
 
 
+#: argv[0] basenames of the processes the tests start with a marker in their arguments.
+MARKED_PROGRAMS = frozenset({"bwrap", "sleep", "sh", "prlimit", "setsid", "nohup"})
+
+
+def _cmdline(pid: int) -> list[bytes]:
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+        return f.read().split(b"\0")
+
+
+def verified(pid: int, marker: str) -> bool:
+    """The process still exists, its command line still holds ``marker`` and its argv[0] is one
+    of the programs the tests start (bwrap, sleep, sh, python and the few wrappers): a PID that
+    was reused by something else fails this check."""
+    try:
+        argv = _cmdline(pid)
+    except OSError:
+        return False
+    base = os.path.basename(argv[0].decode(errors="replace"))
+    named = base in MARKED_PROGRAMS or base.startswith("python")
+    return named and any(marker.encode() in arg for arg in argv) and alive(pid)
+
+
 def marked(marker: str) -> list[int]:
     """PIDs of host processes whose command line holds ``marker`` (a unique string the test put
-    in a harmless command's arguments; this process excluded)."""
-    found: list[int] = []
-    needle = marker.encode()
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit() or int(entry) == os.getpid():
-            continue
-        try:
-            with open(f"/proc/{entry}/cmdline", "rb") as f:
-                if needle in f.read() and alive(int(entry)):
-                    found.append(int(entry))
-        except OSError:
-            continue
-    return found
+    in a harmless command's arguments; this process excluded) and that pass ``verified``."""
+    return [
+        int(entry)
+        for entry in os.listdir("/proc")
+        if entry.isdigit() and int(entry) != os.getpid() and verified(int(entry), marker)
+    ]
 
 
-def reap(pids: list[int]) -> None:
-    """End exactly these PIDs (found by ``marked``); only to clean up after a failed test."""
+def reap(pids: list[int], marker: str) -> None:
+    """End exactly these PIDs (found by ``marked``), each re-verified just before the signal; only
+    to clean up after a failed test."""
     for pid in pids:
+        if not verified(pid, marker):
+            continue
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+
+
+def with_argv(*argv: str) -> list[int]:
+    """PIDs of host processes whose whole argument vector is exactly ``argv`` (not a substring
+    match: argv[0] is the program name as the shell started it)."""
+    want = [a.encode() for a in argv]
+    found: list[int] = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            got = _cmdline(int(entry))
+        except OSError:
+            continue
+        if got[:-1] == want and alive(int(entry)):
+            found.append(int(entry))
+    return found
+
+
+def wait_gone(marker: str, seconds: float = 3.0) -> list[int]:
+    """Poll up to ``seconds`` for no marked process; returns what is left."""
+    end = time.monotonic() + seconds
+    left = marked(marker)
+    while left and time.monotonic() < end:
+        time.sleep(0.05)
+        left = marked(marker)
+    return left
 
 
 def holding(path: Path) -> list[int]:

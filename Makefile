@@ -24,7 +24,7 @@ mdlint:
 # LIVE_ENV: a file to source first, e.g. a Homebrew bubblewrap on PATH:
 #   make live-bwrap LIVE_ENV=/path/to/live-tools/env.sh
 # The real-bubblewrap suite skips, naming the reason, when bwrap is missing or unusable.
-LIVE_RUN = $(if $(LIVE_ENV),. $(LIVE_ENV) && ,)uv run pytest
+LIVE_RUN = $(if $(LIVE_ENV),. '$(LIVE_ENV)' && ,)uv run pytest
 
 live-bwrap:
 	$(LIVE_RUN) -m live_bwrap tests/live -rs

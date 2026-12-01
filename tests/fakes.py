@@ -128,9 +128,10 @@ class FakeBin:
         (self.dir / "scenario.json").write_text(json.dumps(self.scenario), encoding="utf-8")
 
     def install_bwrap(self, **config: Any) -> str:
-        """Put the fake ``bwrap`` (``tests/fakebin/_bwrap.py``, unverified against the real one)
-        in the wrapper directory, with scenario keys ``version``, ``usable``, ``hide_flags`` and
-        ``exit``. Not installed by default: a run then finds no sandbox. Returns its path."""
+        """Put the fake ``bwrap`` (``tests/fakebin/_bwrap.py``, compared with a real bubblewrap
+        0.13.1 in ``tests/live``) in the wrapper directory, with scenario keys ``version``,
+        ``usable``, ``hide_flags`` and ``exit``. Not installed by default: a run then finds no
+        sandbox. Returns its path."""
         wrapper = self.bin / "bwrap"
         wrapper.write_text(
             "#!/bin/sh\n"

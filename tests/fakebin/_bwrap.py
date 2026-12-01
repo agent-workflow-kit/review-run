@@ -252,7 +252,7 @@ def _status(fd: int, doc: dict[str, int]) -> None:
     """One line as the real program writes it (verified against 0.13.1, issue #36): braces with
     inner spaces, ``child-pid`` followed by the namespace ids, ``exit-code`` alone."""
     if "child-pid" in doc:
-        doc = {**doc, "mnt-namespace": 4026531841}
+        doc = {**doc, "mnt-namespace": 4026531841, "pid-namespace": 4026531842}
     body = ", ".join(f"{json.dumps(k)}: {v}" for k, v in doc.items())
     try:
         os.write(fd, f"{{ {body} }}\n".encode())
