@@ -414,3 +414,37 @@ def test_evaluate_a_pinned_tool_absent_from_the_list_is_not_flagged(tmp_path: Pa
     write(tmp_path / "res.json", dict(INIT, tools=["Read"]))
     out = evaluate(doc)
     assert (out.tools_checked, out.tools_unexpected, out.warnings) == (True, 0, ())
+
+
+# The one recorded post-#119 init list (live run 2026-11-30, docs/live-tests.md).
+REAL_2_1_333 = ["Bash", "Edit", "Read", "Skill", "ToolSearch", "Write"]
+# Not a recorded run: the pre-#119 recorded list (which also held NotebookEdit) minus NotebookEdit,
+# a list with the observed extra McpTaskCheck that the rule must accept.
+WITH_MCP_TASK_CHECK = ["Bash", "Edit", "McpTaskCheck", "Read", "Skill", "ToolSearch", "Write"]
+
+
+def test_the_real_claude_code_tool_list_has_no_unexpected_tool() -> None:
+    # The recorded post-#119 list of Claude Code 2.1.333 under the bundled profile (docs/live-tests.md)
+    # lacks Glob, Grep and TodoWrite (not required) and McpTaskCheck (account- or flag-dependent,
+    # seen only in the pre-#119 run); the rule accepts it with or without McpTaskCheck.
+    assert sc.unexpected_tools({"tools": REAL_2_1_333}, subagents=False) == 0
+    assert sc.unexpected_tools({"tools": REAL_2_1_333}, subagents=True) == 0
+    assert sc.unexpected_tools({"tools": WITH_MCP_TASK_CHECK}, subagents=False) == 0
+    assert sc.unexpected_tools({"tools": WITH_MCP_TASK_CHECK}, subagents=True) == 0
+
+
+def test_mcp_task_check_is_the_only_observed_extra() -> None:
+    base = list(DEFAULT_TOOLS)
+    assert sc.OBSERVED_EXTRAS == frozenset({"McpTaskCheck"})
+    assert sc.unexpected_tools({"tools": base + ["McpTaskCheck"]}, subagents=False) == 0
+    assert sc.unexpected_tools({"tools": base + ["mcptaskcheck"]}, subagents=False) == 1
+    assert sc.unexpected_tools({"tools": base + ["McpTaskCheck2"]}, subagents=False) == 1
+    assert sc.unexpected_tools({"tools": base + ["mcp__x__McpTaskCheck"]}, subagents=False) == 1
+
+
+def test_a_listed_notebook_edit_is_unexpected_because_the_profile_denies_it() -> None:
+    # NotebookEdit is not an observed extra: a list that holds it means the deny did not work.
+    assert sc.unexpected_tools({"tools": REAL_2_1_333 + ["NotebookEdit"]}, subagents=False) == 1
+    assert (
+        sc.unexpected_tools({"tools": REAL_2_1_333 + ["NotebookEdit", "Foo"]}, subagents=False) == 2
+    )

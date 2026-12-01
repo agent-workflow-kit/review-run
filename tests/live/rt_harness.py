@@ -30,10 +30,6 @@ REPO = Path(__file__).resolve().parents[2]
 SIBLINGS = ("forgectl", "pr-comment", "agent-spawn", "claude-session", "wtctl", "claude")
 #: The model every live run uses (the cheapest the interface allows).
 MODEL = "haiku"
-#: Tools Claude Code 2.1.333 lists in the init object under the bundled profile besides the
-#: pinned set (observed 2026-11-30: ``NotebookEdit`` always, ``McpTaskCheck`` on this account).
-#: A name outside the pinned set and this set fails the live test.
-OBSERVED_EXTRAS = frozenset({"NotebookEdit", "McpTaskCheck"})
 #: The tools the review session cannot work without (the skill, its file tools, the shell).
 REQUIRED_TOOLS = frozenset({"Read", "Write", "Bash", "Skill", "ToolSearch"})
 #: A copied login must stay valid at least this long (ms) or the suite skips.

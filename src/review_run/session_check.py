@@ -9,10 +9,10 @@ of step 6):
 * the init object's ``skills`` must contain the run's configured ``<plugin>:<skill>`` by exact
   string equality, else ``skill_missing`` (a missing or unreadable file, no init object within the
   bound and an init object of another shape are the same failure: closed, fail closed);
-* with the bundled profile or its variant, its ``tools`` are compared with the pinned set
-  (``Task`` and ``Agent`` normalized to one name); every other distinct name is one unexpected
-  tool. Only the count is kept, never a name. A ``tools`` that is not a list means the comparison
-  cannot be made (``tools_unchecked``);
+* with the bundled profile or its variant, its ``tools`` are compared with the expected set
+  (the pinned set and the observed extras; ``Task`` and ``Agent`` normalized to one name); every
+  other distinct name is one unexpected tool. Only the count is kept, never a name. A ``tools``
+  that is not a list means the comparison cannot be made (``tools_unchecked``);
 * an interactive run has no result file: the checks are not made (``skill_unchecked`` and
   ``tools_unchecked``). That is decided by the mode the status reports, so a run stored headless
   that a human resumed with ``--mode interactive`` is unchecked, not internal.
@@ -43,6 +43,14 @@ CHUNK: Final = 64 * 1024
 PINNED_TOOLS: Final = frozenset(
     {"Skill", "Read", "Write", "Edit", "Glob", "Grep", "Bash", "ToolSearch", "TodoWrite"}
 )
+# Tools the real Claude Code lists that no deny rule names: the deferred, read-only, account- or
+# flag-dependent ``McpTaskCheck`` (observed on 2.1.333 in the pre-#119 run, absent from the
+# post-#119 run). It only asks an already connected MCP server for a background task's status
+# (``tasks/get``); with no MCP server connected (isolated kinds run ``--strict-mcp-config``) and
+# ``mcp__*`` denied it sends nothing, but ``mcp__*`` does not match its name, so a configuration
+# that connects a server loses that guard. Not unexpected. ``NotebookEdit`` is not here: the
+# profile denies it, so a list that holds it means the deny failed.
+OBSERVED_EXTRAS: Final = frozenset({"McpTaskCheck"})
 SUBAGENT_TOOL: Final = "Task"
 ALIASES: Final = frozenset({"Task", "Agent"})
 _CSESSION_ID: Final = re.compile(r"cs-[a-z2-7]{8}\Z")
@@ -118,13 +126,14 @@ def has_skill(init: Mapping[str, Any], expected: str) -> bool:
 
 
 def unexpected_tools(init: Mapping[str, Any], *, subagents: bool) -> int | None:
-    """The number of distinct tool names of the init object outside the pinned set, or ``None``
-    when the list cannot be compared. An entry that is not a string counts as one unexpected
-    tool; so does any name that differs in case, spelling or characters."""
+    """The number of distinct tool names of the init object outside the expected set (pinned set,
+    observed extras, ``Task`` with subagents), or ``None`` when the list cannot be compared. An
+    entry that is not a string counts as one unexpected tool; so does any name that differs in
+    case, spelling or characters."""
     tools = init.get("tools")
     if not isinstance(tools, list):
         return None
-    allowed = PINNED_TOOLS | ({SUBAGENT_TOOL} if subagents else frozenset())
+    allowed = PINNED_TOOLS | OBSERVED_EXTRAS | ({SUBAGENT_TOOL} if subagents else frozenset())
     names: set[str] = set()
     other = 0
     for tool in tools:

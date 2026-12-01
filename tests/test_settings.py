@@ -67,7 +67,7 @@ DENIES = [
     "Agent", "Task", "WebFetch", "WebSearch", "mcp__*", "SendMessage", "ListAgents", "TaskStop",
     "Workflow", "ReportFindings", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup",
     "EnterWorktree", "ExitWorktree", "RemoteTrigger", "PushNotification", "PublishPlugin",
-    "ShareOnboardingGuide", "DesignSync", "Monitor", "Bash(gh:*)", "Bash(glab:*)",
+    "ShareOnboardingGuide", "DesignSync", "Monitor", "NotebookEdit", "Bash(gh:*)", "Bash(glab:*)",
     "Bash(agent-spawn:*)", "Bash(memoctl add:*)",
 ]  # fmt: skip
 
@@ -83,7 +83,12 @@ def test_the_bundled_profile_is_the_interface_list_exactly() -> None:
 def test_the_bundled_profile_does_not_deny_the_write_tools_by_bare_name() -> None:
     deny = json.loads((REPO_PLUGIN / "permission_profile.json").read_text("utf-8"))
     names = deny["permissions"]["deny"]
-    assert not {"Edit", "Write", "NotebookEdit"} & set(names)
+    assert not {"Edit", "Write"} & set(names)
+
+
+def test_the_bundled_profile_denies_notebook_edit_by_bare_name() -> None:
+    deny = json.loads((REPO_PLUGIN / "permission_profile.json").read_text("utf-8"))
+    assert "NotebookEdit" in deny["permissions"]["deny"]
 
 
 def test_the_bundled_plugin_has_the_placeholders() -> None:

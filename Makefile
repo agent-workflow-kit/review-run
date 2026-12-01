@@ -34,4 +34,4 @@ live:
 
 # The billed headless round trip (haiku, a few cents; needs REVIEW_RUN_LIVE_PR, docs/live-tests.md).
 live-roundtrip:
-	$(LIVE_RUN) -m live tests/live/test_roundtrip.py -rs
+	$(LIVE_RUN) -m live tests/live/test_roundtrip.py -rs -s
