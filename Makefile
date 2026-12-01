@@ -1,4 +1,4 @@
-.PHONY: verify test lint fmt fmt-check typecheck mdlint live live-bwrap
+.PHONY: verify test lint fmt fmt-check typecheck mdlint live live-bwrap live-roundtrip
 
 verify: lint fmt-check typecheck test mdlint
 
@@ -31,3 +31,7 @@ live-bwrap:
 
 live:
 	$(LIVE_RUN) -m live -rs
+
+# The billed headless round trip (haiku, a few cents; needs REVIEW_RUN_LIVE_PR, docs/live-tests.md).
+live-roundtrip:
+	$(LIVE_RUN) -m live tests/live/test_roundtrip.py -rs

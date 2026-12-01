@@ -1,4 +1,8 @@
-# Live tests: real bubblewrap
+# Live tests
+
+Two suites: the real-bubblewrap suite (issue #36, below) and the headless round trip against the real siblings and a real model (issue #25, [Round trip](#round-trip-issue-25)).
+
+## Real bubblewrap
 
 The code run's sandbox is checked against a real `bwrap` by the suite in `tests/live` (issue #36). It is not part of `make verify` or CI: every test carries the pytest markers `live` and `live_bwrap`, and `addopts = -m 'not live'` leaves them out of a plain `pytest`. Everything it runs is a harmless command inside the sandbox, on files under the test's own temporary directory (canaries are planted there and must never appear in any output; the user's real home and state are never read).
 
@@ -104,3 +108,52 @@ A mutation run of 100 profile and runner mutations (one flag or check removed or
 - Caught by a live test after round 1 of the review: an output cap that never stops the command (the endless-`yes` flood), removing `--new-session` (the product-argv terminal test, with a `TIOCSTI` injection and a control run without the flag), removing `--unshare-ipc` or `--unshare-uts` (the namespace test), binding the whole `/usr` (the `/usr` listing test), and passing the host environment through (the by-name and by-reversed-value test). Each of the five was re-run on 2026-11-30 against the post-fix live suite with the single mutation and failed it (the `--new-session` removal fails the product-argv test at its check that the flag is in the argv, before the terminal run).
 - Removing `--cap-drop ALL` is equivalent in this setup: an unprivileged `bwrap` in a new user namespace already ends up with no capabilities, so the capabilities test proves the state (all sets zero, `NoNewPrivs` 1), not the flag. Removing `--disable-userns` is shadowed by the dropped capabilities for most nested attempts; the flag-order tests prove it works (a nested `unshare -U` fails with it and succeeds without it) and the attack row proves the outcome.
 - Uncaught on purpose or still to do: an exception in the monitor that leaves the command running (not tested live); `close_fds=False` on the runner's own children; the `O_APPEND` flag and mode of the output file; the `max_output_bytes` ceiling (4 MiB, unit-tested); the lexical throwaway and `ro_bind` checks (unit-tested); the WSL tmpfs gate (needs a real `/usr/lib/wsl`).
+
+## Round trip (issue #25)
+
+`tests/live/test_roundtrip.py` runs `review-run` as a child process against the real forgectl, pr-comment, agent-spawn, claude-session, wtctl and Claude Code, with `--model haiku`, on one throwaway pull request. It is billed (about $0.007 per review, about $0.03 for the whole file; the printed total adds the `total_cost_usd` of every private result file it could read, so it is a lower bound if some run left none) and never runs in CI or in `pytest` without `-m live`. `make live` runs it too whenever `REVIEW_RUN_LIVE_PR` is set (it is a `live` test), so unset the variable to run only the bubblewrap suite (`make live-bwrap`).
+
+```text
+export REVIEW_RUN_LIVE_PR=https://github.com/<owner>/review-run-live-fixture/pull/1
+make live-roundtrip LIVE_ENV=<file that puts the siblings, claude and brew tools on PATH>
+```
+
+Every test skips, naming the reason, when `REVIEW_RUN_LIVE_PR` is unset, a sibling or `claude` is not on `PATH`, the gh host file or Claude Code's login file is missing, the login's OAuth access token (`claudeAiOauth.expiresAt`; an absent field does not skip) is expired or expires within 30 minutes, or the bundled `plugin/` tree is group-writable (a checkout at umask 002 needs `chmod -R g-w,o-w plugin`).
+
+**Fixture.** A private repository `review-run-live-fixture` (README: throwaway, never public, never merged) with a tiny Python module and one open pull request (`add-median`) whose `median` has an even-length bug on line 16. Setup: create the private repository `<owner>/review-run-live-fixture` with a `mathutil.py` whose `median` has the even-length bug on line 16 on branch `add-median`, and open it as pull request 1; the pull request URL is the value of `REVIEW_RUN_LIVE_PR` (`https://github.com/<owner>/review-run-live-fixture/pull/1`).
+
+**Isolation.** Each run gets a private `HOME` and `XDG_*` tree under pytest's temp dir. Two credentials are copied into it and deleted at the end of the suite: the gh `hosts.yml` (`REVIEW_RUN_LIVE_GH_CONFIG_DIR`, default `~/.config/gh`, so forgectl can read the fixture; `hosts.yml` is copied whole, so point the variable at a config holding only the fixture account) and Claude Code's login file (`REVIEW_RUN_LIVE_CLAUDE_LOGIN`, default `~/.claude/.credentials.json`; claude-session runs Claude Code under the private `HOME`, so without it the session ends `api_error`). The real review-run state, config and audit are never read or written; the tests post nothing to any pull request. Children are recorded by PID; the only signal sent goes to a recorded PID whose command line is confirmed first. At the end of the suite (or when building the tree fails) leftover `review-run` children and running agents of the private state are stopped by exact PID or id, the credential files are unlinked first, and the tree is removed and checked gone. A SIGKILL or SIGTERM of pytest bypasses these finalizers and leaves the credential copies under pytest's temp dir: delete them by hand. Claude Code may refresh the copied token under the private `HOME`, which could rotate the refresh token and invalidate the real login, which is why a token near expiry skips the suite.
+
+### Results
+
+Run 2026-11-30 (the tests ran the real `pr-comment` 0.39.1 against the schemas pinned at 0.39.0; the pinned artifacts were not changed): Claude Code 2.1.333, forgectl 0.56.2, pr-comment 0.39.1, agent-spawn 0.38.3, claude-session 0.45.4, wtctl 1.2.2, Python 3.13, model `claude-haiku-5-5`. 13 tests pass and 1 is an expected failure (xfail: `test_init_tools_equal_pinned_set`, the criterion of the #25 follow-up); spend $0.026.
+
+| Test | Expected | Actual | Result |
+|---|---|---|---|
+| round trip | `done`, schema-valid `review.json`, real `draft check` exit 0 | `done` in about 30 s, one finding on line 16 right side, coverage `full` | pass |
+| init tools equal the pinned set | init `tools` equals the pinned set, `tools_unexpected` 0 | `Bash Edit McpTaskCheck NotebookEdit Read Skill ToolSearch Write` (no `Glob`, `Grep`, `TodoWrite`): `tools_unexpected` 1 or 2, warning `tools_unexpected`, run `done` | xfail (non-strict; the profile follow-up of #25 tracks it) |
+| init tools within the pinned set plus the observed extras | required tools present, nothing denied, no name beyond `NotebookEdit` and `McpTaskCheck`, product count agrees | as above | pass (a guard, not the criterion) |
+| init skills and posture | `review-run:review-pr` listed | listed exactly; `permissionMode` `dontAsk`; no MCP servers | pass |
+| model output discipline | exact path, line and side, honest coverage | line 16, `right`, `full` with `f0001` reviewed | pass |
+| frozen artifact | regular file, one link | one link, size matches | pass |
+| `draft check` shapes | see Corrections | see Corrections | pass |
+| dry run, real siblings | exit 0, `--setting-sources ""`, `--env-allowlist-only PATH` in the dry-run argv | exit 0, schema-valid, all four tool versions parsed | pass |
+| missing skill | exit 22 `skill_missing` | an empty `SKILL.md` is absent from the init `skills` (while `review-run:review-pr` is listed): exit 22, no artifact | pass |
+| `NotebookEdit` deny | tool leaves the init list, Write still works | list loses `NotebookEdit`, `artifacts/review.json` written, run `done` | pass |
+| `run --no-wait`, then `wait` | `run: null` launch, `wait` finalizes | `running`/`session` with an agent id; `wait` ends `done`, teardown `done` | pass |
+| `cancel` of a live session | stop, teardown, 143 | `canceled`, 143, teardown `done`, no agent left | pass |
+| SIGTERM to a blocking `run` | `canceled`, 143, nothing left | `canceled`, 143, no agent left | pass |
+| plain `pytest` | collects nothing of this file | all deselected | pass |
+
+### Corrections found
+
+1. **The init `tools` list is not the pinned set on Claude Code 2.1.333.** It holds `NotebookEdit` (denying it removes it and Write still works, so the profile could add it) and, on this account, `McpTaskCheck` (an internal tool that no deny in the profile names). `Glob`, `Grep` and `TodoWrite` are not listed. The product treats the pinned set as an upper bound, so the run is `done` with the warning `tools_unexpected`; the guard test accepts only the recorded extras (`rt_harness.OBSERVED_EXTRAS`) and fails on any other name, a missing required tool or any denied tool, while the criterion test (equal to the pinned set) is an expected failure until the profile follow-up. The bundled profile was not changed.
+2. **`pr-comment draft check` differs from the fake in four places** (the fake now matches): a missing path is an ordinary exit 2 document (`draft file cannot be opened`, pointer empty, kind null), not an `invalid_draft` envelope; invalid JSON reads `draft is not valid JSON`; a control character reads `control character or lone surrogate`; only a ```` ```suggestion ```` fence (any case, blanks allowed) has kind `suggestion_fence`, a bare ```` ``` ```` passes.
+3. A real `draft check` accepts U+2065 (an unassigned code point; no bidi control was tried); a draft of more than 500 findings (501 tested) is refused at `/findings`; over 64 KiB of body is refused at `/body`; a U+2028 in a title is `must be one line` (kind null).
+4. `claude-session status` no longer knows a session after the run's teardown forgot it; the finalizer reads the result file while the session still exists, and the tests read the private result file in place.
+
+### Verified items of issues #31 and #42
+
+Verified live: the init object (`skills` entry `review-run:review-pr`, `tools` list, `Task`/`Agent` absent), a Write to `artifacts/*` under `dontAsk`, the absolute-path `claude-session report done --summary-file --artifact` form, `--setting-sources ""` on `launch` and `--env-allowlist-only PATH` in the dry-run argv, the real dry-run shape and exit code, `run --no-wait` (a `running`/`session` run with an agent id), `wait`, `cancel` with stop and teardown, a SIGTERM to a blocking `run`, the `NotebookEdit` deny, the draft check envelopes and pointers, the stored artifact as a regular one-link file, the real `result_path` stream-json file with the init object within the first 1 MiB, a forgectl diff and facts for an open PR (`show_facts` for a merged or closed PR is still untested), model compliance on the fixture.
+
+Not exercised: a `$CSESSION_DIR` command (the model used absolute paths), the Skill tool call itself (the skill ran as the slash command of the prompt), `Workflow`/`ScheduleWakeup`/`Cron*`/`RemoteTrigger` with `Agent` denied, a fork PR head, a `needs-input` resume, FIFO or hard-link artifacts, an 8 MiB draft, lease contention, interactive mode, macOS.

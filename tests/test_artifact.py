@@ -676,7 +676,7 @@ def test_a_schema_error_is_artifact_invalid_with_kind_schema_and_no_message(pc: 
 def test_text_kinds_come_through_and_other_kinds_are_schema(pc: FakeBin) -> None:
     doc = valid_draft()
     doc["findings"][0]["body"] = "a\x01b"
-    doc["findings"][0]["suggestion"] = {"lines": ["```"]}
+    doc["findings"][0]["suggestion"] = {"lines": ["```suggestion"]}
     with pytest.raises(art.Invalid) as exc:
         check(pc, doc)
     assert sorted(e["kind"] for e in exc.value.errors) == ["control_character", "suggestion_fence"]
