@@ -190,6 +190,87 @@ def test_check_flags_only_a_suggestion_fence_like_the_real_tool(fakebin: FakeBin
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "~~~suggestion",
+        "````suggestion",
+        "x ```suggestion",
+        "```&#115;uggestion",
+        "```\\suggestion",
+        "```   Suggestion",
+    ],
+)
+@pytest.mark.parametrize("where", ["draft_body", "finding_body", "suggestion_line"])
+def test_check_flags_every_suggestion_fence_form_in_every_field(
+    fakebin: FakeBin, text: str, where: str
+) -> None:
+    draft = new_draft(fakebin)
+    draft["findings"] = [finding()]
+    pointer = {
+        "draft_body": "/body",
+        "finding_body": "/findings/0/body",
+        "suggestion_line": "/findings/0/suggestion/lines/0",
+    }[where]
+    if where == "draft_body":
+        draft["body"] = text
+    elif where == "finding_body":
+        draft["findings"][0]["body"] = text
+    else:
+        draft["findings"][0]["suggestion"] = {"lines": [text]}
+    code, doc = check(fakebin, draft)
+    assert code == 2, text
+    assert doc["errors"][0] == {
+        "pointer": pointer,
+        "message": "suggestion fence",
+        "kind": "suggestion_fence",
+    }
+
+
+def test_check_flags_a_fence_on_a_later_line_of_a_body(fakebin: FakeBin) -> None:
+    draft = new_draft(fakebin)
+    draft["body"] = "line one\n```suggestion\nx"
+    code, doc = check(fakebin, draft)
+    assert code == 2 and doc["errors"][0]["kind"] == "suggestion_fence"
+
+
+def test_check_does_not_fence_check_path_or_title(fakebin: FakeBin) -> None:
+    draft = new_draft(fakebin)
+    draft["findings"] = [finding(title="```suggestion", path="a/```suggestion")]
+    assert check(fakebin, draft)[0] == 0
+
+
+@pytest.mark.parametrize(
+    "separator", ["\r", "\r\n", "\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029"]
+)
+def test_check_treats_line_separators_as_line_breaks_not_controls(
+    fakebin: FakeBin, separator: str
+) -> None:
+    draft = new_draft(fakebin)
+    draft["body"] = f"one{separator}two"
+    code, doc = check(fakebin, draft)
+    assert code == 0, doc
+
+
+def test_check_flags_a_lone_surrogate_and_a_control_character(fakebin: FakeBin) -> None:
+    for text in ("a\ud800b", "a\x00b", "a\x7fb", "a\x9fb"):
+        draft = new_draft(fakebin)
+        draft["body"] = text
+        code, doc = check(fakebin, json.dumps(draft))
+        assert code == 2, repr(text)
+        assert doc["errors"][0] == {
+            "pointer": "/body",
+            "message": "control character or lone surrogate",
+            "kind": "control_character",
+        }
+
+
+def test_check_passes_an_unassigned_code_point(fakebin: FakeBin) -> None:
+    draft = new_draft(fakebin)
+    draft["body"] = "\u2065"  # real pr-comment refuses only Cc and Cs
+    assert check(fakebin, draft)[0] == 0
+
+
+@pytest.mark.parametrize(
     "argv",
     [
         ["draft"],

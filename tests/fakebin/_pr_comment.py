@@ -9,9 +9,9 @@ is judged, not rubber-stamped; a scenario can force any other answer.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
-import unicodedata
 from typing import Any
 
 from tests.fakebin import _schemas
@@ -132,7 +132,7 @@ def check_draft(raw: str) -> tuple[int, dict[str, Any]]:
             errors.append({"pointer": "/findings", "message": "too many inline comments",
                            "kind": None})  # fmt: skip
     if not errors:
-        errors.extend(_text_errors(draft, ""))
+        errors.extend(_text_errors(draft))
     doc = {
         "valid": not errors,
         "schema_version": draft.get("schema_version") if isinstance(draft, dict)
@@ -148,29 +148,67 @@ def check_draft(raw: str) -> tuple[int, dict[str, Any]]:
     return (0 if doc["valid"] else 2), doc
 
 
-# Real pr-comment 0.39.1 flags a "```suggestion" fence (any case, optional blanks after the
-# backticks) in a suggestion line and nothing else: "```", "~~~" and "x ```" alone pass.
-_SUGGESTION_FENCE = re.compile(r"```\s*suggestion", re.IGNORECASE)
+# Real pr-comment 0.39.1 (textpipe): step 1 splits lines on LF, CRLF, CR, VT, FF, FS, GS, RS, NEL,
+# LS and PS, then refuses any remaining Cc (other than tab and LF) and any lone surrogate; step 2
+# flags a run of three or more backticks or tildes whose text after it (HTML-unescaped,
+# backslashes dropped, leading blanks stripped) starts with "suggestion" (ASCII case-insensitive).
+# Step 2 looks at the draft body, each finding body and each suggestion line, not path or title.
+_SEPARATOR_RE = re.compile("\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+_FORBIDDEN_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
+_FENCE_RE = re.compile(r"(?:`{3,}|~{3,})([^`~\n]*)")
+_ASCII_LOWER = {ord(c): ord(c) + 32 for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
 
 
-def _text_errors(node: Any, pointer: str) -> list[dict[str, Any]]:
-    found: list[dict[str, Any]] = []
-    if isinstance(node, str):
-        if any(unicodedata.category(c) == "Cc" and c not in "\n\t" for c in node):
-            found.append({"pointer": pointer, "message": "control character or lone surrogate",
-                          "kind": "control_character"})  # fmt: skip
-        elif pointer.endswith("/suggestion/lines") or "/suggestion/lines/" in pointer:
-            if _SUGGESTION_FENCE.search(node):
-                found.append({"pointer": pointer, "message": "suggestion fence",
-                              "kind": "suggestion_fence"})  # fmt: skip
-    elif isinstance(node, dict):
-        for k, v in node.items():
-            if k != "meta":
-                found += _text_errors(v, f"{pointer}/{k}")
-    elif isinstance(node, list):
-        for i, v in enumerate(node):
-            found += _text_errors(v, f"{pointer}/{i}")
-    return found
+def _is_suggestion_info(segment: str) -> bool:
+    decoded = html.unescape(segment).replace("\\", "").lstrip()
+    return decoded[: len("suggestion")].translate(_ASCII_LOWER) == "suggestion"
+
+
+def _text_fields(finding: Any, pointer: str) -> list[tuple[str, str, bool]]:
+    """``(pointer, text, check_fence)`` for the string fields of one finding."""
+    out: list[tuple[str, str, bool]] = []
+    if not isinstance(finding, dict):
+        return out
+    for key, fence in (("path", False), ("title", False), ("body", True)):
+        if type(finding.get(key)) is str:
+            out.append((f"{pointer}/{key}", finding[key], fence))
+    suggestion = finding.get("suggestion")
+    lines = suggestion.get("lines") if isinstance(suggestion, dict) else None
+    if isinstance(lines, list):
+        out += [(f"{pointer}/suggestion/lines/{i}", x, True) for i, x in enumerate(lines)
+                if type(x) is str]  # fmt: skip
+    return out
+
+
+def _all_text_fields(draft: Any) -> list[tuple[str, str, bool]]:
+    if not isinstance(draft, dict):
+        return []
+    out: list[tuple[str, str, bool]] = []
+    if type(draft.get("body")) is str:
+        out.append(("/body", draft["body"], True))
+    for key, wrap in (("findings", ""), ("unanchored", "/finding")):
+        items = draft.get(key)
+        for i, item in enumerate(items if isinstance(items, list) else []):
+            if wrap:
+                item = item.get("finding") if isinstance(item, dict) else None
+            out += _text_fields(item, f"/{key}/{i}{wrap}")
+    return out
+
+
+def _text_errors(draft: Any) -> list[dict[str, Any]]:
+    controls: list[dict[str, Any]] = []
+    fences: list[dict[str, Any]] = []
+    for pointer, text, check_fence in _all_text_fields(draft):
+        normalized = _SEPARATOR_RE.sub("\n", text)
+        if _FORBIDDEN_RE.search(normalized):
+            controls.append({"pointer": pointer, "message": "control character or lone surrogate",
+                             "kind": "control_character"})  # fmt: skip
+        elif check_fence and any(
+            _is_suggestion_info(m.group(1)) for m in _FENCE_RE.finditer(normalized)
+        ):
+            fences.append({"pointer": pointer, "message": "suggestion fence",
+                           "kind": "suggestion_fence"})  # fmt: skip
+    return controls + fences
 
 
 def _default_draft(pr: str, counter: int, cfg: dict[str, Any], event: str) -> dict[str, Any]:
