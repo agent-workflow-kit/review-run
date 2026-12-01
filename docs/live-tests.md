@@ -169,6 +169,20 @@ Change: the header now states that `meta.coverage` is required, that it is an ob
 
 Recommendation: no run of 30 failed, but the 95% upper bound (about 10%) does not exclude 5%, so no retry is added on this evidence; the option is recorded here. If a later live run shows the field missing again, add one bounded repair turn: on `artifact_invalid` with only `meta_missing` or `type` errors, send the session a continuation prompt naming the pointers (closed codes only, never values) and re-check once; the run still ends `artifact_invalid` when the second artifact is invalid.
 
+### Denied command and `claude-session report` (issue #125)
+
+Measured 2026-12-01 with Claude Code 2.1.333, model `claude-haiku-5-5`, the fixture pull request, a private `HOME` for the whole batch, the default profile, 15 sequential `review-run run --json` runs with the new wording. Nothing was posted to any pull request.
+
+| Runs | `done` | `failed` (`unreported`) | Other end state | Cost |
+|---|---|---|---|---|
+| 15 | 15 | 0 | 0 | $0.1095 (per run $0.0067 to $0.0083) |
+
+Every run ended `done`, reason `null`, exit code 0, with no errors. Spend of the whole task is the $0.1095 above.
+
+Change: the header and the skill now say in one sentence that a denied command is denied for that command only, not for all of Bash for the session, that `claude-session report`, run as a bare command with absolute paths, is always allowed and must be the last command, and that the run is lost without it. `tests/test_plugin.py` pins the exact sentence in the header (nits on and off) and in the skill, and the golden header files were regenerated on purpose. No schema, profile or allow rule changed.
+
+What this does not show. The failure of #125 was 1 run in 33 (about 3%). With 15 runs the chance of seeing no failure is about 63% at that rate (0.97 to the 15th power), so 15 clean runs are what one expects with or without the wording, and the 95% upper bound on the failure rate from 15 runs is about 18%. The sample cannot show an effect and no fix is claimed. It also did not check whether any of the 15 runs hit a denied command at all: the trigger (a compound `ls ...; which claude-session` command) is a model choice that was not forced, so the wording was possibly never exercised. The 15 live runs measured the sentence without the clause "run as a bare command with absolute paths", which was added in review afterwards because the allow rule matches only the bare `claude-session report` command; no new live run was made for the clause. The only claim is that the wording is in place, pinned by tests, and that 15 live runs ended `done`.
+
 ### Corrections found
 
 1. **The init `tools` list was not the pinned set on Claude Code 2.1.333 (fixed by issue #119).** It held `NotebookEdit` and, on this account, `McpTaskCheck` (a deferred, account- or flag-dependent tool that no deny names), and lacked `Glob`, `Grep` and `TodoWrite`. Resolution: the profile denies `NotebookEdit` (denying it removes the tool and Write still works); `McpTaskCheck` is a documented observed extra (`session_check.OBSERVED_EXTRAS`) that is not counted; the pinned set stays an upper bound, so a pinned tool that the list lacks is not a difference (the review requires only `Skill`, `Read`, `Write`, `Bash` and `ToolSearch`). Any other name is unexpected. The strict test asserts the rule on every run and prints the list; `make live-roundtrip` passes `-s` so the list is shown. The one recorded list after the change (Claude Code 2.1.333) is `Bash Edit Read Skill ToolSearch Write`, within the rule; the pre-#119 run listed `Bash Edit McpTaskCheck NotebookEdit Read Skill ToolSearch Write` (`McpTaskCheck` is an allowed extra when present).
