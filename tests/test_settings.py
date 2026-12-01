@@ -71,7 +71,23 @@ DENIES = [
     "Artifact", "ClaudeDesign", "Projects", "SendUserFile", "SendUserMessage", "SendFeedback", "SetGoal",
     "OfferChromeSetup", "ReadNotifications", "SendToProject", "SendToProjectContext",
     "Bash(gh:*)", "Bash(glab:*)", "Bash(agent-spawn:*)", "Bash(memoctl add:*)",
+    # #127: further outward-reaching tools, bare names read from the Claude Code binary; the
+    # self_hosted_runner_* tools are named one by one (a wildcard would also cover future names,
+    # but only the bare names below were found).
+    "SendFile", "ReadCloudSession", "FetchInboxMessage",
+    "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool", "RefreshMcpTools",
+    "WaitForMcpServers", "ListConnectors", "SearchMcpRegistry", "SuggestConnectors", "AppifactRepl",
+    "memory_write", "memory_read", "memory_list",
+    "self_hosted_runner_get_pool", "self_hosted_runner_list_runners",
+    "self_hosted_runner_list_sessions", "self_hosted_runner_list_secrets",
+    "self_hosted_runner_spawn_local", "self_hosted_runner_read_health",
+    "self_hosted_runner_read_metrics", "self_hosted_runner_tail_log",
+    "self_hosted_runner_requeue_session",
 ]  # fmt: skip
+
+# The deny list as it was before #127 (after #121). The new list only ever tightens: it starts with
+# these entries in this order and adds at the end.
+DENIES_BEFORE_127 = DENIES[: DENIES.index("Bash(memoctl add:*)") + 1]
 
 
 def test_the_bundled_profile_is_the_interface_list_exactly() -> None:
@@ -80,6 +96,24 @@ def test_the_bundled_profile_is_the_interface_list_exactly() -> None:
         "permissions": {"allow": ["Skill"], "deny": DENIES},
         "sandbox": {"network": {"allowedDomains": []}},
     }
+
+
+def test_the_deny_list_only_grew_at_the_end_since_121() -> None:
+    shipped = json.loads((REPO_PLUGIN / "permission_profile.json").read_text("utf-8"))
+    names = shipped["permissions"]["deny"]
+    assert len(DENIES_BEFORE_127) == 38
+    assert names[: len(DENIES_BEFORE_127)] == DENIES_BEFORE_127
+    assert len(names) == len(set(names))
+    assert {"SendFile", "ReadMcpResourceTool", "memory_write"} <= set(names[38:])
+
+
+def test_the_mcp_resource_tools_are_denied_by_bare_name_because_mcp_star_misses_them() -> None:
+    # Observed live (docs/live-tests.md, #127): with a connected MCP server `mcp__*` removes only
+    # the `mcp__<server>__<tool>` names and leaves these three in the tool list.
+    shipped = json.loads((REPO_PLUGIN / "permission_profile.json").read_text("utf-8"))
+    names = set(shipped["permissions"]["deny"])
+    assert "mcp__*" in names
+    assert {"ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"} <= names
 
 
 def test_the_bundled_profile_does_not_deny_the_write_tools_by_bare_name() -> None:
@@ -101,6 +135,8 @@ def test_the_live_suite_denied_set_is_derived_from_the_profile() -> None:
     assert {"NotebookEdit", "ReadNotifications", "SendToProject", "SendToProjectContext"} <= denied
     assert {"Artifact", "ClaudeDesign", "Projects", "SendUserFile", "SendUserMessage"} <= denied
     assert {"SendFeedback", "SetGoal", "OfferChromeSetup"} <= denied
+    assert {"SendFile", "ReadCloudSession", "FetchInboxMessage", "WaitForMcpServers"} <= denied
+    assert {"memory_write", "self_hosted_runner_spawn_local", "AppifactRepl"} <= denied
     assert not any("(" in n or "*" in n for n in denied)
 
 
