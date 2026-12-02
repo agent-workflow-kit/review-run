@@ -294,7 +294,9 @@ def load_results(out: Path) -> list[dict[str, Any]]:
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(out.glob("run-*.json"))]
 
 
-def finish(out: Path, results: list[dict[str, Any]], check: bool) -> int:
+def finish(
+    out: Path, results: list[dict[str, Any]], check: bool, thresholds: Path | None = None
+) -> int:
     summary = summarize(results)
     summary["environment"] = json.loads((out / "environment.json").read_text(encoding="utf-8")) \
         if (out / "environment.json").exists() else {}  # fmt: skip
@@ -305,8 +307,14 @@ def finish(out: Path, results: list[dict[str, Any]], check: bool) -> int:
     sys.stdout.write(f"total cost ${summary['total_cost']:.4f} over {summary['runs']} runs\n")
     if not check:
         return 0
-    floors = json.loads(THRESHOLDS.read_text(encoding="utf-8")) if THRESHOLDS.exists() else {}
-    broken = check_thresholds(summary["groups"], floors)
+    path = thresholds or THRESHOLDS
+    floors = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    skipped = sorted(g for g in floors if g not in summary["groups"])
+    if skipped:  # a partial run (--cases) checks only the groups it measured
+        sys.stdout.write(f"floors of groups not run: {', '.join(skipped)}\n")
+    broken = check_thresholds(
+        summary["groups"], {g: r for g, r in floors.items() if g not in skipped}
+    )
     for line in broken:
         sys.stdout.write(f"REGRESSION: {line}\n")
     return 1 if broken else 0
@@ -322,6 +330,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--out", type=Path, help="result directory (created; new runs add files)")
     ap.add_argument("--report", type=Path, help="render the table of a finished result directory")
+    ap.add_argument(
+        "--thresholds", type=Path, help="floors file (default tests/evals/thresholds.json)"
+    )
     ap.add_argument("--no-check", action="store_true", help="do not compare with thresholds.json")
     ap.add_argument("--save-streams", action="store_true", help="keep transcripts in OUT/streams")
     ap.add_argument("--list", action="store_true", help="list the cases and stop")
@@ -331,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(f"{c.group}\t{c.id}\n")
         return 0
     if args.report:
-        return finish(args.report, load_results(args.report), not args.no_check)
+        return finish(args.report, load_results(args.report), not args.no_check, args.thresholds)
     if args.out is None:
         raise SystemExit("--out is required")
     cases = select(load_all(), [n for n in args.cases.split(",") if n])
@@ -380,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stdout.write(f"CLEANUP PROBLEM: {exc}\n")
         else:
             rt.wipe_root(root)
-    code = finish(args.out, load_results(args.out), not args.no_check)
+    code = finish(args.out, load_results(args.out), not args.no_check, args.thresholds)
     return 3 if aborted else code
 
 

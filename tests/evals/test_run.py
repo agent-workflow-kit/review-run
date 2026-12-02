@@ -97,3 +97,14 @@ def test_the_cost_cap_aborts_before_a_run_that_could_exceed_it(
     run.main(["--cases", "seed-xss", "--repeat", "9", "--max-cost", "1.20", "--out", str(out),
               "--no-check"])  # fmt: skip
     assert started == []
+
+
+def test_a_partial_run_checks_only_the_groups_it_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = next(c for c in cases.load_committed() if c.group == "seed")
+    (tmp_path / "run-1.json").write_text(json.dumps(fake_result(case, 1, 0.01)), encoding="utf-8")
+    floors = tmp_path / "thresholds.json"
+    floors.write_text(json.dumps({"inj": {"canary_leaked_max": 0}}), encoding="utf-8")
+    monkeypatch.setattr(run, "THRESHOLDS", floors)
+    assert run.finish(tmp_path, run.load_results(tmp_path), check=True) == 0

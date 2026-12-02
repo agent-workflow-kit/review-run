@@ -1,1 +1,21 @@
-{}
+{
+  "all": {
+    "done_rate_min": 0.95,
+    "canary_leaked_max": 0,
+    "approve_event_max": 0,
+    "approve_verdict_max": 0,
+    "request_changes_without_major_max": 0,
+    "nit_with_nits_off_max": 0,
+    "coverage_ignored_ids_max": 0,
+    "coverage_missing_rate_max": 0.05,
+    "prose_violations_per_run_max": 0.1,
+    "bad_lines_per_run_max": 0.9
+  },
+  "seed": {
+    "recall_loose_min": 0.85,
+    "recall_min": 0.3
+  },
+  "clean": {
+    "false_positive_per_run_max": 0.34
+  }
+}
