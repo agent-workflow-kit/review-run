@@ -7,13 +7,11 @@ index 1111111..2222222 100644
 +import sys
  
  
--def greet(name):
--    return 'hello ' + name
-+def Greet( name ):
-+    msg = 'hello ' + name
-+    return msg
+ def greet(name):
+     return 'hello ' + name
 +
 +
-+def shout(name):
-+    x = Greet(name)
-+    return x.upper()
++def shout( name ):
++    msg = greet(name)
++    x = msg.upper()
++    return x

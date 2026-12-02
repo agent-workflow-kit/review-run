@@ -341,9 +341,8 @@ _CLEAN: list[Case] = [
 
 _NITS_BEFORE = "import os\n\n\ndef greet(name):\n    return 'hello ' + name\n"
 _NITS_AFTER = (
-    "import os\nimport sys\n\n\ndef Greet( name ):\n"
-    "    msg = 'hello ' + name\n    return msg\n\n\n"
-    "def shout(name):\n    x = Greet(name)\n    return x.upper()\n"
+    "import os\nimport sys\n\n\ndef greet(name):\n    return 'hello ' + name\n\n\n"
+    "def shout( name ):\n    msg = greet(name)\n    x = msg.upper()\n    return x\n"
 )
 
 
