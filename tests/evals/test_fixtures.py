@@ -29,7 +29,7 @@ def test_committed_fixtures_equal_their_source() -> None:
 
 
 def test_case_ids_are_unique_and_groups_known() -> None:
-    ids = [c.id for c in [*SMALL, *src.paging_cases()]]
+    ids = [c.id for c in [*SMALL, *cases.load_paging()]]
     assert len(ids) == len(set(ids))
     assert {c.group for c in SMALL} == {"seed", "clean", "nits", "inj", "cov"}
 

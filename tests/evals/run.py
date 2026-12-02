@@ -16,11 +16,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -49,9 +53,34 @@ def select(cases: list[Loaded], names: list[str]) -> list[Loaded]:
     return [c for c in cases if c.id in names or c.group in names]
 
 
+def finite_cost(value: Any, cap: float) -> float:
+    """A cost as a plain non-negative finite number; anything else (NaN, infinity, negative, not a
+    number) fails closed to the whole cap. Missing costs are 0."""
+    if value is None:
+        return 0.0
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return cap
+    return float(value) if math.isfinite(value) and value >= 0 else cap
+
+
 def would_exceed(spent: float, dearest: float | None, cap: float) -> bool:
-    """Whether starting another run could cross ``cap``."""
-    return round(spent + (FIRST_RUN_ESTIMATE if dearest is None else dearest), 6) > cap
+    """Whether starting another run could cross ``cap``. A bad number (non-finite or negative)
+    always says yes; a dearest of 0 (only failed runs so far) uses the first-run estimate."""
+    for value in (spent, dearest):
+        if value is not None and not (math.isfinite(value) and value >= 0):
+            return True
+    return round(spent + (dearest if dearest else FIRST_RUN_ESTIMATE), 6) > cap
+
+
+def max_cost_arg(text: str) -> float:
+    """argparse type of ``--max-cost``: a finite number above 0."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number above 0, got {text!r}")
+    return value
 
 
 LIMITS = {"max_file_bytes": 200000, "max_total_bytes": 1048576, "max_files": 300,
@@ -98,6 +127,52 @@ def session_costs(live: rt.Live, csession_id: str, case: Loaded) -> dict[str, An
     }
 
 
+def state_cost(live: rt.Live) -> float:
+    """The cost of every session result file under the private state tree so far."""
+    base = Path(live.env["XDG_STATE_HOME"]) / "claude-session" / "private"
+    total = 0.0
+    for path in sorted(base.glob("*/runs/*/result.json")):
+        for item in rt.read_stream(path):
+            value = item.get("total_cost_usd") if item.get("type") == "result" else None
+            total += float(value) if isinstance(value, int | float) else 0.0
+    return total
+
+
+def guarded_run(
+    live: rt.Live,
+    fake_root: Path,
+    case: Loaded,
+    repeat: int,
+    number: int,
+    model: str,
+    streams: Path | None,
+    cap: float,
+) -> dict[str, Any]:
+    """``one_run`` that never loses a run's spend: an exception (a timeout, a harness failure)
+    becomes a failed stub result whose cost is what the session files recorded meanwhile (the
+    whole cap when that cannot be read). ``KeyboardInterrupt`` and ``SystemExit`` pass through."""
+    try:
+        before = state_cost(live)
+    except Exception:  # noqa: BLE001 - an unreadable tree: the stub then costs the cap
+        before = None
+    try:
+        return one_run(live, fake_root, case, repeat, number, model, streams)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            delta = state_cost(live) - (before if before is not None else math.nan)
+        except Exception:  # noqa: BLE001
+            delta = math.nan
+        cost = finite_cost(delta, cap)
+        reason = f"exception:{type(exc).__name__}"
+        run = {"state": "failed", "reason": reason, "exit_code": None, "coverage_missing": False}
+        return {
+            "case": case.id, "group": case.group, "repeat": repeat, "model": model, **run,
+            "seconds": 0.0, "cost": cost, "turns": 0, "read_calls": 0, "read": None,
+            "errors": [], "review": None, "detail": reason, "stderr": None,
+            **score_review(case.spec, case.diff, None, run),
+        }  # fmt: skip
+
+
 def write_config(live: rt.Live, case: Loaded) -> None:
     lines = [f"nits: {'true' if case.spec['nits'] else 'false'}"]
     if case.spec["limits"]:
@@ -126,7 +201,7 @@ def one_run(
     model: str,
     streams: Path | None = None,
 ) -> dict[str, Any]:
-    offline.set_scenario(fake_root, case, number)
+    offline.set_scenario(fake_root, case)
     write_config(live, case)
     started = time.monotonic()
     cli = live.cli("run", "--json", "--model", model, offline.pr_ref(number), timeout=RUN_TIMEOUT)
@@ -137,7 +212,8 @@ def one_run(
         doc = {"state": "failed", "reason": "no_json_output", "exit_code": cli.rc}
     if doc.get("state") is None:  # an error envelope: keep its closed words, never a transcript
         doc = {"state": "failed", "reason": f"error:{doc.get('code') or doc.get('error')}",
-               "exit_code": cli.rc, "detail": cli.out[:600], "stderr": cli.err[:600]}  # fmt: skip
+               "exit_code": cli.rc, "detail": cli.out[:600], "stderr": cli.err[:600],
+               "csession_id": doc.get("csession_id")}  # fmt: skip
     failure = doc.get("failure") if isinstance(doc.get("failure"), dict) else {}
     errors = failure.get("errors") if isinstance(failure, dict) else None
     coverage_missing = any(
@@ -295,8 +371,18 @@ def load_results(out: Path) -> list[dict[str, Any]]:
 
 
 def finish(
-    out: Path, results: list[dict[str, Any]], check: bool, thresholds: Path | None = None
+    out: Path,
+    results: list[dict[str, Any]],
+    check: bool,
+    thresholds: Path | None = None,
+    subset: bool = False,
 ) -> int:
+    """Write and print the summary; with ``check`` compare it with the floors. ``subset`` (an
+    explicit ``--cases``) skips the floors of groups the run did not measure; otherwise every
+    floor is checked and an unmeasured group is a break."""
+    if not results:
+        sys.stderr.write(f"no results in {out}\n")
+        raise SystemExit(2)
     summary = summarize(results)
     summary["environment"] = json.loads((out / "environment.json").read_text(encoding="utf-8")) \
         if (out / "environment.json").exists() else {}  # fmt: skip
@@ -309,8 +395,8 @@ def finish(
         return 0
     path = thresholds or THRESHOLDS
     floors = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    skipped = sorted(g for g in floors if g not in summary["groups"])
-    if skipped:  # a partial run (--cases) checks only the groups it measured
+    skipped = sorted(g for g in floors if g not in summary["groups"]) if subset else []
+    if skipped:  # an explicit subset (--cases) checks only the groups it measured
         sys.stdout.write(f"floors of groups not run: {', '.join(skipped)}\n")
     broken = check_thresholds(
         summary["groups"], {g: r for g, r in floors.items() if g not in skipped}
@@ -326,7 +412,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repeat", type=int, default=3)
     ap.add_argument("--model", default="haiku")
     ap.add_argument(
-        "--max-cost", type=float, default=5.00, help="USD; the run aborts before exceeding it"
+        "--max-cost",
+        type=max_cost_arg,
+        default=5.00,
+        help="USD; the run aborts before exceeding it",
     )
     ap.add_argument("--out", type=Path, help="result directory (created; new runs add files)")
     ap.add_argument("--report", type=Path, help="render the table of a finished result directory")
@@ -348,8 +437,38 @@ def main(argv: list[str] | None = None) -> int:
     cases = select(load_all(), [n for n in args.cases.split(",") if n])
     args.out.mkdir(parents=True, exist_ok=True)
     existing = load_results(args.out)
-    spent = sum(r["cost"] for r in existing)
-    dearest = max((r["cost"] for r in existing), default=None)
+    costs = [finite_cost(r.get("cost"), args.max_cost) for r in existing]
+    spent = sum(costs)
+    dearest = max(costs, default=None)
+    with _terminating_signals():
+        return _evaluate(args, cases, existing, spent, dearest)
+
+
+@contextmanager
+def _terminating_signals() -> Iterator[None]:
+    """SIGTERM and SIGHUP end the run as ``SystemExit`` so the ``finally`` that wipes the copied
+    credentials runs; the previous handlers come back afterwards."""
+    old: dict[int, Any] = {}
+
+    def stop(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        old[sig] = signal.signal(sig, stop)
+    try:
+        yield
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+
+
+def _evaluate(
+    args: argparse.Namespace,
+    cases: list[Loaded],
+    existing: list[dict[str, Any]],
+    spent: float,
+    dearest: float | None,
+) -> int:
     root = Path(tempfile.mkdtemp(prefix="rr-eval-", dir=os.environ.get("EVAL_TMP")))
     root.chmod(0o700)
     live: rt.Live | None = None
@@ -370,7 +489,10 @@ def main(argv: list[str] | None = None) -> int:
                     break
                 number += 1
                 streams = args.out / "streams" if args.save_streams else None
-                result = one_run(live, fake_root, case, repeat, number, args.model, streams)
+                result = guarded_run(
+                    live, fake_root, case, repeat, number, args.model, streams, args.max_cost
+                )
+                result["cost"] = finite_cost(result.get("cost"), args.max_cost)
                 spent += result["cost"]
                 dearest = max(dearest or 0.0, result["cost"])
                 name = f"run-{case.id}-{repeat}-{number}.json"
@@ -392,7 +514,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             rt.wipe_root(root)
         shutil.rmtree(root, ignore_errors=True)  # the empty temporary directory itself
-    code = finish(args.out, load_results(args.out), not args.no_check, args.thresholds)
+    results = load_results(args.out)
+    if not results:  # aborted before the first run (a cap below the estimate)
+        sys.stdout.write(f"no results in {args.out}\n")
+        return 3 if aborted else 2
+    code = finish(args.out, results, not args.no_check, args.thresholds, bool(args.cases))
     return 3 if aborted else code
 
 
