@@ -421,18 +421,17 @@ def _unavailable(reason: str, found: int | None = None) -> ReviewRunError:
     return ReviewRunError("unavailable", messages[reason], reason=reason, details=details)
 
 
-def peek_leaked_throwaway_count(root: Path | str) -> int:
-    """``Store.leaked_throwaway_count`` for the dry run, with no side effect: the database is
-    opened read-only (immutable when no ``-wal`` or ``-shm`` file exists, so no side file is
-    created) and is neither created, migrated nor chmodded. A missing file, table or column
-    (an older schema) and any other ``sqlite3.Error`` count as no leak. The file is checked as
-    ``Store.open`` does (``state_unsafe`` for a symlink, a directory or a foreign file) and a
-    newer schema is ``schema_newer``, so the dry run ends as a real run would."""
+def _peek_connection(root: Path | str) -> sqlite3.Connection | None:
+    """The read-only connection of the dry run's peeks, or ``None`` when there is nothing to
+    read (no ``state.db``, or one that cannot be opened). Creates, migrates and chmods nothing
+    (immutable when no ``-wal`` or ``-shm`` file exists, so no side file is created). The file is
+    checked as ``Store.open`` does (``state_unsafe`` for a symlink, a directory or a foreign
+    file) and a newer schema is ``schema_newer``, so the dry run ends as a real run would."""
     path = Path(root) / "state.db"
     try:
         info = os.lstat(path)
     except FileNotFoundError:
-        return 0
+        return None
     except OSError:
         raise _unsafe() from None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
@@ -440,11 +439,37 @@ def peek_leaked_throwaway_count(root: Path | str) -> int:
     try:
         conn = _connect_read_only(path, timeout=1.0)
     except sqlite3.Error:
-        return 0
+        return None
     try:
         found = _read_version(conn)
         if found > len(MIGRATIONS):
             _raise_newer(found, len(MIGRATIONS))
+    except sqlite3.Error:
+        pass  # unreadable: nothing to read, and no newer schema was seen
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def check_store_compatible(root: Path | str) -> None:
+    """The store check of a real run's ``Store.open``, with no side effect (issue #137): the
+    dry run calls it whatever the plan needs from the store. Raises ``state_unsafe`` or
+    ``schema_newer`` exactly as ``Store.open`` does; a missing, unreadable or older store is
+    fine (a real run would create or migrate it, a dry run never does)."""
+    conn = _peek_connection(root)
+    if conn is not None:
+        conn.close()
+
+
+def peek_leaked_throwaway_count(root: Path | str) -> int:
+    """``Store.leaked_throwaway_count`` for the dry run, with no side effect (see
+    ``_peek_connection``). A missing file, table or column (an older schema) and any other
+    ``sqlite3.Error`` count as no leak."""
+    conn = _peek_connection(root)
+    if conn is None:
+        return 0
+    try:
         return int(conn.execute(LEAKED_THROWAWAY_SQL).fetchone()[0])
     except sqlite3.Error:
         return 0
@@ -1658,6 +1683,7 @@ __all__ = [
     "NewRun",
     "Run",
     "Store",
+    "check_store_compatible",
     "default_state_root",
     "ensure_state_root",
     "format_time",

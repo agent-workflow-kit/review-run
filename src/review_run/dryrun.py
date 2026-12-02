@@ -37,7 +37,7 @@ from .prefetch import PrefetchFailure
 from .preflight import PLACEHOLDER_RUN_ID, RunPlan, scratch_dir
 from .prompt import CodeRunInput, input_paths, write_prompt_files
 from .sanitizer import sanitize_inline
-from .store import Store, peek_leaked_throwaway_count
+from .store import Store, check_store_compatible, peek_leaked_throwaway_count
 from .throwaway import LEAK_LIMIT
 
 SCHEMA_VERSION = 1
@@ -193,6 +193,9 @@ def build_plan(
     would_fail: list[str] = []
     warnings: list[str] = []
     code_failed = False
+    # A real run opens (and migrates) the store after step 2 whatever it needs from it: the dry
+    # run ends as it does for a newer schema or an unsafe file, with nothing created (#137).
+    check_store_compatible(root)
     try:
         code_plan, tools = code_run_plan(plan, root, host_env)
     except ReviewRunError:
