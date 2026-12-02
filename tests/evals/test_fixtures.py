@@ -9,7 +9,8 @@ import pytest
 
 from review_run.manifest import build_manifest
 from review_run.prefetch import FileEntry
-from tests.evals import cases, fixture_src as src
+from tests.evals import cases
+from tests.evals import fixture_src as src
 from tests.evals.diffinfo import parse_diff
 from tests.evals.fixtures_build import render
 
@@ -82,9 +83,7 @@ def test_no_url_or_secret_shaped_text_in_the_fixtures() -> None:
 @pytest.mark.parametrize("loaded", cases.load_all(), ids=lambda c: c.id)
 def test_every_diff_builds_a_manifest_with_the_files_of_the_case(loaded: cases.Loaded) -> None:
     files = parse_diff(loaded.diff)
-    entries = [
-        FileEntry(f.path, None, f.status, f.additions, f.deletions) for f in files
-    ]
+    entries = [FileEntry(f.path, None, f.status, f.additions, f.deletions) for f in files]
     limits = {**LIMITS, **loaded.spec["limits"]}
     manifest = build_manifest(entries, loaded.diff, **limits)
     assert [e.path for e in manifest.entries] == [f.path for f in files]

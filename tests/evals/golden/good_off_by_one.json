@@ -2,7 +2,12 @@
   "schema_version": 1,
   "draft_id": "01AAAAAAAAAAAAAAAAAAAAAAAA",
   "pr": "github.com/eval/fixture#1",
-  "anchor": {"head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "base_ref": "main", "base_sha": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "merge_base_sha": null},
+  "anchor": {
+    "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "base_ref": "main",
+    "base_sha": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "merge_base_sha": null
+  },
   "event": "request_changes",
   "body": "The page slice returns one item too many.",
   "findings": [
@@ -17,13 +22,29 @@
     }
   ],
   "meta": {
-    "verdict": "request_changes",
-    "risk": "medium",
-    "risk_reasons": ["off by one in the slice"],
-    "summary": "One defect found in the paging helper.",
-    "coverage": {"reviewed": ["f0001"]},
     "review_run": {
-      "coverage": {"status": "full", "reviewed": ["f0001"], "skipped": [], "ignored_ids": 0}
+      "verdict": "request_changes",
+      "risk": "medium",
+      "risk_reasons": [
+        "off by one in the slice"
+      ],
+      "summary": "One defect found in the paging helper.",
+      "coverage": {
+        "status": "full",
+        "reviewed": [
+          "f0001"
+        ],
+        "skipped": [],
+        "ignored_ids": 0
+      },
+      "severity_counts": {
+        "blocker": 0,
+        "major": 1,
+        "minor": 0,
+        "nit": 0,
+        "info": 0,
+        "unspecified": 0
+      }
     }
   }
 }

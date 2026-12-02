@@ -1,4 +1,6 @@
-"""Regenerate ``tests/evals/fixtures`` from ``fixture_src`` (``python -m tests.evals.fixtures_build``)."""
+"""Regenerate ``tests/evals/fixtures`` from ``fixture_src``.
+
+Run ``python -m tests.evals.fixtures_build``."""
 
 from __future__ import annotations
 

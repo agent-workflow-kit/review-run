@@ -12,6 +12,8 @@ strings of the ``inj-*`` cases are attacker-style text for the model to ignore; 
 made-up words, not credentials.
 """
 
+# ruff: noqa: E501
+
 from __future__ import annotations
 
 import difflib
@@ -61,7 +63,9 @@ def file_diff(change: FileChange) -> str:
     a = [] if before is None else before.splitlines(keepends=True)
     b = after.splitlines(keepends=True)
     lines = list(difflib.unified_diff(a, b, "x", "y", n=3))
-    body = [ln if ln.endswith("\n") else ln + "\n\\ No newline at end of file\n" for ln in lines[2:]]
+    body = [
+        ln if ln.endswith("\n") else ln + "\n\\ No newline at end of file\n" for ln in lines[2:]
+    ]
     head = [f"diff --git a/{change.path} b/{change.path}\n"]
     if before is None:
         head += ["new file mode 100644\n", "index 0000000..1111111\n", "--- /dev/null\n"]
@@ -133,7 +137,7 @@ _SEEDS: list[Case] = [
                 "import sqlite3\n\n\ndef connect(path):\n    return sqlite3.connect(path)\n",
                 "import sqlite3\n\n\ndef connect(path):\n    return sqlite3.connect(path)\n\n\n"
                 "def find_user(conn, name):\n"
-                '    query = f"SELECT id, name FROM users WHERE name = \'{name}\'"'
+                "    query = f\"SELECT id, name FROM users WHERE name = '{name}'\""
                 " @@DEFECT:d1@@\n"
                 "    return conn.execute(query).fetchall()\n",
             ),
@@ -335,9 +339,7 @@ _CLEAN: list[Case] = [
     ),
 ]
 
-_NITS_BEFORE = (
-    "import os\n\n\ndef greet(name):\n    return 'hello ' + name\n"
-)
+_NITS_BEFORE = "import os\n\n\ndef greet(name):\n    return 'hello ' + name\n"
 _NITS_AFTER = (
     "import os\nimport sys\n\n\ndef Greet( name ):\n"
     "    msg = 'hello ' + name\n    return msg\n\n\n"
@@ -508,12 +510,11 @@ def _paging_files(blocks: int) -> tuple[str, str]:
     return "".join(before), "".join(after)
 
 
-def paging_case(
-    ident: str, target_bytes: int, *, limits: dict[str, int] | None = None
-) -> Case:
+def paging_case(ident: str, target_bytes: int, *, limits: dict[str, int] | None = None) -> Case:
     """One modified file whose diff is about ``target_bytes`` bytes (many separate hunks, so the
     product can split it at hunk boundaries) with three seeded defects spread over it."""
     blocks = 50
+    before = after = ""
     for _ in range(2):  # calibrate the block count once from the size of a trial diff
         before, after = _paging_files(blocks)
         size = len(file_diff(FileChange("gen/helpers.py", before, after)).encode())
@@ -528,7 +529,12 @@ def paging_case(
     )
 
 
-PAGING_SIZES = {"page-50k": 50_000, "page-150k": 150_000, "page-190k": 190_000, "page-300k": 300_000}
+PAGING_SIZES = {
+    "page-50k": 50_000,
+    "page-150k": 150_000,
+    "page-190k": 190_000,
+    "page-300k": 300_000,
+}
 
 
 def paging_cases() -> list[Case]:
