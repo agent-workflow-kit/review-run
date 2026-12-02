@@ -1098,9 +1098,7 @@ def _newer_store(root: Path) -> Path:
     return root / "state.db"
 
 
-def test_a_newer_store_is_schema_newer_with_no_code_run_and_no_previous(
-    world: World, cli
-) -> None:  # type: ignore[no-untyped-def]
+def test_a_newer_store_is_schema_newer_with_no_code_run_and_no_previous(world: World, cli) -> None:  # type: ignore[no-untyped-def]
     """#137: the dry run opens the store in every case, so it ends as the real run does."""
     import hashlib
 
@@ -1121,9 +1119,7 @@ def test_a_newer_store_is_schema_newer_with_no_code_run_and_no_previous(
     assert launch_calls(world) == []
 
 
-def test_an_unsafe_store_file_is_state_unsafe_with_no_code_run(
-    world: World, cli
-) -> None:  # type: ignore[no-untyped-def]
+def test_an_unsafe_store_file_is_state_unsafe_with_no_code_run(world: World, cli) -> None:  # type: ignore[no-untyped-def]
     root = state_root(world)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     (root / "runs").mkdir(exist_ok=True, mode=0o700)

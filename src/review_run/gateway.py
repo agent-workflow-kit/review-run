@@ -67,7 +67,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, runtime_checkable
 
 from . import signals
@@ -217,6 +217,10 @@ class SignalStop:
 
     sig: int = signal.SIGKILL
     grace: float = 0.0
+    # Only for a SIGHUP (the command's terminal went away, not a cancellation): called once, and
+    # when it is true the child has already done what the call is for, so nothing is sent: the
+    # call waits at most ``grace`` for it to exit and leaves it alone otherwise. Never compared.
+    spare_on_hangup: Callable[[], bool] | None = field(default=None, compare=False)
 
 
 class Gateway(Protocol):
@@ -327,17 +331,29 @@ class DetachedHandle(Protocol):
         ...
 
 
-def _stop_pid(proc: subprocess.Popen[bytes], stop: SignalStop) -> None:
+def _spared(exc: BaseException, stop: SignalStop) -> bool:
+    """Whether a SIGHUP finds the child done with its job (``SignalStop.spare_on_hangup``)."""
+    if not (isinstance(exc, signals.SignalExit) and exc.hangup and stop.spare_on_hangup):
+        return False
+    try:
+        return bool(stop.spare_on_hangup())
+    except Exception:  # noqa: BLE001 - an unreadable answer is the usual stop
+        return False
+
+
+def _stop_pid(proc: subprocess.Popen[bytes], stop: SignalStop, *, send: bool = True) -> None:
     """The signal path of a call: ``stop.sig`` to the leader's exact PID (unreaped, so the PID
     cannot be reused). SIGKILL is followed by the reap; SIGTERM by a wait of at most ``stop.grace``
-    for the leader, which is reaped when it exited and left alone (alive, unreaped) otherwise."""
+    for the leader, which is reaped when it exited and left alone (alive, unreaped) otherwise.
+    With ``send`` false nothing is sent and the wait is the same (``spare_on_hangup``)."""
     if proc.returncode is not None:
         return
-    try:
-        os.kill(proc.pid, stop.sig)
-    except ProcessLookupError:
-        pass
-    if stop.sig == signal.SIGKILL:
+    if send:
+        try:
+            os.kill(proc.pid, stop.sig)
+        except ProcessLookupError:
+            pass
+    if send and stop.sig == signal.SIGKILL:
         proc.wait()
         return
     end = time.monotonic() + stop.grace
@@ -597,7 +613,10 @@ class SystemGateway:
                             # The owner records the cancellation before the child is stopped.
                             signals.notify(exc)
                             if signal_stop is not None:
-                                _stop_pid(proc, signal_stop)
+                                if _spared(exc, signal_stop):
+                                    _stop_pid(proc, signal_stop, send=False)
+                                else:
+                                    _stop_pid(proc, signal_stop)
                             else:
                                 _end_group(proc, proc.pid, term_grace)
                         else:
