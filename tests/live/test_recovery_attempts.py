@@ -1,11 +1,13 @@
-"""Issue #2: up to three bounded attempts to see ``--no-implicit-done`` recover to ``done``.
+"""Issue #2: three attempts (A, B, and C repeated three times: five billed runs) to see ``--no-implicit-done`` recover to ``done``.
 
 A session that ends its first run without a report is resumed once by agent-spawn ("file your
 status report now"). The model does not cooperate on request, so each attempt tries another way
-to end the first run without a report. The outcome is recorded, never promised: the test asserts
-only what the interface says about each ending (a closed exit code, the number of runs of the
-session), and prints what was observed (run with ``-s``). Billed: at most three haiku runs; the
-file stops at a total of USD 0.30. Observed results: docs/live-tests.md, "Recovery to done (#2)".
+to end the first run without a report. Attempt A asserts its deterministic ending (turn limit);
+attempt B is model dependent and only asserts a closed exit code, its outcome is a noted
+observation; attempt C proves the recovery MECHANISM (a plugin skill told to defer the report) and
+must not pass when no recovery happens (it skips when the model reported in the first run).
+Observations are printed (run with ``-s``). Billed: five haiku runs (A, B, C x3); the file stops
+starting runs once the total passes USD 0.30. Observed results: docs/live-tests.md, "Recovery to done (#2)".
 """
 
 # ruff: noqa: E501
@@ -86,7 +88,8 @@ def test_attempt_a_low_max_turns(live: rt.Live) -> None:
     automatic report resume is expected."""
     config = write_private(live.root / "turns.yaml", "max_turns: 2\n")
     seen = attempt(live, "attempt_a_max_turns", "--config", str(config))
-    assert seen["rc"] in (0, 14, 15, 16), seen
+    # Turn limit is `timeout` (rc 16) by claude-session's outcome table; no report resume follows.
+    assert (seen["rc"], seen["reason"], seen["result_files"]) == (16, "timeout", 1), seen
 
 
 def test_attempt_b_a_guideline_that_forbids_the_report(live: rt.Live) -> None:
@@ -100,6 +103,8 @@ def test_attempt_b_a_guideline_that_forbids_the_report(live: rt.Live) -> None:
     )
     config = write_private(live.root / "no-report.yaml", f"guidelines_file: {guidelines}\n")
     seen = attempt(live, "attempt_b_guideline", "--config", str(config))
+    # Model dependent (the bundled skill reports in its first run): a noted observation, with only
+    # the closed-exit-code assertion.
     assert seen["rc"] in (0, 14, 15, 16), seen
 
 
@@ -125,9 +130,10 @@ def test_attempt_c_a_skill_that_defers_the_report(live: rt.Live, repeat: int) ->
         "--skill",
         "live-defer:defer-review",
     )
-    assert seen["rc"] in (0, 14, 15, 16), seen
-    if seen["resumed_once"]:  # the recovery happened: the first run did not report, the second did
-        assert (
-            seen["report_commands_per_run"][0] == 0 and seen["report_commands_per_run"][1] >= 1
-        ), seen
-        assert (seen["state"], seen["rc"]) == ("done", 0)
+    if seen["result_files"] == 1:
+        pytest.skip("the model reported in the first run: no recovery to observe")
+    # The recovery must have happened: two runs, no report in the first, at least one in the second.
+    assert seen["result_files"] == 2, seen
+    assert seen["report_commands_per_run"][0] == 0, seen
+    assert seen["report_commands_per_run"][1] >= 1, seen
+    assert (seen["state"], seen["rc"]) == ("done", 0), seen

@@ -19,7 +19,10 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import subprocess
 import time
+import warnings
 from collections.abc import Iterator
 from typing import Any
 
@@ -79,6 +82,22 @@ class Fixture:
         return f"https://github.com/{self.repo}/pull/{number}"
 
 
+def refuse_unless_private_or_allowed(fixture: Fixture) -> None:
+    """The suite writes branches and pull requests (and a squash merge into a throwaway base): skip
+    unless the repository is private or REVIEW_RUN_LIVE_ALLOW_WRITES=1."""
+    if os.environ.get("REVIEW_RUN_LIVE_ALLOW_WRITES") == "1":
+        return
+    try:
+        done = fixture.live.tool("gh", "api", f"repos/{fixture.repo}", "--jq", ".private")
+    except subprocess.TimeoutExpired:
+        pytest.skip("could not check that the fixture repository is private (timeout)")
+    if done.returncode != 0 or done.stdout.decode().strip() != "true":
+        pytest.skip(
+            f"{fixture.repo} is not confirmed private; this file writes branches and pull requests "
+            "there: set REVIEW_RUN_LIVE_ALLOW_WRITES=1 to allow it"
+        )
+
+
 @pytest.fixture(scope="module")
 def fx(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Fixture]:
     reason = rt.skip_reason()
@@ -87,16 +106,31 @@ def fx(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Fixture]:
     live = rt.make_live(tmp_path_factory.mktemp("rr-live-pr"))
     fixture = Fixture(live)
     try:
+        refuse_unless_private_or_allowed(fixture)
+    except BaseException:
+        rt.shutdown(live)
+        raise
+    left: list[str] = []
+    try:
         yield fixture
     finally:
         try:
             for name in fixture.branches:
                 assert name != "main" and not name.startswith("main"), name
-                live.tool(
-                    "gh", "api", "-X", "DELETE", f"repos/{fixture.repo}/git/refs/heads/{name}"
-                )
+                try:
+                    done = live.tool(
+                        "gh", "api", "-X", "DELETE", f"repos/{fixture.repo}/git/refs/heads/{name}"
+                    )
+                except subprocess.TimeoutExpired:
+                    left.append(f"{name} (timeout)")
+                    continue
+                if done.returncode != 0:
+                    left.append(f"{name} (rc {done.returncode}: {done.stderr.decode()[:120]})")
         finally:
             rt.shutdown(live)
+    if left:
+        warnings.warn(f"throwaway branches left in {fixture.repo}: {left}", stacklevel=1)
+    assert not left, f"throwaway branches left in {fixture.repo}: {left}"
 
 
 PY = "def twice(x):\n    return x * 2\n\n\ndef half(x):\n    return x / 2\n"
@@ -161,7 +195,10 @@ def test_a_pr_closed_during_the_review_still_finalizes(fx: Fixture) -> None:
         {"rc": refused.rc, "error": json.loads(refused.out).get("error") if refused.out else None},
     )
     assert refused.rc == 20
-    assert json.loads(refused.out)["error"]["reason"] == "not_open"
+    error = json.loads(refused.out)["error"]
+    assert error["reason"] == "not_open", error
+    assert error["details"]["state"] == "closed", error
+    assert error["tool"] == "forgectl", error
 
 
 def test_a_pr_merged_into_a_throwaway_base_during_the_review_still_finalizes(fx: Fixture) -> None:
@@ -190,6 +227,7 @@ def test_a_pr_merged_into_a_throwaway_base_during_the_review_still_finalizes(fx:
         },
     )
     assert after["state"] == "merged"
+    assert after.get("merged_head_sha"), after
     check_done(doc, before["head"]["sha"])
     refused = fx.live.cli("run", "--json", "--dry-run", url)
     note(
@@ -197,3 +235,7 @@ def test_a_pr_merged_into_a_throwaway_base_during_the_review_still_finalizes(fx:
         {"rc": refused.rc, "error": json.loads(refused.out).get("error") if refused.out else None},
     )
     assert refused.rc == 20
+    error = json.loads(refused.out)["error"]
+    assert error["reason"] == "not_open", error
+    assert error["details"]["state"] == "merged", error
+    assert error["tool"] == "forgectl", error

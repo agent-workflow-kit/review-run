@@ -59,6 +59,14 @@ def envelope(cli: rt.Cli) -> dict[str, Any]:
         return {"unparsed_stdout": cli.out[:300], "unparsed_stderr": cli.err[:300]}
 
 
+def assert_no_draft(cli: rt.Cli, run_id: str) -> None:
+    """``show --draft`` of a run with no stored draft: exit 10 ``not_found`` naming the run."""
+    assert cli.rc == 10, (cli.rc, cli.out, cli.err)
+    error = envelope(cli)["error"]
+    assert error["code"] == "not_found", error
+    assert error["details"]["run_id"] == run_id, error
+
+
 def state_of(live: rt.Live, run_id: str) -> dict[str, Any]:
     done = live.cli("show", "--no-refresh", "--json", run_id, timeout=120)
     return done.doc
@@ -89,8 +97,8 @@ def test_pr_forms_are_canonicalized_by_forgectl(live: rt.Live) -> None:
         pr = done.doc.get("pr") if done.rc == 0 else None
         seen[name] = {"rc": done.rc, "pr": None if pr is None else pr.replace(owner, "<owner>")}
     note("pr_forms", seen)
-    accepted = {v["pr"] for v in seen.values() if v["rc"] == 0}
-    assert accepted and len(accepted) == 1, seen  # every accepted form names one canonical pr
+    assert all(v["rc"] == 0 for v in seen.values()), seen  # all four forms are accepted
+    assert len({v["pr"] for v in seen.values()}) == 1, seen  # and name one canonical pr
 
 
 def test_no_tmux_envelope_for_interactive_mode(live: rt.Live, tmp_path: Path) -> None:
@@ -113,11 +121,26 @@ def test_no_tmux_envelope_for_interactive_mode(live: rt.Live, tmp_path: Path) ->
             (bin_dir / name).symlink_to(found)
     py = Path(os.path.realpath(shutil.which("python3") or "/usr/bin/python3"))
     (bin_dir / "python3").symlink_to(py)
-    env = {**live.env, "PATH": f"{bin_dir}:/usr/lib/no-such-dir"}
+    # A fallback must never reach the user's own tmux server: pin TMUX_TMPDIR and termctl's socket
+    # to a private 0700 directory and drop TMUX.
+    private_tmux = tmp_path / "t"
+    private_tmux.mkdir(mode=0o700)
+    private_tmux.chmod(0o700)
+    env = {
+        **live.env,
+        "PATH": f"{bin_dir}:/usr/lib/no-such-dir",
+        "TMUX_TMPDIR": str(private_tmux),
+        "TERMCTL_SOCKET": str(private_tmux / "sock"),
+    }
+    env.pop("TMUX", None)
     proc = live.start(
         "run", "--json", "--mode", "interactive", "--model", rt.MODEL, live.pr, env=env
     )
-    out, err = proc.communicate(timeout=300)
+    try:
+        out, err = proc.communicate(timeout=300)
+    finally:
+        shutil.rmtree(private_tmux, ignore_errors=True)
+    live.forget(proc)
     cli = rt.Cli(["run"], proc.pid, proc.returncode, out, err)
     doc = envelope(cli)
     note("no_tmux", {"rc": cli.rc, "envelope": doc})
@@ -155,6 +178,10 @@ def test_schema_newer_envelope(live: rt.Live) -> None:
             validate_against("cli/error.json", envelope(cli))
         ro = live.cli("list", "--read-only", "--json")
         results["list_read_only"] = {"rc": ro.rc, "envelope": envelope(ro)}
+        assert ro.rc == 23, (ro.rc, ro.out, ro.err)
+        ro_error = envelope(ro)["error"]
+        assert ro_error["reason"] == "store_newer", ro_error
+        assert ro_error["details"] == {"found": 999, "known": _known_version()}, ro_error
         note("schema_newer", results)
     finally:
         with sqlite3.connect(db) as conn:
@@ -183,6 +210,7 @@ def test_cancel_of_a_run_whose_runner_was_killed_early(live: rt.Live) -> None:
     assert run_id is not None and rt.pid_is_review_run(proc.pid)
     proc.kill()  # the exact Popen pid
     proc.communicate(timeout=60)
+    live.forget(proc)
     cli = live.cli("cancel", "--json", run_id, timeout=400)
     doc = envelope(cli)
     note(
@@ -217,7 +245,7 @@ def test_cancel_of_a_run_whose_runner_was_killed_early(live: rt.Live) -> None:
     assert unknown.rc == 10
     nodraft = live.cli("show", "--draft", "--json", run_id)
     note("show_draft_without_draft", {"rc": nodraft.rc, "doc": envelope(nodraft)})
-    assert nodraft.rc in (0, 10)
+    assert_no_draft(nodraft, run_id)
     live.record_costs("env_killed_early")
 
 
@@ -267,6 +295,8 @@ def test_escalated_run_then_plugin_changed_on_resume_and_cancel_of_it(live: rt.L
     )  # show prints the run; 13 is only for run/resume
     nodraft = live.cli("show", "--draft", "--json", doc["run_id"])
     note("show_draft_escalated", {"rc": nodraft.rc, "doc": envelope(nodraft)})
+    assert_no_draft(nodraft, doc["run_id"])
+    assert doc["labels"] == ["b=2", "a=1", "a=1"], doc["labels"]
 
     skill = plugin / "skills" / "extra-review" / "SKILL.md"
     skill.chmod(0o644)
@@ -286,7 +316,8 @@ def test_cancel_of_an_escalated_run(live: rt.Live) -> None:
         pytest.skip("no escalated run")
     cli = live.cli("cancel", "--json", ESC["run_id"], timeout=400)
     note("cancel_escalated", {"rc": cli.rc, "doc": envelope(cli)})
-    assert cli.rc in (0, 143), (cli.rc, cli.out, cli.err)
+    assert cli.rc == 0, (cli.rc, cli.out, cli.err)
+    assert (envelope(cli)["action"], envelope(cli)["changed"]) == ("none", True), envelope(cli)
     final = state_of(live, ESC["run_id"])
     note(
         "cancel_escalated_state",
@@ -333,11 +364,14 @@ def test_no_wait_object_and_cancel_of_a_live_agent(live: rt.Live) -> None:
     )
     note("no_wait_object", {k: doc.get(k) for k in keys})
     assert doc["state"] == "running" and doc["agent_id"]
+    assert doc["labels"] == ["z=1", "a=1", "a=1"], doc["labels"]  # given order, duplicates kept
     nodraft = live.cli("show", "--draft", "--json", doc["run_id"])
     note("show_draft_running", {"rc": nodraft.rc, "doc": envelope(nodraft)})
+    assert_no_draft(nodraft, doc["run_id"])
     cancel = live.cli("cancel", "--json", doc["run_id"], timeout=400)
     note("cancel_live_agent", {"rc": cancel.rc, "doc": envelope(cancel)})
-    assert cancel.rc in (0, 143), (cancel.rc, cancel.out, cancel.err)
+    assert cancel.rc == 0, (cancel.rc, cancel.out, cancel.err)
+    assert (envelope(cancel)["action"], envelope(cancel)["changed"]) == ("stop", True)
     final = state_of(live, doc["run_id"])
     assert (final["state"], final["reason"]) == ("failed", "canceled")
     assert json.loads(live.tool("agent-spawn", "list", "--json").stdout)["agents"] == []
@@ -355,13 +389,14 @@ def test_signal_during_a_blocking_run(live: rt.Live, sig: signal.Signals, expect
         listed = live.cli("list", "--json", "--state", "running", timeout=60)
         runs = listed.doc.get("runs", []) if listed.rc == 0 else []
         for r in runs:
-            if r.get("agent_id") or r.get("phase") == "session":
+            if r.get("agent_id"):  # signal only once the agent id is stored
                 run_id = r["run_id"]
         time.sleep(0.5)
-    assert run_id is not None, "the run never reached its session"
+    assert run_id is not None, "the run never stored an agent id"
     assert rt.pid_is_review_run(proc.pid)
     proc.send_signal(sig)  # the exact Popen pid, just verified
     out, err = proc.communicate(timeout=300)
+    live.forget(proc)
     final = state_of(live, run_id)
     note(
         f"signal_{sig.name}",
@@ -380,8 +415,11 @@ def test_signal_during_a_blocking_run(live: rt.Live, sig: signal.Signals, expect
     if sig is not signal.SIGHUP:
         assert (final["state"], final["reason"]) == ("failed", "canceled")
         assert agents == []
-    else:  # SIGHUP after the launch only stops waiting: the run is finished by show/wait/reconcile
-        assert final["state"] in ("running", "done", "failed")
+    else:  # SIGHUP only stops waiting: the run is finished by show/wait/reconcile
+        assert out == "", out
+        assert final["state"] == "running", final
+        assert final.get("cancel_requested_at") is None, final
+        assert len(agents) == 1, agents
         waited = live.cli("wait", "--json", run_id, timeout=600)
         note(
             "signal_SIGHUP_then_wait",
@@ -394,4 +432,10 @@ def test_signal_during_a_blocking_run(live: rt.Live, sig: signal.Signals, expect
                 "envelope": envelope(waited) if waited.rc != 0 else None,
             },
         )
+        # A `failed`/`launch_failed` end with a live agent is a SUSPECTED product bug (issue #138):
+        # docs/interface.md says SIGHUP only stops waiting. Recorded, neither asserted as correct
+        # nor as `done`; only a terminal state with the teardown done is required.
+        ended = state_of(live, run_id)
+        assert ended["state"] in ("done", "failed"), ended
+        assert ended.get("teardown") == "done", ended
     live.record_costs(f"env_signal_{sig.name}")

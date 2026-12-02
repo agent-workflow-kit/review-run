@@ -114,7 +114,8 @@ def test_keys_detail_paging_and_refresh(term: Tmux) -> None:
     term.send("k")
     term.wait_until(lambda s: s.split("\n")[2].startswith("> rr-"), what="selection moved up")
     term.send("n")  # next page: one run
-    term.wait_for("page 2")
+    page2 = term.wait_for("page 2")
+    assert page2.count("rr-") == 1, page2  # 3 runs at 2 per page: page 2 holds one
     term.send("p")
     term.wait_for("page 1")
     term.send("n", "p")
@@ -128,7 +129,9 @@ def test_keys_detail_paging_and_refresh(term: Tmux) -> None:
     detail = term.wait_for("run detail")
     assert any(rid in detail for rid in ids), detail
     assert "state" in detail and "running" in detail
-    assert "artifact" not in detail.lower() or "sha256" not in detail  # never content
+    assert (
+        "sha256" not in detail and "artifact" not in detail.lower()
+    )  # never content (none seeded)
     term.send("Escape")  # back to the list, not quit
     term.wait_for("enter open")
     assert term.alive()
@@ -163,9 +166,9 @@ def test_resize_redraws_drops_columns_and_shows_too_small(term: Tmux) -> None:
     narrow = term.wait_until(
         lambda s: "topic=a-fairly-long-label-value" not in s, what="a column dropped"
     )
-    assert "q quit" in narrow or "rr-" in narrow
+    assert narrow.count("rr-") == 3, narrow  # every row is still drawn
     term.resize(15, 2)
-    term.wait_for("terminal too")  # cut to the width with a "~" at 15 columns
+    term.wait_for("terminal too ~")  # "terminal too small" cut to 14 columns, ending with "~"
     term.resize(100, 30)
     term.wait_for("topic=a-fairly-long-label-value")
     term.send("Enter")
@@ -254,8 +257,11 @@ def test_hostile_run_rows_are_skipped_and_never_reach_the_terminal(term: Tmux) -
     term.start(tui_command("--refresh", "0"))
     screen = term.wait_for("enter open")
     assert screen.count("rr-") == 1
-    assert "unreadable run(s) skipped" in screen
-    assert "\x1b" not in screen and "\x07" not in screen
+    assert "2 unreadable run(s) skipped" in screen
+    assert "evil" not in screen and "日本語" not in screen  # nothing of a skipped row is drawn
+    # capture-pane -p strips escapes: ask for them with -e to see what was really emitted
+    raw = term.tmux("capture-pane", "-p", "-e", "-t", "s")
+    assert "\x1b]" not in raw and "\x07" not in raw and "\x1b[31m" not in raw
     assert term.format("#{pane_title}") != "title"  # the OSC title was not interpreted
     term.send("q")
     term.wait_for("EXIT=0")
@@ -274,10 +280,10 @@ def test_each_locale_draws_the_list_and_the_detail(term: Tmux, locale: str) -> N
     term.wait_for("EXIT=0")
 
 
-def test_not_a_terminal_and_missing_store_refusals(term: Tmux, tmp_path: Path) -> None:
+def test_missing_store_refusal(term: Tmux, tmp_path: Path) -> None:
     # no store: exit 23, nothing drawn, nothing created
     term.start(tui_command("--refresh", "0"))
     after = term.wait_for("EXIT=")
     assert run_exit(after) == "EXIT=23"
-    assert "store_absent" in after or "unavailable" in after
+    assert "unavailable" in after
     assert not (store.default_state_root() / "state.db").exists()

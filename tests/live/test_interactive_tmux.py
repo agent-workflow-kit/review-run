@@ -24,7 +24,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -55,19 +55,20 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
     if shutil.which("termctl") is None:
         pytest.skip("termctl is not on PATH (install it into the live tools directory)")
     live = rt.make_live(tmp_path_factory.mktemp("rr-live-ia"))
-    tmux_dir = Path(
-        tempfile.mkdtemp(prefix="rrt")
-    )  # short: a unix socket path is at most ~100 bytes
-    tmux_dir.chmod(0o700)
-    socket = tmux_dir / f"tmux-{os.getuid()}" / "default"
-    live.env["TMUX_TMPDIR"] = str(tmux_dir)
-    live.env["TERMCTL_SOCKET"] = str(socket)
-    live.env.pop("TMUX", None)
-    tmux = Tmux(tmux_dir, dict(live.env))
-    tmux.tmpdir = tmux_dir
-    tmux.env["TMUX_TMPDIR"] = str(tmux_dir)
-    tmux.socket = "default"
+    tmux_dir: Path | None = None
+    tmux: Tmux | None = None
     try:
+        # short: a unix socket path is at most ~100 bytes
+        tmux_dir = Path(tempfile.mkdtemp(prefix="rrt"))
+        tmux_dir.chmod(0o700)
+        socket = tmux_dir / f"tmux-{os.getuid()}" / "default"
+        live.env["TMUX_TMPDIR"] = str(tmux_dir)
+        live.env["TERMCTL_SOCKET"] = str(socket)
+        live.env.pop("TMUX", None)
+        tmux = Tmux(tmux_dir, dict(live.env))
+        tmux.tmpdir = tmux_dir
+        tmux.env["TMUX_TMPDIR"] = str(tmux_dir)
+        tmux.socket = "default"
         probe = subprocess.run(  # noqa: S603 - a dry run: nothing is started
             ["termctl", "--json", "open", "--dry-run", "--name", "probe", "--", "sleep", "1"],
             env=live.env, capture_output=True, text=True, timeout=60, check=False,
@@ -79,13 +80,15 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
         yield World(live, tmux, tmux_dir)
     finally:
         try:
-            tmux.started = True
-            tmux.close()
+            if tmux is not None:
+                tmux.started = True
+                tmux.close()
         finally:
             try:
                 rt.shutdown(live)
             finally:
-                shutil.rmtree(tmux_dir, ignore_errors=True)
+                if tmux_dir is not None:
+                    shutil.rmtree(tmux_dir, ignore_errors=True)
 
 
 def windows(w: World) -> list[str]:
@@ -93,17 +96,32 @@ def windows(w: World) -> list[str]:
     return [line for line in out.split("\n") if line]
 
 
-def answer_dialogs(w: World, target: str, stop_at: str | None = None) -> list[str]:
+DIALOGS_UNRECOGNISED = "Claude Code dialogs not recognised (version-dependent screen texts)"
+STUCK_MARKERS = (
+    "Choose the text style",
+    "Press Enter to continue",
+    "Yes, I trust this folder",
+    "Enter to confirm",
+)
+
+
+class Dialogs(NamedTuple):
+    answered: list[str]
+    reached: bool  # ``stop_at`` was seen on the screen (always True when no ``stop_at`` is given)
+
+
+def answer_dialogs(w: World, target: str, stop_at: str | None = None) -> Dialogs:
     """Play the human through Claude Code's first-run dialogs (theme, security note, folder trust)
-    in window ``target``; return the dialogs answered. Stops when ``stop_at`` is on the screen
-    (before answering it) or when no dialog is left."""
+    in window ``target``; return the dialogs answered and whether ``stop_at`` was reached. Stops
+    when ``stop_at`` is on the screen (before answering it) or when no dialog is left. The screen
+    texts are those of Claude Code 2.1.334: a mismatch makes ``reached`` False and callers skip."""
     answered: list[str] = []
     quiet_since = time.monotonic()
     end = time.monotonic() + 120
     while time.monotonic() < end:
         screen = w.tmux.capture(target)
         if stop_at is not None and stop_at in screen:
-            return answered
+            return Dialogs(answered, True)
         if "Choose the text style" in screen:
             w.tmux.send("Enter", name=target)
             answered.append("theme")
@@ -131,12 +149,12 @@ def answer_dialogs(w: World, target: str, stop_at: str | None = None) -> list[st
             )
         else:
             if answered and time.monotonic() - quiet_since > 6:
-                return answered
+                return Dialogs(answered, stop_at is None)
             time.sleep(0.5)
             continue
         quiet_since = time.monotonic()
         time.sleep(1.5)
-    return answered
+    return Dialogs(answered, stop_at is None)
 
 
 def wait_window(w: World, proc: Any, seconds: float = 90.0) -> str:
@@ -151,12 +169,48 @@ def wait_window(w: World, proc: Any, seconds: float = 90.0) -> str:
 
 
 def finish(w: World, proc: Any, seconds: float = 300.0) -> dict[str, Any]:
-    out, err = proc.communicate(timeout=seconds)
+    try:
+        out, err = proc.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:  # end exactly the child we started, then fail
+        proc.kill()
+        proc.communicate(timeout=60)
+        w.live.forget(proc)
+        raise AssertionError(f"review-run did not end within {seconds}s") from None
+    w.live.forget(proc)
     try:
         doc = json.loads(out)
     except ValueError:
         doc = {"unparsed": out[:300], "stderr": err[:300]}
     return {"rc": proc.returncode, "doc": doc}
+
+
+def abort_and_skip(w: World, proc: Any, target: str | None, reason: str) -> None:
+    """End the run cleanly (close its window, reap the exact child) and skip with ``reason``."""
+    if target is not None:
+        w.tmux.tmux("kill-window", "-t", target, check=False)
+    finish(w, proc)
+    pytest.skip(reason)
+
+
+def assert_private_placement(w: World) -> None:
+    """Before any key is sent: whatever ``agent-spawn show --json`` reports as placement must lie
+    under the private tmux directory. Its schema (agent-spawn schemas/cli/show.json) carries the
+    placement mode (``window``) and no socket path, so in practice the check that counts is the
+    ``windows()`` listing on the private server (``wait_window`` found the window there, and
+    termctl's dry run named the private socket in the fixture)."""
+    agents = json.loads(w.live.tool("agent-spawn", "list", "--json").stdout).get("agents", [])
+    for agent in agents:
+        placement = agent_view(w, agent.get("agent_id")).get("placement")
+        if isinstance(placement, str) and os.sep in placement:
+            assert placement.startswith(str(w.tmux_dir)), (
+                f"placement {placement!r} is outside the private tmux directory"
+            )
+        elif isinstance(placement, dict):
+            for value in placement.values():
+                if isinstance(value, str) and value.startswith(os.sep):
+                    assert value.startswith(str(w.tmux_dir)), (
+                        f"placement {placement!r} is outside the private tmux directory"
+                    )
 
 
 def run_fields(doc: dict[str, Any]) -> dict[str, Any]:
@@ -183,13 +237,14 @@ def test_window_closed_at_the_trust_dialog_ends_killed_exit_15(world: World) -> 
         "run", "--json", "--mode", "interactive", "--model", rt.MODEL, world.live.pr
     )
     target = wait_window(world, proc)
-    answer_dialogs(
+    assert_private_placement(world)
+    dialogs = answer_dialogs(
         world, target, stop_at="Yes, I trust this folder"
     )  # theme and security note only
-    note(
-        "window_screen_before_close",
-        {"has_trust_dialog": "trust this folder" in world.tmux.capture(target)},
-    )
+    has_trust = "trust this folder" in world.tmux.capture(target)
+    note("window_screen_before_close", {"has_trust_dialog": has_trust})
+    if not (dialogs.reached and has_trust):
+        abort_and_skip(world, proc, target, DIALOGS_UNRECOGNISED)
     world.tmux.tmux("kill-window", "-t", target)
     result = finish(world, proc)
     doc = result["doc"]
@@ -207,8 +262,14 @@ def test_user_quits_at_the_trust_dialog_ends_unreported_exit_14(world: World) ->
         "run", "--json", "--mode", "interactive", "--model", rt.MODEL, world.live.pr
     )
     target = wait_window(world, proc)
-    answer_dialogs(world, target, stop_at="Yes, I trust this folder")
-    world.tmux.wait_for("Yes, I trust this folder", name=target)
+    assert_private_placement(world)
+    dialogs = answer_dialogs(world, target, stop_at="Yes, I trust this folder")
+    if not dialogs.reached:
+        abort_and_skip(world, proc, target, DIALOGS_UNRECOGNISED)
+    try:
+        world.tmux.wait_for("Yes, I trust this folder", name=target)
+    except AssertionError:
+        abort_and_skip(world, proc, target, DIALOGS_UNRECOGNISED)
     world.tmux.send(
         "Enter", name=target
     )  # the default choice is "No, exit": claude quits, no report
@@ -228,7 +289,8 @@ def start_review(world: World) -> tuple[Any, str]:
         "run", "--json", "--mode", "interactive", "--model", rt.MODEL, world.live.pr
     )
     target = wait_window(world, proc)
-    answered = answer_dialogs(world, target)
+    assert_private_placement(world)
+    answered = answer_dialogs(world, target).answered
     note("dialogs_answered", answered)
     return proc, target
 
@@ -251,12 +313,19 @@ def watch_until(
 
 def test_window_closed_while_the_session_works_ends_killed_exit_15(world: World) -> None:
     proc, target = start_review(world)
-    screen = watch_until(
-        world, proc, target, 180, lambda s: "esc to interrupt" in s or "Skill(" in s or "Read(" in s
-    )
+
+    def mid_work(s: str) -> bool:
+        return "esc to interrupt" in s or "Skill(" in s or "Read(" in s
+
+    screen = watch_until(world, proc, target, 180, mid_work)
     note("mid_run_screen_tail", [line for line in screen.split("\n") if line.strip()][-6:])
     if proc.poll() is not None:
+        finish(world, proc)
         pytest.skip("the run ended before the window could be closed mid-work")
+    if not mid_work(screen):
+        abort_and_skip(
+            world, proc, target, DIALOGS_UNRECOGNISED + ": the mid-work screen never showed"
+        )
     world.tmux.tmux("kill-window", "-t", target)
     result = finish(world, proc)
     doc = result["doc"]
@@ -272,6 +341,7 @@ def test_window_closed_while_the_session_works_ends_killed_exit_15(world: World)
 
 def test_a_full_interactive_review_to_the_end(world: World) -> None:
     proc, target = start_review(world)
+    answered_dialogs = list(OBSERVED.get("dialogs_answered", []))
     started = time.monotonic()
     last_screen = ""
     answered_more: list[str] = []
@@ -302,6 +372,12 @@ def test_a_full_interactive_review_to_the_end(world: World) -> None:
         },
     )
     world.live.record_costs("interactive_full")
-    assert result["rc"] in (0, 13, 14, 15), result  # recorded, not promised: see docs/live-tests.md
-    if result["rc"] == 0:
-        assert doc["state"] == "done" and "skill_unchecked" in doc["warnings"]
+    if result["rc"] != 0 and (
+        not answered_dialogs or any(marker in last_screen for marker in STUCK_MARKERS)
+    ):
+        pytest.skip(
+            f"{DIALOGS_UNRECOGNISED}: ended rc {result['rc']} with a dialog on the screen "
+            f"(answered: {answered_dialogs})"
+        )
+    assert result["rc"] == 0, result
+    assert doc["state"] == "done" and "skill_unchecked" in doc["warnings"]

@@ -30,7 +30,6 @@ from typing import Any
 import pytest
 
 from review_run import throwaway
-from review_run.store import default_state_root
 from tests.conftest import validate_against
 from tests.live import rt_harness as rt
 
@@ -154,7 +153,8 @@ def test_an_unknown_ref_leaves_nothing_behind(lenv: rt.Live, head: tuple[str, st
     with pytest.raises(throwaway.CreateSkip) as caught:
         throwaway.create(repo, "0" * 40, run_id, "auto:live-test", [])
     print("unknown ref ->", caught.value.reason, "orphan_possible:", caught.value.orphan_possible)
-    assert caught.value.reason in ("ref_unavailable", "throwaway_failed")
+    assert caught.value.reason == "ref_unavailable"
+    assert caught.value.orphan_possible is False
     assert throwaway.find_ours(run_id) == []
     rc, doc = wt(lenv, "list", "--throwaways", "--label", f"run={run_id}", "--all")
     assert rc == 0 and doc["records"] == []
@@ -176,26 +176,29 @@ def test_a_killed_create_leaves_a_record_the_product_can_find_and_remove(
     if killed:
         proc.kill()  # the exact Popen pid
     proc.communicate(timeout=60)
+    after: dict[str, Any] = {"records": []}
     try:
+        if not killed:
+            pytest.skip("wtctl create had already finished before the kill")
         rc, doc = wt(lenv, "list", "--throwaways", "--label", f"run={run_id}", "--all")
         states = [r.get("state") for r in doc.get("records", [])]
-        print("after kill (create was running:", killed, ") records:", states)
+        print("after kill records:", states)
+        assert rc == 0 and states and set(states) <= {"creating", "partial"}, (rc, doc)
         ours = throwaway.find_ours(run_id)
+        assert ours, "the product's own lookup does not see the creating record"
         left_ok, left = throwaway.remove_all_ours(run_id, "auto:live-test", [])
         print("remove_all_ours ->", left_ok, left)
-    finally:
-        rc2, after = wt(lenv, "list", "--throwaways", "--label", f"run={run_id}")
-    assert rc2 == 0
-    if ours:  # a record existed: the product's removal must have settled it or named it
-        assert left_ok or left is not None
-    if after["records"]:  # still listed after the product's best effort: it must be a known state
-        assert {r["state"] for r in after["records"]} <= {"creating", "partial", "unlinked"}
-        print("left after the product's removal:", [r["state"] for r in after["records"]])
+        # the product cannot remove a creating record: it is reported as not gone and names the id
+        assert left_ok is False and left in ours, (left_ok, left, ours)
         rc3, settled = wt(lenv, "reconcile", "--yes")  # wtctl's own settlement, private state only
         print("wtctl reconcile ->", rc3, sorted(settled))
-        rc4, last = wt(lenv, "list", "--throwaways", "--label", f"run={run_id}")
-        print("after wtctl reconcile:", [r["state"] for r in last.get("records", [])])
-        assert rc4 == 0 and last["records"] == []
+        assert rc3 == 0, (rc3, settled)
+    finally:
+        rc2, after = wt(lenv, "list", "--throwaways", "--label", f"run={run_id}")
+        assert rc2 == 0
+        if not killed:
+            throwaway.remove_all_ours(run_id, "auto:live-test", [])
+    assert after["records"] == [], after  # the final list is empty after the reconcile
 
 
 # -- pr-comment draft sizes ----------------------------------------------------------------------
@@ -279,6 +282,10 @@ def test_body_at_the_64_kib_edge(live: rt.Live) -> None:
             "pr-comment", "draft", "check", "-", "--json", stdin=json.dumps(doc).encode()
         )
         assert (done.returncode == 0) is valid, (size, done.stdout[:200])
+        if not valid:
+            out = json.loads(done.stdout)
+            assert done.returncode == 2, (size, done.returncode)
+            assert out["errors"][0]["pointer"] == "/body", out["errors"]
 
 
 # -- leases between real processes ---------------------------------------------------------------
@@ -305,7 +312,15 @@ def start_holder(live: rt.Live) -> subprocess.Popen[str]:
     )
     live.pids.append(proc.pid)
     assert proc.stdout is not None
-    assert proc.stdout.readline().strip() == "held"
+    line: list[str] = []
+    reader = threading.Thread(target=lambda: line.append(proc.stdout.readline()), daemon=True)  # type: ignore[union-attr]
+    reader.start()
+    reader.join(timeout=60)
+    if not line or line[0].strip() != "held":  # bounded: end exactly this holder, then fail
+        proc.kill()
+        proc.wait(timeout=30)
+        live.forget(proc)
+        raise AssertionError(f"the lease holder did not report 'held' within 60 s: {line!r}")
     return proc
 
 
@@ -337,11 +352,14 @@ def test_a_live_holder_keeps_the_lease_a_stalled_one_too_and_a_dead_one_loses_it
             holder.send_signal(signal.SIGCONT)
             holder.kill()
             holder.wait(timeout=30)
+        live.forget(holder)
 
 
 def test_many_simultaneous_reconciles_run_one_pass_at_a_time(live: rt.Live) -> None:
     procs = [live.start("reconcile", "--json") for _ in range(8)]
     outs = [p.communicate(timeout=180) for p in procs]
+    for p in procs:
+        live.forget(p)
     codes = [p.returncode for p in procs]
     assert codes == [0] * 8, (codes, [o[1] for o in outs])
     docs = [json.loads(o[0]) for o in outs]
@@ -356,10 +374,27 @@ def test_many_simultaneous_reconciles_run_one_pass_at_a_time(live: rt.Live) -> N
 # -- the state root of a dry run and of an unusable run ------------------------------------------
 
 
-def test_the_store_of_this_suite_is_private(live: rt.Live) -> None:
-    """The guard of the file: every state used above lives under the suite's private tree."""
-    assert str(live.state_root).startswith(str(live.root))
-    assert default_state_root() != live.state_root
+def test_the_environment_of_this_suite_is_private(tmp_path: Path) -> None:
+    """A fresh ``make_live`` points HOME and every XDG directory under its own tree, not the real home."""
+    reason = rt.skip_reason()
+    if reason is not None:
+        pytest.skip(reason)
+    mine = rt.make_live(tmp_path / "priv")
+    try:
+        real = rt.real_home().resolve()
+        for name in (
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+        ):
+            path = Path(mine.env[name]).resolve()
+            assert path.is_relative_to(mine.root.resolve()), (name, path)
+            assert not path.is_relative_to(real), (name, path)
+        assert mine.state_root.resolve().is_relative_to(mine.root.resolve())
+    finally:
+        rt.wipe_root(mine.root)
 
 
 def test_real_forgectl_show_of_the_fixture_validates(live: rt.Live) -> None:
