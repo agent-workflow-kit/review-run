@@ -1,6 +1,7 @@
 """A finalizer that stops renewing loses the run's lease after 5 minutes (issue #31).
 
-The store reads an injected clock (``install_store_clock``): nothing sleeps. The "holder" is this
+No test sleeps for a fixed time: the injected clock (``install_store_clock``) drives expiry, and the
+keeper test polls for at most 10 s per condition and stops its thread in a ``finally``. The "holder" is this
 live process, so the liveness rule does not free the lease early; only the expiry does. Another
 finalizer (``show``/``wait``'s ``finalize_agent``, or ``reconcile``) does not wait for the lease,
 changes nothing before 5 minutes without renewal and takes over after; the stale holder then

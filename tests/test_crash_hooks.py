@@ -160,7 +160,11 @@ def test_an_event_delivered_whose_audit_record_is_pending_is_audited_not_run_aga
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The hook ran and was marked, the audit append of the transition had failed: the next
-    pass appends the record (once) and never delivers the event again."""
+    pass appends the record (once) and never delivers the event again.
+
+    Two redundant delivered guards back this (the filter in ``deliver_pending`` and the re-check
+    in ``_deliver_event``); the test pins the pair and cannot tell them apart: removing either one
+    alone stays green."""
     done = DoneWorld(world)
     run = world.run(no_wait=True, flag_hooks=done.flag_hooks)
     assert run.agent_id is not None
@@ -176,7 +180,7 @@ def test_an_event_delivered_whose_audit_record_is_pending_is_audited_not_run_aga
         (event,) = events_of(world.root, run.run_id)
         assert (event["delivered"], event["audit_pending"]) == (1, 1)
         # while the audit file stays unwritable the event is still listed as pending: a pass that
-        # cannot flush it must not run its hook again (the delivered guards of the outbox)
+        # cannot flush it must not run its hook again (the pair of delivered guards of the outbox, not each one alone)
         for _ in range(2):
             with Store.open(world.root) as store, pytest.raises(OSError):
                 hooks.deliver_pending(
