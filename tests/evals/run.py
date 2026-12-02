@@ -391,6 +391,7 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stdout.write(f"CLEANUP PROBLEM: {exc}\n")
         else:
             rt.wipe_root(root)
+        shutil.rmtree(root, ignore_errors=True)  # the empty temporary directory itself
     code = finish(args.out, load_results(args.out), not args.no_check, args.thresholds)
     return 3 if aborted else code
 
