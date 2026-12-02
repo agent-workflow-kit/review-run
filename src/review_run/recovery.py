@@ -568,7 +568,13 @@ class _Recovery:
             return None
         if len(found) != 1:
             return unknown
-        one = found[0]
+        return self._plan_known(run, found[0])
+
+    @staticmethod
+    def _plan_known(run: Run, one: _Found) -> _Plan:
+        """The plan for the one agent a run owns and ``show`` confirmed (``_confirmed``): a parked
+        agent that never started a session ends the run ``runner_lost`` and is torn down, any
+        other is adopted (stored, then finalized or waited for like a stored agent)."""
         if one.sessionless and one.verdict == "owned":
             # a parked agent that never started a session has no run to finalize: stored (so that
             # the teardown is the stored agent's), then the run ends and the agent is torn down
@@ -594,8 +600,13 @@ class _Recovery:
                 _Plan(failed, {"disposition": disposition}) if disposition.kind == "fail" else None
             )
         csession = found.csession_id if found.envelope is None else None
-        verdict = lc.check_parked(
-            agent_id, run_id=run.run_id, pr=run.pr, repo=run.repo, csession_id=csession
+        verdict, doc = lc.show_parked(
+            agent_id,
+            run_id=run.run_id,
+            pr=run.pr,
+            repo=run.repo,
+            csession_id=csession,
+            no_liveness=self.dry,  # a dry run records nothing, in agent-spawn either
         )
         if verdict == "failed":
             raise _lower_failed("failed")
@@ -603,6 +614,16 @@ class _Recovery:
             gone = Repair("agent_gone", run.run_id, {"state": "failed", "reason": "agent_gone"})
             return _Plan(gone, {"gone": verdict, "agent_id": agent_id})
         if disposition.kind == "fail":
+            # A run never ends with its agent live, and a launch the runner's own signal cut short
+            # (``details.cause: interrupted``, #138) did not fail: it is recovered like a launch
+            # with no launch.json, from what ``show`` says of the agent the launcher named.
+            interrupted = found.envelope is not None and found.envelope.cause == "interrupted"
+            if (verdict == "live" or interrupted) and doc is not None:
+                confirmed = _confirmed(_Found(agent_id, None), verdict, doc)
+                if confirmed is not None:
+                    return self._plan_known(run, confirmed)
+                if verdict == "live":
+                    return None  # unreadable: left running, tried again
             return _Plan(failed, {"disposition": disposition})
         awaited = found.run_number if found.final else found.agent_run
         if awaited is None:
