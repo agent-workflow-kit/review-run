@@ -372,9 +372,7 @@ def test_a_full_interactive_review_to_the_end(world: World) -> None:
         },
     )
     world.live.record_costs("interactive_full")
-    if result["rc"] != 0 and (
-        not answered_dialogs or any(marker in last_screen for marker in STUCK_MARKERS)
-    ):
+    if result["rc"] != 0 and any(marker in last_screen for marker in STUCK_MARKERS):
         pytest.skip(
             f"{DIALOGS_UNRECOGNISED}: ended rc {result['rc']} with a dialog on the screen "
             f"(answered: {answered_dialogs})"
