@@ -52,7 +52,13 @@ def live(tmp_path_factory: pytest.TempPathFactory) -> Iterator[rt.Live]:
 @pytest.fixture
 def lenv(live: rt.Live, monkeypatch: pytest.MonkeyPatch) -> rt.Live:
     """The product's in-process gateway runs the real siblings with the private environment."""
-    for name in ("PATH", "HOME", "GH_CONFIG_DIR", "LANG", *(k for k in live.env if k.startswith("XDG_"))):
+    for name in (
+        "PATH",
+        "HOME",
+        "GH_CONFIG_DIR",
+        "LANG",
+        *(k for k in live.env if k.startswith("XDG_")),
+    ):
         monkeypatch.setenv(name, live.env[name])
     monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
     return live
@@ -81,7 +87,9 @@ def test_wtctl_throwaway_lifecycle_matches_what_the_code_run_assumes(
 ) -> None:
     repo, sha = head
     run_id = "rr-nomodel1"
-    made = throwaway.create(repo, sha, run_id, "auto:live-test", ["d1"])  # real wtctl, product checks
+    made = throwaway.create(
+        repo, sha, run_id, "auto:live-test", ["d1"]
+    )  # real wtctl, product checks
     try:
         assert made.path.endswith("/" + made.id)  # item 1: path == base_dir/id, checked by create()
         info = os.lstat(made.path)
@@ -106,7 +114,9 @@ def test_wtctl_throwaway_lifecycle_matches_what_the_code_run_assumes(
         throwaway.remove_all_ours(run_id, "auto:live-test", [])
 
 
-def test_two_simultaneous_creates_on_one_repo_are_safe(lenv: rt.Live, head: tuple[str, str]) -> None:
+def test_two_simultaneous_creates_on_one_repo_are_safe(
+    lenv: rt.Live, head: tuple[str, str]
+) -> None:
     """Item 10: concurrent ``create --throwaway`` calls with different run labels."""
     repo, sha = head
     results: dict[str, Any] = {}
@@ -131,7 +141,9 @@ def test_two_simultaneous_creates_on_one_repo_are_safe(lenv: rt.Live, head: tupl
     finally:
         for i in ids:
             throwaway.remove_all_ours(i, "auto:live-test", [])
-    assert all(not Path(r.path).exists() for r in results.values() if isinstance(r, throwaway.Throwaway))
+    assert all(
+        not Path(r.path).exists() for r in results.values() if isinstance(r, throwaway.Throwaway)
+    )
 
 
 def test_an_unknown_ref_leaves_nothing_behind(lenv: rt.Live, head: tuple[str, str]) -> None:
@@ -201,7 +213,12 @@ def draft_bytes(total: int) -> bytes:
             "schema_version": 1,
             "draft_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
             "pr": "github.com/o/r#1",
-            "anchor": {"head_sha": "a" * 40, "base_ref": "main", "base_sha": None, "merge_base_sha": None},
+            "anchor": {
+                "head_sha": "a" * 40,
+                "base_ref": "main",
+                "base_sha": None,
+                "merge_base_sha": None,
+            },
             "event": "comment",
             "body": "b",
             "findings": findings,
@@ -211,10 +228,19 @@ def draft_bytes(total: int) -> bytes:
     n = 0
     while len(encode()) < total - 70000:
         findings.append(
-            {"id": f"f{n}", "path": "a.py", "line": None, "severity": "info", "title": "t", "body": "x" * 65536}
+            {
+                "id": f"f{n}",
+                "path": "a.py",
+                "line": None,
+                "severity": "info",
+                "title": "t",
+                "body": "x" * 65536,
+            }
         )
         n += 1
-    findings.append({"id": f"f{n}", "path": "a.py", "line": None, "severity": "info", "title": "t", "body": ""})
+    findings.append(
+        {"id": f"f{n}", "path": "a.py", "line": None, "severity": "info", "title": "t", "body": ""}
+    )
     gap = total - len(encode())
     assert 0 <= gap <= 65536, gap
     findings[-1]["body"] = "x" * gap
@@ -232,20 +258,26 @@ def draft_bytes(total: int) -> bytes:
         ("one byte over 16 MiB", LIMIT + 1, False),
     ],
 )
-def test_real_draft_check_at_the_size_bounds(live: rt.Live, label: str, total: int, valid: bool) -> None:
+def test_real_draft_check_at_the_size_bounds(
+    live: rt.Live, label: str, total: int, valid: bool
+) -> None:
     done = live.tool("pr-comment", "draft", "check", "-", "--json", stdin=draft_bytes(total))
     out = json.loads(done.stdout)
     print(label, "->", done.returncode, out["valid"], out["errors"][:1])
     assert (done.returncode, out["valid"]) == ((0, True) if valid else (2, False))
     if not valid:
-        assert out["errors"] == [{"pointer": "", "message": "draft is larger than 16 MiB", "kind": None}]
+        assert out["errors"] == [
+            {"pointer": "", "message": "draft is larger than 16 MiB", "kind": None}
+        ]
 
 
 def test_body_at_the_64_kib_edge(live: rt.Live) -> None:
     for size, valid in ((65536, True), (65537, False)):
         doc = json.loads(draft_bytes(1000))
         doc["body"] = "y" * size
-        done = live.tool("pr-comment", "draft", "check", "-", "--json", stdin=json.dumps(doc).encode())
+        done = live.tool(
+            "pr-comment", "draft", "check", "-", "--json", stdin=json.dumps(doc).encode()
+        )
         assert (done.returncode == 0) is valid, (size, done.stdout[:200])
 
 
@@ -283,12 +315,16 @@ def reconcile_doc(live: rt.Live) -> dict[str, Any]:
     return done.doc
 
 
-def test_a_live_holder_keeps_the_lease_a_stalled_one_too_and_a_dead_one_loses_it(live: rt.Live) -> None:
+def test_a_live_holder_keeps_the_lease_a_stalled_one_too_and_a_dead_one_loses_it(
+    live: rt.Live,
+) -> None:
     assert reconcile_doc(live)["already_running"] is False  # creates the store; nothing held
     holder = start_holder(live)
     try:
         assert reconcile_doc(live)["already_running"] is True  # a live holder in another process
-        holder.send_signal(signal.SIGSTOP)  # a stalled holder: alive, not renewing (the pid just started)
+        holder.send_signal(
+            signal.SIGSTOP
+        )  # a stalled holder: alive, not renewing (the pid just started)
         time.sleep(1)
         assert reconcile_doc(live)["already_running"] is True  # until the TTL (300 s) it is kept
         holder.send_signal(signal.SIGCONT)
@@ -312,7 +348,9 @@ def test_many_simultaneous_reconciles_run_one_pass_at_a_time(live: rt.Live) -> N
     assert any(d["already_running"] is False for d in docs)  # somebody always ran
     with sqlite3.connect(f"file:{live.state_root / 'state.db'}?mode=ro", uri=True) as db:
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        assert db.execute("SELECT COUNT(*) FROM leases WHERE name='reconcile'").fetchone() == (0,)  # released
+        assert db.execute("SELECT COUNT(*) FROM leases WHERE name='reconcile'").fetchone() == (
+            0,
+        )  # released
 
 
 # -- the state root of a dry run and of an unusable run ------------------------------------------

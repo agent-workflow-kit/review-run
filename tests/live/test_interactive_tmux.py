@@ -55,7 +55,9 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
     if shutil.which("termctl") is None:
         pytest.skip("termctl is not on PATH (install it into the live tools directory)")
     live = rt.make_live(tmp_path_factory.mktemp("rr-live-ia"))
-    tmux_dir = Path(tempfile.mkdtemp(prefix="rrt"))  # short: a unix socket path is at most ~100 bytes
+    tmux_dir = Path(
+        tempfile.mkdtemp(prefix="rrt")
+    )  # short: a unix socket path is at most ~100 bytes
     tmux_dir.chmod(0o700)
     socket = tmux_dir / f"tmux-{os.getuid()}" / "default"
     live.env["TMUX_TMPDIR"] = str(tmux_dir)
@@ -71,7 +73,9 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
             env=live.env, capture_output=True, text=True, timeout=60, check=False,
         )  # fmt: skip
         assert probe.returncode == 0, probe.stdout + probe.stderr
-        assert json.loads(probe.stdout)["socket_path"] == str(socket), "termctl would use another tmux server"
+        assert json.loads(probe.stdout)["socket_path"] == str(socket), (
+            "termctl would use another tmux server"
+        )
         yield World(live, tmux, tmux_dir)
     finally:
         try:
@@ -111,6 +115,20 @@ def answer_dialogs(w: World, target: str, stop_at: str | None = None) -> list[st
             time.sleep(0.3)
             w.tmux.send("Enter", name=target)
             answered.append("trust_folder")
+        elif "Enter to confirm" in screen and "❯ No, exit" in screen and "Yes, " in screen:
+            w.tmux.send(
+                "Down", name=target
+            )  # any other "No, exit / Yes, ..." dialog (plugin or settings approval)
+            time.sleep(0.3)
+            w.tmux.send("Enter", name=target)
+            answered.append(
+                "approve_"
+                + next(
+                    ln.strip().split(",")[1].strip()[:20]
+                    for ln in screen.split("\n")
+                    if "Yes," in ln
+                )
+            )
         else:
             if answered and time.monotonic() - quiet_since > 6:
                 return answered
@@ -155,46 +173,69 @@ def agent_view(w: World, agent_id: str | None) -> dict[str, Any]:
     except ValueError:
         return {"rc": done.returncode}
     agent = doc.get("agent", doc)
-    return {k: agent.get(k) for k in ("status", "needs_attention", "park_reason", "mode", "placement")}
+    return {
+        k: agent.get(k) for k in ("status", "needs_attention", "park_reason", "mode", "placement")
+    }
 
 
 def test_window_closed_at_the_trust_dialog_ends_killed_exit_15(world: World) -> None:
-    proc = world.live.start("run", "--json", "--mode", "interactive", "--model", rt.MODEL, world.live.pr)
+    proc = world.live.start(
+        "run", "--json", "--mode", "interactive", "--model", rt.MODEL, world.live.pr
+    )
     target = wait_window(world, proc)
-    answer_dialogs(world, target, stop_at="Yes, I trust this folder")  # theme and security note only
-    note("window_screen_before_close", {"has_trust_dialog": "trust this folder" in world.tmux.capture(target)})
+    answer_dialogs(
+        world, target, stop_at="Yes, I trust this folder"
+    )  # theme and security note only
+    note(
+        "window_screen_before_close",
+        {"has_trust_dialog": "trust this folder" in world.tmux.capture(target)},
+    )
     world.tmux.tmux("kill-window", "-t", target)
     result = finish(world, proc)
     doc = result["doc"]
-    note("window_close", {"rc": result["rc"], **run_fields(doc), "agent": agent_view(world, doc.get("agent_id"))})
+    note(
+        "window_close",
+        {"rc": result["rc"], **run_fields(doc), "agent": agent_view(world, doc.get("agent_id"))},
+    )
     assert result["rc"] == 15, result
     assert (doc["state"], doc["reason"], doc["mode"]) == ("failed", "killed", "interactive")
     assert json.loads(world.live.tool("agent-spawn", "list", "--json").stdout)["agents"] == []
 
 
 def test_user_quits_at_the_trust_dialog_ends_unreported_exit_14(world: World) -> None:
-    proc = world.live.start("run", "--json", "--mode", "interactive", "--model", rt.MODEL, world.live.pr)
+    proc = world.live.start(
+        "run", "--json", "--mode", "interactive", "--model", rt.MODEL, world.live.pr
+    )
     target = wait_window(world, proc)
     answer_dialogs(world, target, stop_at="Yes, I trust this folder")
     world.tmux.wait_for("Yes, I trust this folder", name=target)
-    world.tmux.send("Enter", name=target)  # the default choice is "No, exit": claude quits, no report
+    world.tmux.send(
+        "Enter", name=target
+    )  # the default choice is "No, exit": claude quits, no report
     result = finish(world, proc)
     doc = result["doc"]
-    note("user_quit", {"rc": result["rc"], **run_fields(doc), "agent": agent_view(world, doc.get("agent_id"))})
+    note(
+        "user_quit",
+        {"rc": result["rc"], **run_fields(doc), "agent": agent_view(world, doc.get("agent_id"))},
+    )
     assert result["rc"] == 14, result
     assert (doc["state"], doc["reason"]) == ("failed", "unreported")
     assert json.loads(world.live.tool("agent-spawn", "list", "--json").stdout)["agents"] == []
 
 
 def start_review(world: World) -> tuple[Any, str]:
-    proc = world.live.start("run", "--json", "--mode", "interactive", "--model", rt.MODEL, world.live.pr)
+    proc = world.live.start(
+        "run", "--json", "--mode", "interactive", "--model", rt.MODEL, world.live.pr
+    )
     target = wait_window(world, proc)
     answered = answer_dialogs(world, target)
     note("dialogs_answered", answered)
     return proc, target
 
 
-def watch_until(world: World, proc: Any, target: str, seconds: float, stop: Callable[[str], bool]) -> str:
+def watch_until(
+    world: World, proc: Any, target: str, seconds: float, stop: Callable[[str], bool]
+) -> str:
     end = time.monotonic() + seconds
     screen = ""
     while time.monotonic() < end and proc.poll() is None:
@@ -210,14 +251,19 @@ def watch_until(world: World, proc: Any, target: str, seconds: float, stop: Call
 
 def test_window_closed_while_the_session_works_ends_killed_exit_15(world: World) -> None:
     proc, target = start_review(world)
-    screen = watch_until(world, proc, target, 180, lambda s: "esc to interrupt" in s or "Skill(" in s or "Read(" in s)
+    screen = watch_until(
+        world, proc, target, 180, lambda s: "esc to interrupt" in s or "Skill(" in s or "Read(" in s
+    )
     note("mid_run_screen_tail", [line for line in screen.split("\n") if line.strip()][-6:])
     if proc.poll() is not None:
         pytest.skip("the run ended before the window could be closed mid-work")
     world.tmux.tmux("kill-window", "-t", target)
     result = finish(world, proc)
     doc = result["doc"]
-    note("window_close_mid_run", {"rc": result["rc"], **run_fields(doc), "agent": agent_view(world, doc.get("agent_id"))})
+    note(
+        "window_close_mid_run",
+        {"rc": result["rc"], **run_fields(doc), "agent": agent_view(world, doc.get("agent_id"))},
+    )
     world.live.record_costs("interactive_close")
     assert result["rc"] == 15, result
     assert (doc["state"], doc["reason"]) == ("failed", "killed")
@@ -244,7 +290,17 @@ def test_a_full_interactive_review_to_the_end(world: World) -> None:
         world.tmux.tmux("kill-window", "-t", target)
     result = finish(world, proc)
     doc = result["doc"]
-    note("interactive_full", {"rc": result["rc"], "seconds": elapsed, "extra_answers": answered_more, **run_fields(doc), "agent": agent_view(world, doc.get("agent_id")), "window_left": windows(world)})
+    note(
+        "interactive_full",
+        {
+            "rc": result["rc"],
+            "seconds": elapsed,
+            "extra_answers": answered_more,
+            **run_fields(doc),
+            "agent": agent_view(world, doc.get("agent_id")),
+            "window_left": windows(world),
+        },
+    )
     world.live.record_costs("interactive_full")
     assert result["rc"] in (0, 13, 14, 15), result  # recorded, not promised: see docs/live-tests.md
     if result["rc"] == 0:

@@ -1,7 +1,8 @@
 """A headless terminal for the live suites: a private tmux server driven with ``send-keys`` and
 ``capture-pane`` (issues #42, #49 and #39).
 
-Isolation: every tmux call names its own socket (``-L <name>``) under a private ``TMUX_TMPDIR``, uses
+Isolation: every tmux call names its own socket (``-L <name>``) under a private
+``TMUX_TMPDIR``, uses
 ``-f /dev/null`` (no user configuration) and gets only the HOME and XDG variables of the test. The
 server is ended with ``kill-server`` on that same private socket, never by name or pattern, and
 the socket directory is under the test's temporary directory. Nothing here touches the user's own

@@ -15,8 +15,6 @@ import os
 import shutil
 import signal
 import sqlite3
-import subprocess
-import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -99,14 +97,26 @@ def test_no_tmux_envelope_for_interactive_mode(live: rt.Live, tmp_path: Path) ->
     """PATH without any tmux: ``run --mode interactive`` ends exit 12 ``no_tmux`` with nothing allocated."""
     bin_dir = tmp_path / "notmux-bin"
     bin_dir.mkdir()
-    for name in ("forgectl", "pr-comment", "agent-spawn", "claude-session", "wtctl", "termctl", "claude", "git", "gh"):
+    for name in (
+        "forgectl",
+        "pr-comment",
+        "agent-spawn",
+        "claude-session",
+        "wtctl",
+        "termctl",
+        "claude",
+        "git",
+        "gh",
+    ):
         found = shutil.which(name)
         if found:
             (bin_dir / name).symlink_to(found)
     py = Path(os.path.realpath(shutil.which("python3") or "/usr/bin/python3"))
     (bin_dir / "python3").symlink_to(py)
     env = {**live.env, "PATH": f"{bin_dir}:/usr/lib/no-such-dir"}
-    proc = live.start("run", "--json", "--mode", "interactive", "--model", rt.MODEL, live.pr, env=env)
+    proc = live.start(
+        "run", "--json", "--mode", "interactive", "--model", rt.MODEL, live.pr, env=env
+    )
     out, err = proc.communicate(timeout=300)
     cli = rt.Cli(["run"], proc.pid, proc.returncode, out, err)
     doc = envelope(cli)
@@ -128,8 +138,16 @@ def test_schema_newer_envelope(live: rt.Live) -> None:
     try:
         results: dict[str, Any] = {}
         dry = live.cli("run", "--json", "--dry-run", live.pr)
-        results["run_dry_run"] = {"rc": dry.rc, "would_exit": dry.doc.get("would_exit") if dry.rc == 0 else None}
-        for argv in (("list", "--json"), ("run", "--json", "--model", rt.MODEL, live.pr), ("reconcile", "--json"), ("show", "--json", "rr-aaaaaaaa")):
+        results["run_dry_run"] = {
+            "rc": dry.rc,
+            "would_exit": dry.doc.get("would_exit") if dry.rc == 0 else None,
+        }
+        for argv in (
+            ("list", "--json"),
+            ("run", "--json", "--model", rt.MODEL, live.pr),
+            ("reconcile", "--json"),
+            ("show", "--json", "rr-aaaaaaaa"),
+        ):
             cli = live.cli(*argv)
             results[argv[0]] = {"rc": cli.rc, "envelope": envelope(cli)}
             assert cli.rc == 12, (argv, cli.rc, cli.out, cli.err)
@@ -167,13 +185,32 @@ def test_cancel_of_a_run_whose_runner_was_killed_early(live: rt.Live) -> None:
     proc.communicate(timeout=60)
     cli = live.cli("cancel", "--json", run_id, timeout=400)
     doc = envelope(cli)
-    note("cancel_runner_killed_early", {"rc": cli.rc, "agent_id_when_killed": seen_agent, "action": doc.get("action"), "changed": doc.get("changed"), "error": doc.get("error")})
+    note(
+        "cancel_runner_killed_early",
+        {
+            "rc": cli.rc,
+            "agent_id_when_killed": seen_agent,
+            "action": doc.get("action"),
+            "changed": doc.get("changed"),
+            "error": doc.get("error"),
+        },
+    )
     assert cli.rc in (0, 143), (cli.rc, cli.out, cli.err)
     final = state_of(live, run_id)
-    note("cancel_runner_killed_early_state", {k: final.get(k) for k in ("state", "reason", "exit_code", "teardown")})
+    note(
+        "cancel_runner_killed_early_state",
+        {k: final.get(k) for k in ("state", "reason", "exit_code", "teardown")},
+    )
     assert final["state"] in ("failed", "done")
     again = live.cli("cancel", "--json", run_id, timeout=180)
-    note("cancel_terminal", {"rc": again.rc, "action": envelope(again).get("action"), "changed": envelope(again).get("changed")})
+    note(
+        "cancel_terminal",
+        {
+            "rc": again.rc,
+            "action": envelope(again).get("action"),
+            "changed": envelope(again).get("changed"),
+        },
+    )
     assert again.rc == 0 and envelope(again)["changed"] is False
     unknown = live.cli("cancel", "--json", "rr-zzzzzzzz", timeout=60)
     note("cancel_unknown", {"rc": unknown.rc, "doc": envelope(unknown)})
@@ -195,17 +232,39 @@ def test_escalated_run_then_plugin_changed_on_resume_and_cancel_of_it(live: rt.L
     config = write_private(
         live.root / "env.yaml", f"guidelines_file: {guidelines}\nplugin_dirs:\n  - {plugin}\n"
     )
-    first = live.run("--config", str(config), "--skill", "live-extra:extra-review", "--label", "b=2", "--label", "a=1", "--label", "a=1")
+    first = live.run(
+        "--config",
+        str(config),
+        "--skill",
+        "live-extra:extra-review",
+        "--label",
+        "b=2",
+        "--label",
+        "a=1",
+        "--label",
+        "a=1",
+    )
     assert first.rc == 13, (first.rc, first.out, first.err)
     doc = first.doc
     validate_against("cli/run.json", doc)
     live.record_costs("env_escalated")
-    note("escalated_run", {k: doc.get(k) for k in ("state", "reason", "exit_code", "phase", "labels", "mode", "agent_id")})
+    note(
+        "escalated_run",
+        {
+            k: doc.get(k)
+            for k in ("state", "reason", "exit_code", "phase", "labels", "mode", "agent_id")
+        },
+    )
     ESC.update(run_id=doc["run_id"], config=str(config), plugin=str(plugin))
 
     shown = live.cli("show", "--json", doc["run_id"])  # a refreshing show of an escalated run
-    note("show_escalated", {"rc": shown.rc, "state": shown.doc.get("state"), "reason": shown.doc.get("reason")})
-    assert shown.rc == 0 and shown.doc["state"] == "escalated"  # show prints the run; 13 is only for run/resume
+    note(
+        "show_escalated",
+        {"rc": shown.rc, "state": shown.doc.get("state"), "reason": shown.doc.get("reason")},
+    )
+    assert (
+        shown.rc == 0 and shown.doc["state"] == "escalated"
+    )  # show prints the run; 13 is only for run/resume
     nodraft = live.cli("show", "--draft", "--json", doc["run_id"])
     note("show_draft_escalated", {"rc": nodraft.rc, "doc": envelope(nodraft)})
 
@@ -229,7 +288,10 @@ def test_cancel_of_an_escalated_run(live: rt.Live) -> None:
     note("cancel_escalated", {"rc": cli.rc, "doc": envelope(cli)})
     assert cli.rc in (0, 143), (cli.rc, cli.out, cli.err)
     final = state_of(live, ESC["run_id"])
-    note("cancel_escalated_state", {k: final.get(k) for k in ("state", "reason", "exit_code", "teardown")})
+    note(
+        "cancel_escalated_state",
+        {k: final.get(k) for k in ("state", "reason", "exit_code", "teardown")},
+    )
     assert final["state"] == "failed" and final["reason"] == "canceled"
     assert json.loads(live.tool("agent-spawn", "list", "--json").stdout)["agents"] == []
     live.record_costs("env_escalated")
@@ -254,7 +316,21 @@ def test_no_wait_object_and_cancel_of_a_live_agent(live: rt.Live) -> None:
     assert cli.rc == 0, (cli.rc, cli.out, cli.err)
     doc = cli.doc
     validate_against("cli/run.json", doc)
-    keys = ("run_id", "state", "phase", "exit_code", "agent_id", "csession_id", "head_sha", "anchor", "labels", "pr", "repo", "mode", "skill")
+    keys = (
+        "run_id",
+        "state",
+        "phase",
+        "exit_code",
+        "agent_id",
+        "csession_id",
+        "head_sha",
+        "anchor",
+        "labels",
+        "pr",
+        "repo",
+        "mode",
+        "skill",
+    )
     note("no_wait_object", {k: doc.get(k) for k in keys})
     assert doc["state"] == "running" and doc["agent_id"]
     nodraft = live.cli("show", "--draft", "--json", doc["run_id"])
@@ -268,7 +344,9 @@ def test_no_wait_object_and_cancel_of_a_live_agent(live: rt.Live) -> None:
     live.record_costs("env_nowait_cancel")
 
 
-@pytest.mark.parametrize(("sig", "expected"), [(signal.SIGTERM, 143), (signal.SIGINT, 130), (signal.SIGHUP, 130)])
+@pytest.mark.parametrize(
+    ("sig", "expected"), [(signal.SIGTERM, 143), (signal.SIGINT, 130), (signal.SIGHUP, 130)]
+)
 def test_signal_during_a_blocking_run(live: rt.Live, sig: signal.Signals, expected: int) -> None:
     proc = live.start("run", "--json", "--model", rt.MODEL, live.pr)
     run_id: str | None = None
@@ -287,7 +365,14 @@ def test_signal_during_a_blocking_run(live: rt.Live, sig: signal.Signals, expect
     final = state_of(live, run_id)
     note(
         f"signal_{sig.name}",
-        {"rc": proc.returncode, "stdout_bytes": len(out), "state": final.get("state"), "reason": final.get("reason"), "exit_code": final.get("exit_code"), "cancel_requested": final.get("cancel_requested_at") is not None},
+        {
+            "rc": proc.returncode,
+            "stdout_bytes": len(out),
+            "state": final.get("state"),
+            "reason": final.get("reason"),
+            "exit_code": final.get("exit_code"),
+            "cancel_requested": final.get("cancel_requested_at") is not None,
+        },
     )
     assert proc.returncode == expected, (proc.returncode, out, err)
     agents = json.loads(live.tool("agent-spawn", "list", "--json").stdout)["agents"]
@@ -298,5 +383,15 @@ def test_signal_during_a_blocking_run(live: rt.Live, sig: signal.Signals, expect
     else:  # SIGHUP after the launch only stops waiting: the run is finished by show/wait/reconcile
         assert final["state"] in ("running", "done", "failed")
         waited = live.cli("wait", "--json", run_id, timeout=600)
-        note("signal_SIGHUP_then_wait", {"rc": waited.rc, "state": waited.doc.get("state"), "reason": waited.doc.get("reason"), "exit_code": waited.doc.get("exit_code"), "failure": waited.doc.get("failure"), "envelope": envelope(waited) if waited.rc != 0 else None})
+        note(
+            "signal_SIGHUP_then_wait",
+            {
+                "rc": waited.rc,
+                "state": waited.doc.get("state"),
+                "reason": waited.doc.get("reason"),
+                "exit_code": waited.doc.get("exit_code"),
+                "failure": waited.doc.get("failure"),
+                "envelope": envelope(waited) if waited.rc != 0 else None,
+            },
+        )
     live.record_costs(f"env_signal_{sig.name}")

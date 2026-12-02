@@ -76,7 +76,9 @@ def tui_command(*args: str, env: str = "", codefile: Path | None = None) -> str:
     trap = "trap : INT; "  # the wrapper shell survives Ctrl-C; the child resets the trap on exec
     rest = " ".join(shlex.quote(a) for a in args)
     pidline = f"echo $$ > {shlex.quote(str(codefile))}; " if codefile else ""
-    return f"echo BEFORE; {trap}{pidline}{env} {py} -m review_run tui {rest}; echo EXIT=$?; sleep 120"
+    return (
+        f"echo BEFORE; {trap}{pidline}{env} {py} -m review_run tui {rest}; echo EXIT=$?; sleep 120"
+    )
 
 
 def run_exit(screen: str) -> str:
@@ -158,7 +160,9 @@ def test_resize_redraws_drops_columns_and_shows_too_small(term: Tmux) -> None:
     term.start(tui_command("--refresh", "0"), cols=100, rows=30)
     term.wait_for("topic=a-fairly-long-label-value")
     term.resize(40, 12)
-    narrow = term.wait_until(lambda s: "topic=a-fairly-long-label-value" not in s, what="a column dropped")
+    narrow = term.wait_until(
+        lambda s: "topic=a-fairly-long-label-value" not in s, what="a column dropped"
+    )
     assert "q quit" in narrow or "rr-" in narrow
     term.resize(15, 2)
     term.wait_for("terminal too")  # cut to the width with a "~" at 15 columns
@@ -212,7 +216,9 @@ def test_killing_the_window_ends_the_view_without_spinning(term: Tmux, tmp_path:
         assert b"review_run" in Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
         pytest.fail("the pane process is not running")
-    term.tmux("kill-session", "-t", "s")  # the terminal goes away: SIGHUP to the pane's process group
+    term.tmux(
+        "kill-session", "-t", "s"
+    )  # the terminal goes away: SIGHUP to the pane's process group
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and Path(f"/proc/{pid}").exists():
         time.sleep(0.1)
