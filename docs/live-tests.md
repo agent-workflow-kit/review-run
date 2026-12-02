@@ -33,6 +33,12 @@ The suite skips, saying why, when `bwrap` is missing, when `prlimit` is missing,
 | `tests/live/test_output.py` | output floods, a secret straddling the cap, the unsandboxed paths |
 | `tests/live/test_headless_cases.py` | more headless cases of #31 and #42 (below): needs-input then `resume`, the report-resume recovery, a second plugin's skill, partial coverage, the code run end to end, SIGKILL of the runner, deferred scheduling tools |
 | `tests/live/test_roundtrip_deny_probe.py` | how deny rules act on the tool list: `mcp__*` against the MCP resource tools, wildcard match, `ToolSearch` visibility (issue #127; billed, Claude login only) |
+| `tests/live/test_nomodel_cases.py` | cases that need no model: real wtctl throwaways, `draft check` at the size bounds, lease contention between real processes (second pass, below) |
+| `tests/live/test_tui_tmux.py`, `tests/live/tmux_driver.py` | `review-run tui` in a private tmux server |
+| `tests/live/test_interactive_tmux.py` | `run --mode interactive` with termctl and a private tmux server, an agent playing the human |
+| `tests/live/test_envelopes.py` | real envelopes and states asked for in review-watch#37 (billed, a few cents) |
+| `tests/live/test_pr_states.py` | a PR closed or merged during a review (throwaway branches in the fixture, never `main`) |
+| `tests/live/test_recovery_attempts.py` | the `--no-implicit-done` recovery of #2 (capped at USD 0.30) |
 
 ## Results
 
@@ -245,14 +251,114 @@ What the SIGKILL cases do not cover: the issue asks for a kill at each phase, ea
 
 A SIGKILL of pytest during this suite leaves its credential copy (the `gh` `hosts.yml` and the Claude login) in the pytest temp directory `rr-live-hc*`; delete it by hand (see the Isolation note above).
 
-**Not run, and why.**
+**Not run, and why.** (The second pass of 2026-12-02, below, ran several of these; this list is what remains after it.)
 
-- Fork pull request head: needs a fork of the private fixture repository owned by another account (a second login); not available.
-- Interactive mode and placement, window close, the tmux items of #39, the TUI on real terminals (#49): need a human at a terminal or tmux window.
-- macOS items (`/proc`-less runner liveness, Seatbelt, crontab prompts): need a Mac.
-- `cron install`/`uninstall` against the real crontab: never run from a probe (the crontab incident of 2026-11-28).
-- `label add|remove` and a post-run hook that talks to a real forge: would put a label or comment on a pull request; not done.
-- `show_facts` for a merged or closed pull request: needs a merged fixture pull request, and merging one is an outward effect on the fixture history.
-- Lease contention between real processes, the 120-minute backstop, and `agent-spawn stop` timings under load: need long or loaded runs; not attempted.
-- An escalated run answered by a human in tmux (`cancel` of it): needs a human.
-- 8 MiB or 16 MiB drafts, FIFO, hard-link or swapped-in artifacts: not a real-model case; covered by the unit tests with fakes only.
+- Fork pull request head: needs a pull request whose head repository differs from its base repository. That takes a fork of the private fixture repository (a second login, or an organization fork, which creates a repository): not done on purpose (no fork is ever made by the suite). `throwaway.create` with a ref that cannot be fetched ends `ref_unavailable` and leaves no record (observed below), which is the local half.
+- macOS items (`/proc`-less runner liveness, Seatbelt, crontab prompts, iTerm): need a Mac.
+- `cron install`/`uninstall`/`--dry-run` and any `crontab -l`: never run from a probe (the crontab incident of 2026-11-28). They stay untested live unless a fake `crontab` on `PATH` is enforced by an autouse guard, which would no longer be a live test.
+- `label add|remove` act on the run's own labels in the state store, not on a pull request label: nothing outward to test; the store-level behavior is unit tested. A post-run hook that talks to a real forge would put a comment or label on a pull request: not done.
+- The 120-minute backstop, `agent-spawn stop` timings under load, adoption after a killed launcher at several moments, FIFO, hard-link or swapped-in frozen artifacts against the real finalize, and a hostile `--previous` review: need long, loaded or billed runs; not attempted in the second pass.
+- `chattr +i`, bind mounts and another uid inside a run directory (`prune`): need root.
+- Latin-1 locale for the TUI: only the `C`, `POSIX` and `C.UTF-8` locales exist on this host.
+- A terminal that goes away without a SIGHUP (`nohup`, a closed ssh), bracketed paste, slow-link arrow keys and iTerm or WSL terminals for the TUI.
+- The interactive trust-dialog and approval prompts are answered by `send-keys`; an interactive `needs-input`/`blocked` run, `resume` into a new window, `agent-spawn resume --mode interactive` of a headless escalated run, and `--keep-on-exit failed` teardown of an unreported pane: not exercised.
+- Ubuntu 24.04 AppArmor, WSL, bubblewrap 0.10.0 and a kernel before 5.14: not available on this host.
+
+## Second pass (2026-12-02): no-model cases, TUI, interactive mode, envelopes, recovery
+
+Claude Code 2.1.334, forgectl 0.56.2, pr-comment 0.39.1, agent-spawn 0.38.3, claude-session 0.45.4, wtctl 1.2.2, termctl 0.25.1 (installed into the live tools directory like the others), tmux 3.5a (Homebrew), bubblewrap 0.13.1, Python 3.13, model `claude-haiku-5-5`, native Ubuntu 22.04 (kernel 5.15). Files: `tests/live/test_nomodel_cases.py`, `test_tui_tmux.py`, `test_envelopes.py`, `test_interactive_tmux.py`, `test_pr_states.py`, `test_recovery_attempts.py` and the helper `tmux_driver.py`. Everything runs on private HOME, XDG and `TMUX_TMPDIR` trees; credential copies are deleted at the end of each file.
+
+**Spend.** Counted from the session result files: recovery attempts $0.0847 (A $0.0053, B $0.0082, C four runs $0.0173, $0.0208, $0.0170, $0.0161), closed and merged pull request cases $0.0126, envelope cases (about nine headless sessions, several cancelled or killed before a result line) well under $0.10. Interactive sessions write no `result.json`, so their cost is not counted: three reached the model (two of them in the mid-run close and the full review), each a few cents or less on haiku. Total for the second pass: about $0.25, far below the $2.00 cap; the counted part is a lower bound.
+
+### Cases that need no model (`test_nomodel_cases.py`, 13 passed)
+
+| Case | Observed |
+|---|---|
+| wtctl throwaway lifecycle through the product's own `throwaway.create/find_ours/remove` (items 1, 2, 3, 5, 6, 12, 13 of the PR #94 note) | `path` is `<base_dir>/<id>` with a normalized `base_dir`; a plain 0700 directory of the invoking user whose realpath equals the path; the checkout holds the pinned ref; `list --throwaways` with both labels finds exactly the run's record, another run's label finds none; `remove` works with `--decision-id`; a removed record is not listed by default; a second `remove` is exit 10 (the product counts it as gone) |
+| three simultaneous `create --throwaway` calls on one repo (item 10) | all succeed, distinct ids and paths, each run finds only its own, all removed |
+| `create` with a ref that does not exist (item 11, local half) | `ref_unavailable`, `orphan_possible: false`, no record listed even with `--all` |
+| `wtctl create` killed with SIGKILL (its exact pid) 0.4 s in (items 7 to 9) | a `creating` record is left; the product's `remove_all_ours` cannot remove it (it returns "not gone" and names the id, so the code run records a leak, as designed); wtctl's own `reconcile --yes` settles it and the list is empty afterwards |
+| real `pr-comment draft check` at 8 MiB, 16 MiB minus one, exactly 16 MiB (compact JSON of 64 KiB-body file-level findings) | exit 0, `valid: true`; one byte over: exit 2, one error at pointer `""`: `draft is larger than 16 MiB` (the review-run cap of 8 MiB on the gateway's stdin is below it and unchanged) |
+| `body` of 65536 and 65537 characters | valid, then invalid |
+| a real second process holding the `reconcile` lease | `review-run reconcile` exits 0 with `already_running: true`; the same while the holder is stopped with SIGSTOP (alive, not renewing: the lease is kept until its TTL); after the holder is killed (PID and start time verifiably gone) the next `reconcile` takes over at once |
+| eight simultaneous `reconcile` processes on one state root | all exit 0, at least one pass ran, `PRAGMA integrity_check` is `ok`, the lease row is gone afterwards |
+
+Prune races that need no root (mode-000 directories) are covered by the unit tests, which use the real file system; the root-only ones are in the list above.
+
+### TUI in tmux (`test_tui_tmux.py`, 13 passed)
+
+A private tmux server (`tmux -L <random> -f /dev/null`, `TMUX_TMPDIR` under the test directory, ended by `kill-server` on that socket), the command run as `echo BEFORE; python -m review_run tui ...; echo EXIT=$?`, seeded runs through the store API.
+
+| Case | Observed |
+|---|---|
+| draw and quit | header `review-run  page 1  3 runs`, column header, one row per run with the `>` marker, footer `j/k move  enter open  n/p page  r refresh  q quit`; `alternate_on` is 1 while open and 0 after `q`; the shell's `BEFORE` line is hidden while open and back after; `EXIT=0` |
+| keys | `j`/`k` move the marker; `n`/`p` page (with `--page-size 2`, page 2 holds one run, `p` on page 1 does nothing); `g`/`G`; Enter, Right open the detail (`run detail`, the run id, state, `running`); Esc and `h` go back to the list (they do not quit); `r` refreshes; a lone Esc in the list quits with 0 |
+| Alt+key, F5, `z`, `?` | ignored (the Esc of `M-x` followed by `x` is not read as back); the view stays |
+| resize with `resize-window` | the label column drops at 40 columns; at 15x2 the line is `terminal too ~` (the message is cut to the width with a `~`); it redraws at 100x30; a resize with the detail open keeps it |
+| read-only | with `--refresh 1s` over several refreshes, a detail view and every key: the store snapshot (database, directory entries) is identical and no `-wal`, `-shm`, audit or log file appears |
+| Ctrl-C through the controlling tty (`send-keys C-c`) | exit 130, alternate screen left, `BEFORE` visible again |
+| SIGTERM to the exact pid | exit 143, terminal restored |
+| the pane's session killed (tmux sends SIGHUP) | the process is gone within 10 s (it does not spin); its exit code is not observable once the pane is gone |
+| rows whose skill is not plain text (an ESC sequence, a bidi control, wide and combining characters) | the row cannot be read: the view skips it and the footer says `1 unreadable run(s) skipped`; nothing of it reaches the screen, and the OSC title in it is not applied (`pane_title` unchanged). Labels, PR and repo are grammar-checked ASCII, so wide characters cannot reach the display through valid rows at all |
+| locales `C`, `POSIX`, `C.UTF-8` | list and detail draw in each, every line within 100 columns |
+| no store | exit 23 with `unavailable` on the screen; no `state.db` is created |
+
+### Interactive mode in tmux (`test_interactive_tmux.py`, 4 passed)
+
+termctl starts the window in a private tmux server: the test sets `TMUX_TMPDIR` to a fresh 0700 directory and `TERMCTL_SOCKET` to an absolute socket path in it, and refuses to run unless `termctl open --dry-run` names that socket (an unset or unusable `TMUX_TMPDIR` makes termctl fall back to `/tmp/tmux-<uid>/default`, the user's own server; it was seen to do so in a dry run only). The human is played with `send-keys`. On a fresh private HOME Claude Code shows, in order: the theme choice (Enter), a security note (Enter), the folder trust dialog (the default is `No, exit`: Down, Enter) and two `Yes, add it` approval dialogs (Down, Enter); a HOME that has seen them shows only the trust and the two approvals.
+
+| Case | Expected (from the #39 note) | Observed | Cost |
+|---|---|---|---|
+| window closed (`tmux kill-window`) at the trust dialog | `failed`/`killed`, exit 15 | exit 15, state `failed`, reason `killed`, mode `interactive`; agent `torn_down`, `park_reason: killed`, `needs_attention` null, placement `window`; teardown `done`; no agent left | $0 |
+| user quits at the trust dialog (`No, exit`) | `failed`/`unreported`, exit 14 | exit 14, `unreported`; agent `park_reason: unreported`; teardown `done` | $0 |
+| window closed while the model is thinking | `killed`, exit 15 | exit 15, `killed`; agent `park_reason: killed`; no agent left | a few cents (not counted) |
+| a full interactive review | `done`, `skill_unchecked`, `tools_unchecked`; does the window auto-exit? | exit 0 `done` 20 s after the dialogs, warnings `skill_unchecked` and `tools_unchecked`, `agent.park_reason: done`; the window closed by itself (`auto_exit`), none left, no permission prompt was needed (`dontAsk`: a Bash call was denied, the model used Read instead) | a few cents (not counted) |
+
+### Real envelopes and states (`test_envelopes.py`, answers to review-watch#37)
+
+| Question | Observed |
+|---|---|
+| `--version` | `review-run 0.33.6` |
+| PR forms | a URL, an upper-case host, an upper-case owner and `host/owner/repo#N` all give the same canonical `pr` (`github.com/<owner>/<repo>#N`) |
+| `no_tmux` | `run --mode interactive` with a `PATH` that has no tmux: exit 12, `{"error": {"code": "failed", "reason": "no_tmux", "tool": "termctl", "lower_code": "tmux_missing", "message": ...}}`; nothing allocated (`agent-spawn list` empty). With a private `TMUX_TMPDIR` that termctl refuses (group-writable) the `lower_code` is `server_unavailable` |
+| `schema_newer` | with `schema_version` 999 in `state.db`: `list`, `show`, `reconcile` and `run` exit 12 `{"error": {"code": "failed", "reason": "schema_newer", "details": {"found": 999, "known": 3}}}`; `list --read-only` exits 23 `{"code": "unavailable", "reason": "store_newer", "details": {"found": 999, "known": 3}}`. `run --dry-run` exits 0 with `would_exit: 0` (filed as #137) |
+| `plugin_changed` | an escalated run of `--skill live-extra:extra-review`; after a byte appended to that plugin's SKILL.md, `resume` exits 12 `{"error": {"code": "failed", "reason": "plugin_changed", "message": "the plugin directories changed since the run was created"}}`, no `tool`, and the run stays `escalated`/`needs_input`. A change to a plugin directory that was not passed (only listed in `plugin_dirs`) is not seen: the hash covers the passed directories |
+| `run --no-wait --json` | exit 0, `state: running`, `phase: session`, `exit_code: null`, `agent_id` and `csession_id` set, `anchor` (`base_ref`, `base_sha`, `head_sha`, `merge_base_sha`) set, `head_sha`, labels as given in order with duplicates kept (`["z=1","a=1","a=1"]`) |
+| `show` of an escalated run | exit 0 (the run's 13 is `run`'s and `resume`'s exit code, not `show`'s) |
+| `show --draft` without a stored draft | exit 10 `not_found`, `details.run_id`, message `the run has no stored draft` (running, escalated and killed runs alike) |
+| `cancel` of a live agent (`run --no-wait`) | exit 0, `{action: "stop", changed: true, run: ...}`; the run is `failed`/`canceled`, exit_code 143, teardown `done`, no agent left |
+| `cancel` of an escalated run | exit 0, `action: "none"`, `changed: true`; the run is `failed`/`canceled`, 143, teardown `done`, no agent left |
+| `cancel` of a run whose runner was SIGKILLed before the agent existed | exit 0, `action: "none"`, `changed: false`: the refresh inside `cancel` had already ended the run `failed`/`runner_lost` (exit_code 12); a second `cancel` exit 0 `changed: false`; an unknown id exit 10 `not_found` (`no such run`) |
+| SIGTERM / SIGINT during a blocking `run` after the launch | exit 143 / 130, one run object on stdout, the run `failed`/`canceled` with `cancel_requested_at` set and exit_code 143 / 130, no agent left |
+| SIGHUP during a blocking `run` after the launch | exit 130, nothing on stdout, the run stays `running` with no cancellation recorded and one agent still live; a later `wait` ended it `failed`/`launch_failed` (exit 12, `failure.tool` `agent-spawn`, `lower_code` `launch_failed`), teardown `done` |
+| stderr in `--json` mode | the one-line human message (`review-run: failed: ...`) is also printed on stderr next to the JSON envelope on stdout |
+
+Not observed: `retry_after` placement in a retryable `lower_failed` (needs a rate-limited forgectl), the `--help` text beyond its first line, and a rate-limit envelope.
+
+### A pull request closed or merged during the review (`test_pr_states.py`, 2 passed)
+
+Outward effects, all in the private fixture repository: two throwaway branches and pull requests per case through the GitHub API, the merged case merged into a throwaway base branch (asserted `!= main` before the call; `main` is unchanged), the branches deleted afterwards (the closed and merged pull requests #3 and #4 stay as records). Nothing is posted: no review, no comment, no label.
+
+| Case | Observed | Cost |
+|---|---|---|
+| review launched with `run --no-wait`, the PR closed, then `wait` | `done`, exit 0; `forgectl show` of it is `state: closed` with the same head; `summary.head_moved` false (the end head read is not state-checked, as designed) | $0.0061 |
+| the same with the PR merged into a throwaway base | `done`, exit 0; `state: merged`, `merged_head_sha` present, `head_moved` false | $0.0065 |
+| a new `run --dry-run` on each | exit 20 `refused`, reason `not_open`, `details.state` `closed` / `merged`, `tool` `forgectl` | $0 |
+
+### Recovery to `done` (#2, `test_recovery_attempts.py`)
+
+`--no-implicit-done` recovery: a session whose first run ends without a report is resumed once by agent-spawn, and that run reports. Three ways were tried, then the one that worked was repeated.
+
+| Attempt | Observed |
+|---|---|
+| A. `max_turns: 2` | first run stops at the turn limit: exit 16, `failed`/`timeout`, one result file, no resume. By claude-session's outcome table the turn limit is `timeout`, not `exited-unreported`, so this can never reach the report resume |
+| B. a guideline saying to end the turn without reporting | the model reported in the first run anyway: `done`, one result file |
+| C. a plugin skill that says: write the files, end the turn with `files written`, report only when the supervisor's follow-up message arrives | 4 of 4 runs: first run issues 0 `claude-session report` commands, agent-spawn's automatic report resume starts a second run (two result files), which issues 1 report; the run ends `done`, exit 0, no warning |
+
+So the live recovery of #2 is reproduced by a skill whose own wording defers the report (the header's wording still tells the model that the run is lost without a report, so a guideline alone is not enough). The test asserts, when a resume happened, that the first run had no report command and the second had one.
+
+### Corrections and findings
+
+- termctl resolves its server from `TMUX_TMPDIR` only when that directory exists and is not group- or world-writable; otherwise it silently uses `/tmp/tmux-<uid>/default`. A live test that opens windows must pin the socket (done above).
+- Claude Code on a fresh HOME shows the dialogs listed above even with the login file copied; a HOME seeded from a previous run shows only the trust and approval dialogs.
+- A dry run does not report `schema_newer` (#137).

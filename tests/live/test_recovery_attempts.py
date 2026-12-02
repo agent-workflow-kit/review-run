@@ -42,6 +42,23 @@ def live(tmp_path_factory: pytest.TempPathFactory) -> Iterator[rt.Live]:
         rt.shutdown(env)
 
 
+def report_commands(path: Any) -> int:
+    """How many ``claude-session report`` commands the model issued in one result file."""
+    count = 0
+    for item in rt.read_stream(path):
+        message = item.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else []:
+            command = (block.get("input") or {}).get("command") if isinstance(block, dict) else None
+            if (
+                block.get("type") == "tool_use"
+                and isinstance(command, str)
+                and "claude-session report" in command
+            ):
+                count += 1
+    return count
+
+
 def attempt(live: rt.Live, name: str, *args: str) -> dict[str, Any]:
     spent = sum(rt.COSTS.values())
     if spent > CAP_USD:
@@ -56,6 +73,7 @@ def attempt(live: rt.Live, name: str, *args: str) -> dict[str, Any]:
         "reason": doc.get("reason"),
         "result_files": len(files),
         "resumed_once": len(files) == 2,
+        "report_commands_per_run": [report_commands(f) for f in files],
         "warnings": doc.get("warnings"),
     }
     note(name, seen)
@@ -85,17 +103,31 @@ def test_attempt_b_a_guideline_that_forbids_the_report(live: rt.Live) -> None:
     assert seen["rc"] in (0, 14, 15, 16), seen
 
 
-def test_attempt_c_a_skill_that_defers_the_report(live: rt.Live) -> None:
-    plugin = make_plugin(
-        live, "live-defer", "defer-review",
-        "Review the pull request described in your prompt and write the output files as the prompt header says.\n"
-        "Your instructions for this live test of the recovery path: do NOT run claude-session report in this run.\n"
-        "Finish your turn with the single message `files written` once review.json and summary.md exist.\n"
-        "A supervisor will send you the follow-up message 'Your last run ended without a status report.'\n"
-        "Only on that message, run claude-session report done with absolute --summary-file and --artifact paths.\n",
-    )  # fmt: skip
+@pytest.mark.parametrize("repeat", [1, 2, 3])
+def test_attempt_c_a_skill_that_defers_the_report(live: rt.Live, repeat: int) -> None:
+    """The one that recovered once (repeated twice more, same skill, to see how reproducible it is)."""
+    plugin = live.root / "live-defer"
+    if not plugin.exists():
+        make_plugin(
+            live, "live-defer", "defer-review",
+            "Review the pull request described in your prompt and write the output files as the prompt header says.\n"
+            "Your instructions for this live test of the recovery path: do NOT run claude-session report in this run.\n"
+            "Finish your turn with the single message `files written` once review.json and summary.md exist.\n"
+            "A supervisor will send you the follow-up message 'Your last run ended without a status report.'\n"
+            "Only on that message, run claude-session report done with absolute --summary-file and --artifact paths.\n",
+        )  # fmt: skip
     config = write_private(live.root / "defer.yaml", f"plugin_dirs:\n  - {plugin}\n")
     seen = attempt(
-        live, "attempt_c_skill", "--config", str(config), "--skill", "live-defer:defer-review"
+        live,
+        f"attempt_c_skill_{repeat}",
+        "--config",
+        str(config),
+        "--skill",
+        "live-defer:defer-review",
     )
     assert seen["rc"] in (0, 14, 15, 16), seen
+    if seen["resumed_once"]:  # the recovery happened: the first run did not report, the second did
+        assert (
+            seen["report_commands_per_run"][0] == 0 and seen["report_commands_per_run"][1] >= 1
+        ), seen
+        assert (seen["state"], seen["rc"]) == ("done", 0)
