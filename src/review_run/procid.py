@@ -4,7 +4,7 @@ The identity text is ``<pid>:<boot id>:<start ticks>`` read from ``/proc`` (Linu
 different boot id or start time than the stored one means the stored process is gone. Where
 ``/proc`` is unavailable (macOS) no identity can be read: ``identity_of`` returns ``None`` and
 ``check`` answers ``None`` (inconclusive), so callers fall back to expiry times only.
-TODO(#11): a macOS identity source (needs the gateway for ``ps``).
+TODO(#44): a macOS identity source (needs the gateway for ``ps``).
 """
 
 from __future__ import annotations
