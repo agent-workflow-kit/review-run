@@ -26,9 +26,10 @@ from tests.live import rt_harness as rt
 from tests.live.test_roundtrip_deny_probe import Probe, probe  # noqa: F401  (fixture)
 
 REPO = rt.REPO
-FIXTURE_ID = "github.com/jakekausler/review-run-live-fixture"
 #: Read at import: the autouse environment guard of tests/conftest.py clears the variables per test.
 MANY_PR = os.environ.get("REVIEW_RUN_LIVE_PR_MANY")
+#: Run ids handed from one test to the next (the tests run in file order).
+SHARED: dict[str, str] = {}
 
 
 @pytest.fixture(scope="module")
@@ -126,12 +127,12 @@ def test_needs_input_then_resume_with_a_new_artifact_ends_done(live: rt.Live) ->
     assert len(deliveries(esc)) == 1  # the escalation fired once, not again on resume
     agents = live.tool("agent-spawn", "list", "--json")
     assert json.loads(agents.stdout)["agents"] == []
-    live.needs_input_run_id = escalated["run_id"]  # type: ignore[attr-defined]
+    SHARED["needs_input_run_id"] = escalated["run_id"]
 
 
 def test_previous_review_input_is_carried(live: rt.Live) -> None:
     """``--previous <run>`` with a real stored ``review.json`` (canonical form) is accepted."""
-    previous = getattr(live, "needs_input_run_id", None)
+    previous = SHARED.get("needs_input_run_id")
     if previous is None:
         pytest.skip("the needs-input test did not produce a done run")
     cli = live.run("--previous", previous)
@@ -167,7 +168,12 @@ def test_unreported_clean_exit_recovers_through_the_report_resume(live: rt.Live)
     configured profile that denies every ``claude-session`` command makes the report impossible:
     the first turn ends unreported, the automatic report-resume is made and also cannot report.
     Asserts the run is never ``implicit_done``, the session ran twice and the run ends
-    ``failed``/``unreported`` (exit 14) with the hook delivered once and the agent torn down."""
+    ``failed``/``unreported`` (exit 14) with the hook delivered once and the agent torn down.
+
+    The assumption: the profile's deny of ``Bash(claude-session:*)`` beats the allow that
+    claude-session injects for its own report command. It was observed on Claude Code 2.1.334 in
+    one run only; nothing pins the precedence. If it changes, the report succeeds and this test
+    fails loudly. The run ends in a report-resume that was attempted, not a recovery."""
     profile = json.loads((REPO / "plugin" / "permission_profile.json").read_text(encoding="utf-8"))
     profile["permissions"]["deny"].append("Bash(claude-session:*)")
     profile_path = write_private(live.root / "no-report-profile.json", json.dumps(profile))
@@ -235,7 +241,7 @@ def test_code_run_under_real_bwrap_and_wtctl(live: rt.Live) -> None:
     hooks, post, _ = hook_args(live, "code")
     config = write_private(
         live.root / "code.yaml",
-        f"repos:\n  {FIXTURE_ID}:\n    run_pr_code:\n"
+        f"repos:\n  {rt.repo_id_of(live.pr)}:\n    run_pr_code:\n"
         "      command: ['/usr/bin/python3', '-c', 'import mathutil; print(mathutil.median([1, 2, 3, 4]))']\n"
         "      sandbox: required\n      timeout: 60s\n",
     )
@@ -268,7 +274,7 @@ def test_sigkill_of_the_runner_mid_session_is_recovered_without_losing_the_revie
     live: rt.Live,
 ) -> None:
     """The runner dies by SIGKILL while its session is live: the run is never terminal with a live
-    agent, ``reconcile`` leaves a live session alone, and ``wait`` finalizes exactly once."""
+    agent, after ``reconcile`` the run is still ``running`` in the same phase or no agent is left, and ``wait`` finalizes exactly once."""
     hooks, post, _ = hook_args(live, "kill")
     proc = live.start("run", "--json", "--model", rt.MODEL, *hooks, live.pr)
     assert rt.wait_for(lambda: running_session(live) is not None, 120), "no live session"
@@ -284,8 +290,10 @@ def test_sigkill_of_the_runner_mid_session_is_recovered_without_losing_the_revie
     print("reconcile:", rec.rc, rec.out[:300])
     mid = live.cli("show", "--json", "--no-refresh", run["run_id"]).doc
     agents = json.loads(live.tool("agent-spawn", "list", "--json").stdout)["agents"]
-    if mid["state"] != "running":  # the session ended before reconcile: it must have been finalized
-        assert mid["state"] in {"done", "failed"}
+    if mid["state"] == "running":  # reconcile left a live session alone
+        assert mid["phase"] == after["phase"], (mid["phase"], after["phase"])
+    else:  # no terminal run with a live agent
+        assert agents == [], agents
     done = live.cli("wait", "--json", run["run_id"], timeout=600)
     doc = done.doc
     live.record_costs("sigkill")
@@ -300,6 +308,7 @@ def test_sigkill_during_launch_is_recovered(live: rt.Live) -> None:
     """SIGKILL of the runner at the launch phase (before ``agent_id`` is stored): later commands
     never leave a terminal run with a live agent; the outcome is recorded."""
     db = live.state_root / "state.db"
+    before = {r["run_id"] for r in live.cli("list", "--json").doc["runs"]}
     proc = live.start("run", "--json", "--model", rt.MODEL, live.pr)
     hit = {"phase": None}
 
@@ -321,7 +330,7 @@ def test_sigkill_during_launch_is_recovered(live: rt.Live) -> None:
     proc.communicate(timeout=60)
     print(f"SIGKILL at a launch moment observed: {caught} phase {hit['phase']}")
     runs = live.cli("list", "--json").doc["runs"]
-    mine = [r for r in runs if r["state"] == "running"]
+    mine = [r for r in runs if r["state"] == "running" and r["run_id"] not in before]
     assert mine, "the killed runner's run is gone"
     run_id = mine[0]["run_id"]
     # a stale launcher or an agent may still start: settle through wait, bounded
@@ -332,6 +341,8 @@ def test_sigkill_during_launch_is_recovered(live: rt.Live) -> None:
     assert doc["state"] in {"done", "failed"}
     agents = json.loads(live.tool("agent-spawn", "list", "--json").stdout)["agents"]
     assert [a for a in agents if a.get("status") in ("launching", "live")] == [], agents
+    if not caught:
+        pytest.skip("launch moment not caught")
 
 
 SEARCH_NAMES = [
@@ -342,6 +353,7 @@ SEARCH_NAMES = [
 
 def test_deferred_scheduling_tools_are_not_reachable_under_the_bundled_profile(
     probe: Probe,  # noqa: F811
+    live: rt.Live,  # noqa: ARG001  (only so the test skips without REVIEW_RUN_LIVE_PR, like the others)
 ) -> None:
     """``Workflow``, ``ScheduleWakeup``, ``Cron*`` and ``RemoteTrigger`` with ``Agent`` denied: the
     bundled profile as settings, a ``ToolSearch`` ``select:`` of each name. The control run (no
@@ -368,11 +380,15 @@ def test_deferred_scheduling_tools_are_not_reachable_under_the_bundled_profile(
 def test_large_pr_coverage_is_partial_and_honest(live: rt.Live) -> None:
     """A pull request with more files than ``limits.max_files`` allows (the second fixture pull
     request, six small files; ``REVIEW_RUN_LIVE_PR_MANY``): the extra files are skipped and the
-    stored coverage is ``partial`` with exactly the files the session was given as reviewed."""
+    stored coverage is ``partial`` with the three files over the cap as ``file_cap`` skips (the reviewed set is the model's claim)."""
     many = MANY_PR
     if not many:
         pytest.skip(
             "REVIEW_RUN_LIVE_PR_MANY is not set (a fixture pull request of six small files)"
+        )
+    if not rt.same_repo_pr(many, live.pr):
+        pytest.skip(
+            "REVIEW_RUN_LIVE_PR_MANY is not a pull request URL of the repository of REVIEW_RUN_LIVE_PR"
         )
     config = write_private(live.root / "many.yaml", "limits:\n  max_files: 3\n")
     cli = live.cli("run", "--json", "--model", rt.MODEL, "--config", str(config), many)
@@ -382,7 +398,9 @@ def test_large_pr_coverage_is_partial_and_honest(live: rt.Live) -> None:
     cov = stored(doc)["meta"]["review_run"]["coverage"]
     print("large PR coverage:", json.dumps(cov), doc["summary"])
     assert cov["status"] == "partial"
-    assert len(cov["skipped"]) == 3
-    assert cov["reviewed"] == ["f0001", "f0002", "f0003"]
-    assert {s["reason"] for s in cov["skipped"]} == {"file_cap"}
-    assert not set(cov["reviewed"]) & {s["file"] for s in cov["skipped"]}
+    # The file_cap entries are deterministic (manifest order, ids f0001...; src/review_run/manifest.py).
+    # Which of the first three files the model claims as reviewed is the model's: only a subset is
+    # asserted (the rest are skipped as not_reviewed).
+    capped = {s["file"] for s in cov["skipped"] if s["reason"] == "file_cap"}
+    assert capped == {"f0004", "f0005", "f0006"}, cov
+    assert set(cov["reviewed"]) <= {"f0001", "f0002", "f0003"}, cov

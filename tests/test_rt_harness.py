@@ -143,3 +143,27 @@ def test_record_costs_counts_one_result_line_per_file(tmp_path: Path) -> None:
     live.record_costs("t4", path)
     assert rt.COSTS["t4"] == 0.75
     rt.COSTS.pop("t4")
+
+
+PR = "https://github.com/Some-Owner/some-repo/pull/1"
+
+
+def test_repo_id_of_is_derived_from_the_pull_request_url() -> None:
+    assert rt.repo_id_of(PR) == "github.com/Some-Owner/some-repo"
+    with pytest.raises(ValueError):
+        rt.repo_id_of("https://github.com/o/r/issues/1")
+
+
+@pytest.mark.parametrize(
+    ("candidate", "same"),
+    [
+        ("https://github.com/some-owner/SOME-REPO/pull/2", True),
+        ("https://github.com/other/some-repo/pull/2", False),
+        ("--config", False),
+        ("https://example.com/Some-Owner/some-repo/pull/2", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_same_repo_pr(candidate: str | None, same: bool) -> None:
+    assert rt.same_repo_pr(candidate, PR) is same

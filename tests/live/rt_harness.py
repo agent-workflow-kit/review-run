@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import re
 import shutil
 import signal
 import subprocess
@@ -45,6 +46,25 @@ def profile_denied_names() -> frozenset[str]:
     names = frozenset(n for n in doc["permissions"]["deny"] if "(" not in n and "*" not in n)
     assert names, "the bundled profile denies no bare tool name"
     return names
+
+
+def repo_id_of(pr_url: str) -> str:
+    """``github.com/<owner>/<repo>`` of a pull request URL (``https://github.com/o/r/pull/N``)."""
+    match = re.fullmatch(r"https://github\.com/([^/\s]+)/([^/\s]+)/pull/[0-9]+/?", pr_url)
+    if match is None:
+        raise ValueError(f"not a GitHub pull request URL: {pr_url!r}")
+    return f"github.com/{match.group(1)}/{match.group(2)}"
+
+
+def same_repo_pr(candidate: str | None, pr_url: str) -> bool:
+    """Whether ``candidate`` is a pull request URL of the same repository as ``pr_url`` (compared
+    case-insensitively); anything else, including a value that could read as an option, is not."""
+    if not candidate or not candidate.startswith("https://github.com/"):
+        return False
+    try:
+        return repo_id_of(candidate).lower() == repo_id_of(pr_url).lower()
+    except ValueError:
+        return False
 
 
 def real_home() -> Path:
