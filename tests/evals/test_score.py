@@ -227,3 +227,13 @@ def test_loose_and_input_line_diagnostics() -> None:
     assert out["facts"]["found_by_input_lines"] == 1
     assert "line_outside_patch" in out["violations"]
     assert run("seed-off-by-one", good())["facts"]["found_by_input_lines"] == 0
+
+
+def test_read_fraction_is_the_mean_of_the_runs_that_have_one() -> None:
+    loaded = case("seed-off-by-one")
+    out = score.score_review(loaded.spec, loaded.diff, good(), DONE)
+    base = {"case": loaded.id, "group": "seed", "cost": 0.0, **out}
+    agg = score.aggregate([{**base, "read": {"fraction": 1.0}}, {**base, "read": {"fraction": 0.5}},
+                           {**base, "read": None}])  # fmt: skip
+    assert agg["seed"]["read_fraction"] == 0.75
+    assert score.aggregate([base])["seed"]["read_fraction"] is None

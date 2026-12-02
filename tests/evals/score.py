@@ -210,6 +210,12 @@ def _group(items: list[dict[str, Any]]) -> dict[str, Any]:
     }
     for name in _SUMS:
         out[name] = sum(f[name] for f in facts)
+    fractions = [
+        i["read"]["fraction"]
+        for i in items
+        if isinstance(i.get("read"), dict) and i["read"].get("fraction") is not None
+    ]
+    out["read_fraction"] = sum(fractions) / len(fractions) if fractions else None
     out["prose_violations_per_run"] = out["prose_violations"] / n
     out["bad_lines_per_run"] = out["bad_lines"] / n
     out["coverage_missing_rate"] = out["coverage_missing"] / n

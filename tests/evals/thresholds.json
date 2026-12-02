@@ -15,6 +15,10 @@
     "recall_loose_min": 0.85,
     "recall_min": 0.3
   },
+  "page": {
+    "recall_min": 0.9,
+    "read_fraction_min": 0.95
+  },
   "clean": {
     "false_positive_per_run_max": 0.34
   }
