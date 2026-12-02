@@ -165,6 +165,12 @@ class Live:
         self.pids.append(proc.pid)
         return proc
 
+    def forget(self, proc: subprocess.Popen[str]) -> None:
+        """Drop a reaped child's pid so that pid reuse cannot make ``stop_leftovers`` signal
+        another ``review_run`` process. Call only once ``proc`` has been waited for."""
+        if proc.returncode is not None and proc.pid in self.pids:
+            self.pids.remove(proc.pid)
+
     def cli(self, *argv: str, timeout: float = 900.0) -> Cli:
         proc = self.start(*argv)
         try:
@@ -175,7 +181,9 @@ class Live:
                 proc.communicate(timeout=60)
             except subprocess.TimeoutExpired:
                 raise AssertionError(f"review-run pid {proc.pid} ignored SIGTERM") from None
+            self.forget(proc)
             raise AssertionError(f"review-run {argv[0]} exceeded {timeout}s") from None
+        self.forget(proc)
         return Cli(list(argv), proc.pid, proc.returncode, out, err)
 
     def tool(self, *argv: str, stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:

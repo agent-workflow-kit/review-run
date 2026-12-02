@@ -1,9 +1,10 @@
 """The real-bubblewrap suite (issue #36).
 
-Every test here carries the markers ``live`` and ``live_bwrap`` (so the default ``-m 'not live'``
-leaves them out) and runs the product against the machine's real ``bwrap``. They skip, naming the
-reason, where ``bwrap`` is missing or unusable (no user namespaces, an AppArmor policy block,
-no ``prlimit``). Run with ``make live-bwrap`` (docs/live-tests.md).
+Every test under tests/live carries ``live`` (so the default ``-m 'not live'`` leaves them out);
+only the bubblewrap files (``BWRAP_FILES``) also carry ``live_bwrap``. The bubblewrap tests run
+the product against the machine's real ``bwrap``. They skip, naming the reason, where
+``bwrap`` is missing or unusable (no user namespaces, an AppArmor policy block, no
+``prlimit``). Run with ``make live-bwrap`` (docs/live-tests.md).
 
 The unit-test guards of ``tests/conftest.py`` that stand between a test and a real program
 (``proc_tracker`` refuses any real binary, ``no_real_bwrap`` hides the machine's ``bwrap``) are
@@ -29,12 +30,17 @@ from tests.live.harness import Lab
 HERE = Path(__file__).resolve().parent
 
 
+# The files that need the real bubblewrap (they use the ``lab`` fixture). Every other file under
+# tests/live is billed or mutating and carries ``live`` only, so ``make live-bwrap`` never runs it.
+BWRAP_FILES = frozenset({"test_attacks.py", "test_profile.py", "test_output.py"})
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if Path(str(item.fspath)).resolve().is_relative_to(HERE):
             item.add_marker(pytest.mark.live)
-            if not Path(str(item.fspath)).name.startswith("test_roundtrip"):
-                item.add_marker(pytest.mark.live_bwrap)  # the round trip needs no bubblewrap
+            if Path(str(item.fspath)).name in BWRAP_FILES:
+                item.add_marker(pytest.mark.live_bwrap)
 
 
 def pytest_terminal_summary(terminalreporter: Any) -> None:
