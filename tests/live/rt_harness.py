@@ -49,8 +49,11 @@ def profile_denied_names() -> frozenset[str]:
 
 
 def repo_id_of(pr_url: str) -> str:
-    """``github.com/<owner>/<repo>`` of a pull request URL (``https://github.com/o/r/pull/N``)."""
-    match = re.fullmatch(r"https://github\.com/([^/\s]+)/([^/\s]+)/pull/[0-9]+/?", pr_url)
+    """``github.com/<owner>/<repo>`` of a pull request URL (``https://github.com/o/r/pull/N``,
+    optionally followed by ``/...``, ``?...`` or ``#...``)."""
+    match = re.fullmatch(
+        r"https://github\.com/([^/\s]+)/([^/\s]+)/pull/[0-9]+(?:[/?#]\S*)?", pr_url
+    )
     if match is None:
         raise ValueError(f"not a GitHub pull request URL: {pr_url!r}")
     return f"github.com/{match.group(1)}/{match.group(2)}"

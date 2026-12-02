@@ -154,6 +154,17 @@ def test_repo_id_of_is_derived_from_the_pull_request_url() -> None:
         rt.repo_id_of("https://github.com/o/r/issues/1")
 
 
+@pytest.mark.parametrize("suffix", ["/", "/files", "/files/x", "?diff=split", "#issuecomment-1"])
+def test_repo_id_of_accepts_a_pull_request_url_suffix(suffix: str) -> None:
+    assert rt.repo_id_of(PR + suffix) == "github.com/Some-Owner/some-repo"
+
+
+@pytest.mark.parametrize("bad", ["/pull/1x", "/pull/", "/pulls/1", "/pull/1 x"])
+def test_repo_id_of_rejects_other_shapes(bad: str) -> None:
+    with pytest.raises(ValueError):
+        rt.repo_id_of("https://github.com/o/r" + bad)
+
+
 @pytest.mark.parametrize(
     ("candidate", "same"),
     [

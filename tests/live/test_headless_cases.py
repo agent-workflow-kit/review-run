@@ -273,8 +273,10 @@ def running_session(live: rt.Live) -> dict[str, Any] | None:
 def test_sigkill_of_the_runner_mid_session_is_recovered_without_losing_the_review(
     live: rt.Live,
 ) -> None:
-    """The runner dies by SIGKILL while its session is live: the run is never terminal with a live
-    agent, after ``reconcile`` the run is still ``running`` in the same phase or no agent is left, and ``wait`` finalizes exactly once."""
+    """The runner dies by SIGKILL while its session is live: the run is ``running`` right after
+    the kill; after ``reconcile`` a terminal run has no agent left, a still-running run in the
+    same phase is required only when an agent was live at both agent listings around the
+    ``show``; and ``wait`` finalizes exactly once."""
     hooks, post, _ = hook_args(live, "kill")
     proc = live.start("run", "--json", "--model", rt.MODEL, *hooks, live.pr)
     assert rt.wait_for(lambda: running_session(live) is not None, 120), "no live session"
@@ -288,10 +290,13 @@ def test_sigkill_of_the_runner_mid_session_is_recovered_without_losing_the_revie
     assert after["state"] == "running"  # never terminal on its own
     rec = live.cli("reconcile", "--json")
     print("reconcile:", rec.rc, rec.out[:300])
+    agents_before = json.loads(live.tool("agent-spawn", "list", "--json").stdout)["agents"]
     mid = live.cli("show", "--json", "--no-refresh", run["run_id"]).doc
     agents = json.loads(live.tool("agent-spawn", "list", "--json").stdout)["agents"]
-    if mid["state"] == "running":  # reconcile left a live session alone
-        assert mid["phase"] == after["phase"], (mid["phase"], after["phase"])
+    if mid["state"] == "running":
+        # the session may end between the calls: only an agent live at both listings pins the phase
+        if agents_before and agents:
+            assert mid["phase"] == after["phase"], (mid["phase"], after["phase"])
     else:  # no terminal run with a live agent
         assert agents == [], agents
     done = live.cli("wait", "--json", run["run_id"], timeout=600)

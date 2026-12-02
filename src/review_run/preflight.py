@@ -63,9 +63,9 @@ _VERSION_RE: Final = re.compile(
 _REPO_URL: Final = "https://github.com/agent-workflow-kit/"
 
 # Run order step 1 (b): in this order. The minimums are the releases the pinned schemas were
-# copied from (docs/pinned-schemas.md). `--no-implicit-done` support shipped earlier, in
-# claude-session 0.43.0 (2026-11-15) and agent-spawn 0.34.0 (2026-11-19) (sibling changelogs); the
-# minimums are above those and kept, and 0.38.3/0.45.4 accepted the flag live
+# copied from (docs/pinned-schemas.md). The flag floor for `--no-implicit-done`, claude-session
+# 0.43.0 (2026-11-15) and agent-spawn 0.34.0 (2026-11-19) (sibling changelogs), is below the
+# enforced minimums, which are kept; 0.38.3/0.45.4 accepted the flag live
 # (design.md, Minimum sibling versions; issue #2).
 REQUIRED_TOOLS: Final = ("forgectl", "pr-comment", "agent-spawn", "claude-session")
 MIN_VERSIONS: Final[dict[str, tuple[int, int, int]]] = {
