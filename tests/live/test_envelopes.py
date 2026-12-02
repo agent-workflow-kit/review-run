@@ -432,9 +432,11 @@ def test_signal_during_a_blocking_run(live: rt.Live, sig: signal.Signals, expect
                 "envelope": envelope(waited) if waited.rc != 0 else None,
             },
         )
-        # A `failed`/`launch_failed` end with a live agent is a SUSPECTED product bug (issue #138):
-        # docs/interface.md says SIGHUP only stops waiting. Recorded, neither asserted as correct
-        # nor as `done`; only a terminal state with the teardown done is required.
+        # SIGHUP in the late window (agent id stored): the run stays running, no cancellation,
+        # 1 live agent; the later wait ends done. Launcher in flight (observed live): launch.json is
+        # the interrupted envelope; recovery gives runner_lost, or done/killed when a session was
+        # already started; never launch_failed with a live agent. #138's live-agent half was not
+        # reproduced live.
         ended = state_of(live, run_id)
         assert ended["state"] in ("done", "failed"), ended
         assert ended.get("teardown") == "done", ended

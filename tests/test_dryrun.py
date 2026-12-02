@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from review_run.store import Store
+from review_run.store_schema import MIGRATIONS
 from tests.conftest import validate_against
 from tests.golden_harness import check_golden
 from tests.helpers import Result, run_cli
@@ -1082,3 +1083,56 @@ def test_an_unsafe_state_path_wins_over_a_prefetch_failure(
     assert res.code == 12, res.err
     assert res.envelope()["error"]["reason"] == "state_unsafe"
     assert "would_fail" not in res.envelope()
+
+
+def _newer_store(root: Path) -> Path:
+    import sqlite3
+
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (root / "runs").mkdir(exist_ok=True, mode=0o700)
+    conn = sqlite3.connect(root / "state.db")
+    conn.execute("CREATE TABLE schema_version (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)")
+    conn.execute("INSERT INTO schema_version (id, version) VALUES (1, 999)")
+    conn.commit()
+    conn.close()
+    (root / "state.db").chmod(0o600)
+    return root / "state.db"
+
+
+def test_a_newer_store_is_schema_newer_with_no_code_run_and_no_previous(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    """#137: the dry run opens the store in every case, so it ends as the real run does."""
+    import hashlib
+
+    db = _newer_store(state_root(world))
+    before = state_listing(state_root(world))
+    digest = hashlib.sha256(db.read_bytes()).hexdigest()
+    res = cli("--json", "run", PR_URL, "--dry-run")
+    assert res.code == 12, res.err
+    error = res.envelope()["error"]
+    assert (error["code"], error["reason"]) == ("failed", "schema_newer")
+    assert error["details"] == {"found": 999, "known": len(MIGRATIONS)}
+    assert "would_fail" not in res.envelope()
+    assert [p for p in state_listing(state_root(world)) if p != "tmp"] == before
+    assert hashlib.sha256(db.read_bytes()).hexdigest() == digest  # nothing written or migrated
+    real = cli("--json", "run", PR_URL, "--no-wait")
+    assert (real.code, real.envelope()["error"]["reason"]) == (12, "schema_newer")
+    assert res.envelope()["error"] == real.envelope()["error"]
+    assert launch_calls(world) == []
+
+
+def test_an_unsafe_store_file_is_state_unsafe_with_no_code_run(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    root = state_root(world)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (root / "runs").mkdir(exist_ok=True, mode=0o700)
+    target = world.tmp / "elsewhere.db"
+    target.write_bytes(b"")
+    (root / "state.db").symlink_to(target)
+    res = cli("--json", "run", PR_URL, "--dry-run")
+    assert (res.code, res.envelope()["error"]["reason"]) == (12, "state_unsafe")
+
+
+def test_a_dry_run_with_no_store_creates_none(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+    root = state_root(world)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    assert doc["would_exit"] == 0
+    assert not (root / "state.db").exists()
