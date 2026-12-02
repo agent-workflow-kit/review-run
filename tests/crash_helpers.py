@@ -15,7 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from review_run import procid
+from review_run import hooks, procid
 from review_run.store import Store, lease_name
 from tests.run_helpers import PY, World
 from tests.test_cancel import dead_pid_identity
@@ -60,6 +60,16 @@ class DoneWorld:
     def __init__(self, world: World) -> None:
         self.world = world
         world.config()
+        # the process guard refuses the real shell: a hook command (python code) of a finalizer
+        # that uses the default shell (``show``, ``wait``, ``cancel``) runs under the interpreter
+        router, plain = world.router, world.router.run
+
+        def run(argv: Any, **kw: Any) -> Any:
+            if tuple(argv[:2]) == tuple(hooks.SHELL):
+                argv = [PY, "-c", *argv[2:]]
+            return plain(argv, **kw)
+
+        router.run = run  # type: ignore[method-assign]
         world.fb.use("agent-spawn", "outcome", outcome="done", artifact_text=artifact_text())
         self.out = world.tmp / "post-run-deliveries.txt"
         self.flag_hooks = (f"post-run={hook_cmd(self.out)}",)
