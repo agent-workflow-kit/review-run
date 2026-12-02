@@ -15,7 +15,12 @@ Any other failure while the plan is built (an unreadable guidelines file, a prom
 fit, a write error) is the plan's ``would_fail`` ``["internal"]``, as a real run ends ``internal``
 (exit 12) there. A SIGTERM unwinds (exit 143) so the scratch directory is still removed.
 
-The code-run plan is computed first: the prompt says what it decides (the skip a real run would
+The store is checked first, in every dry run (``check_store_compatible``): a real run opens it
+after step 2 whatever the plan needs, so a newer schema (``schema_newer``) or an unsafe file
+(``state_unsafe``) ends the dry run as the real run ends (exit 12, the command's error envelope).
+The check is read-only and creates, migrates and chmods nothing.
+
+The code-run plan is computed next: the prompt says what it decides (the skip a real run would
 report, else a fixed not-run line; ``CodeRunInput.for_dry_run``). It runs the bubblewrap probe
 (read-only, through the gateway) and decides the sandbox skip with ``sandbox.decide``, the
 function a real run uses. ``tools`` lists the sibling tools steps 1 and 2 resolved, then ``bwrap``
