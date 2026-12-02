@@ -404,13 +404,6 @@ def interpret_file(path: Path | str) -> SpawnResult | None:
     return parse_result(ENVELOPE_FILE_EXIT if "error" in doc else 0, doc)
 
 
-def launch_started(path: Path | str) -> bool:
-    """Whether the launcher's result file already holds a started run (an agent with its session,
-    no final run): the launch is done, only the launcher's own exit is pending."""
-    found = interpret_file(path)
-    return found is not None and map_launch(found, found.exit_code).kind == "started"
-
-
 def interpret(
     exit_code: int, stdout: str, result_file: Path | str | None = None
 ) -> SpawnResult | None:

@@ -542,13 +542,7 @@ class _Flow(SessionFlow):
                 env=launch_env(s),
                 on_start=started,
                 # a signal: SIGTERM to the launcher's exact PID, then the grace (never SIGKILL)
-                signal_stop=gateway.SignalStop(
-                    signal.SIGTERM,
-                    lc.LAUNCH_TERM_GRACE,
-                    # SIGHUP only stops waiting: a launcher whose result file already says the
-                    # session started is let finish (the SIGTERM would stop that session, #138)
-                    spare_on_hangup=lambda: lc.launch_started(self.run_dir / lc.LAUNCH_FILE),
-                ),
+                signal_stop=gateway.SignalStop(signal.SIGTERM, lc.LAUNCH_TERM_GRACE),
             )
         except gateway.ToolMissing as exc:
             return self.end_failed(
