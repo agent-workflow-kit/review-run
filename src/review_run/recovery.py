@@ -626,8 +626,17 @@ class _Recovery:
                 confirmed = _confirmed(_Found(agent_id, None), verdict, doc)
                 if confirmed is not None:
                     return self._plan_known(run, confirmed)
-                # ownership not confirmed: never torn down, left running and tried again
-                return None
+                # ownership not confirmed: never stopped or torn down. Tried again within the
+                # launch window of ``launch_started_at`` (the document may still be settling);
+                # past it the run ends ``runner_lost`` with ``agent_unknown``, as label recovery
+                # ends a run whose lookup confirms no agent
+                started = _parse(run.launch_started_at)
+                if started is not None and self.opts.now() - started < LAUNCH_WINDOW:
+                    return None
+                return _Plan(
+                    Repair("runner_lost", run.run_id, {"state": "failed", "reason": "runner_lost"}),
+                    {"end": "runner_lost", "unknown": True},
+                )
             return _Plan(failed, {"disposition": disposition})
         awaited = found.run_number if found.final else found.agent_run
         if awaited is None:

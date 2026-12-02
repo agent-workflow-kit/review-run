@@ -549,7 +549,8 @@ class Store:
 
         Creates, migrates, chmods and locks nothing: no directory, no file, no side file (see
         ``_connect_read_only``). Raises ``ReviewRunError``: ``unavailable`` (exit 23) with reason
-        ``store_absent`` (no root, no ``state.db``, or one with no schema), ``store_older`` or
+        ``store_absent`` (no root, no ``state.db``, one with no schema, or exactly one of its
+        ``-wal``/``-shm`` files: opening it would create the other), ``store_older`` or
         ``store_newer`` (``details`` hold both versions); ``state_unsafe`` (exit 12) for a root
         that is not a directory of the user's own or a database that is not a regular file of
         the user's own, as every command checks.
@@ -567,6 +568,11 @@ class Store:
             raise _unsafe()
         if not stat.S_ISREG(db_info.st_mode) or db_info.st_uid != os.geteuid():
             raise _unsafe()
+        # exactly one of -wal/-shm: a read-only open would create the other, so the database is
+        # not opened in place at all (as ``_peek_connection``; nothing is created)
+        siblings = [os.path.lexists(f"{db_path}{suffix}") for suffix in ("-wal", "-shm")]
+        if siblings.count(True) == 1:
+            raise _unavailable("store_absent")
         try:
             conn = _connect_read_only(db_path, timeout=BUSY_TIMEOUT_MS / 1000)
         except sqlite3.Error as exc:

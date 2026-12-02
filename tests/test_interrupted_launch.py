@@ -53,9 +53,10 @@ def write_launch_file(run_id: str, agent: str | None, *, cause: str | None = "in
     )
 
 
-def orphaned(run_id: str, agent: str | None, **kwargs: Any) -> None:
-    """The row of a run whose runner died (or was ended by SIGHUP) with the launcher's file only."""
-    poke(run_id, agent_id=None, csession_id=None, awaited_run=None, launch_started_at=old(1))
+def orphaned(run_id: str, agent: str | None, *, age_days: int = 1, **kwargs: Any) -> None:
+    """The row of a run whose runner died (or was ended by SIGHUP) with the launcher's file only
+    (``age_days`` 0: its launch began just now, inside the launch window)."""
+    poke(run_id, agent_id=None, csession_id=None, awaited_run=None, launch_started_at=old(age_days))
     write_launch_file(run_id, agent, **kwargs)
 
 
@@ -90,12 +91,27 @@ def test_a_live_agent_that_show_cannot_confirm_keeps_the_run_running(
 ) -> None:
     run_id = live(cli)
     agent = stored(run_id).agent_id or ""
-    orphaned(run_id, agent)
+    orphaned(run_id, agent, age_days=0)
     serve(world, agent, run=0)  # a number of runs of 0 is not believed
     assert rec(cli)["changes"] == []
     run = stored(run_id)
     assert (run.state, run.agent_id) == ("running", None)
     untouched(world)
+
+
+def test_a_live_agent_that_show_cannot_confirm_past_the_launch_window_ends_runner_lost(
+    world: World,
+    cli,  # type: ignore[no-untyped-def]
+) -> None:
+    run_id = live(cli)
+    agent = stored(run_id).agent_id or ""
+    orphaned(run_id, agent)  # the launch began a day ago
+    serve(world, agent, run=0)
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]
+    run = stored(run_id)
+    assert (run.state, run.reason) == ("failed", "runner_lost")
+    assert "agent_unknown" in run.warnings
+    untouched(world)  # the agent is neither stopped nor torn down
 
 
 def test_an_interrupted_envelope_naming_a_look_alike_agent_is_never_touched(
@@ -119,12 +135,27 @@ def test_an_interrupted_parked_agent_that_show_cannot_confirm_is_left_alone(
 ) -> None:
     run_id = started(cli, world)
     agent = stored(run_id).agent_id or ""
-    orphaned(run_id, agent)
+    orphaned(run_id, agent, age_days=0)
     serve(world, agent, run=0, status="parked")  # ownership cannot be confirmed
     assert rec(cli)["changes"] == []
     run = stored(run_id)
     assert (run.state, run.agent_id) == ("running", None)
     untouched(world)  # never torn down: its ownership is unknown
+
+
+def test_an_interrupted_parked_agent_that_show_cannot_confirm_past_the_window_ends_runner_lost(
+    world: World,
+    cli,  # type: ignore[no-untyped-def]
+) -> None:
+    run_id = started(cli, world)
+    agent = stored(run_id).agent_id or ""
+    orphaned(run_id, agent)
+    serve(world, agent, run=0, status="parked")
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]
+    run = stored(run_id)
+    assert (run.state, run.reason) == ("failed", "runner_lost")
+    assert "agent_unknown" in run.warnings
+    untouched(world)  # still never torn down
 
 
 # -- the envelope names no agent ----------------------------------------------------------------

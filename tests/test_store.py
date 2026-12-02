@@ -1115,3 +1115,21 @@ def test_a_peek_with_only_one_wal_sibling_creates_nothing(tmp_path: Path, siblin
     store_mod.check_store_compatible(root)
     assert store_mod.peek_leaked_throwaway_count(root) == 0
     assert sorted(p.name for p in root.iterdir()) == before
+
+
+@pytest.mark.parametrize("sibling", ["-wal", "-shm"])
+def test_a_read_only_open_with_only_one_wal_sibling_creates_nothing(
+    tmp_path: Path, sibling: str
+) -> None:
+    """``Store.open_read_only`` (``list --read-only``, the TUI) does not open a WAL database with
+    exactly one of -wal/-shm present: sqlite would create the other (D-44)."""
+    root = tmp_path / "root"
+    Store.open(root).close()
+    for suffix in ("-wal", "-shm"):
+        (root / f"state.db{suffix}").unlink(missing_ok=True)
+    (root / f"state.db{sibling}").write_bytes(b"")
+    before = sorted(p.name for p in root.iterdir())
+    with pytest.raises(ReviewRunError) as caught:
+        Store.open_read_only(root)
+    assert (caught.value.code, caught.value.reason) == ("unavailable", "store_absent")
+    assert sorted(p.name for p in root.iterdir()) == before
