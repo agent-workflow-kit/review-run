@@ -59,9 +59,12 @@ def test_a_delivered_event_is_never_delivered_again_by_any_later_pass(world: Wor
         assert reconcile(world.root, options).changes == []
     assert finalize_once(world, run_id).state == "done"  # show or wait of a terminal run
     with Store.open(world.root) as store:
-        assert hooks.deliver_pending(
-            store, AuditWriter(world.root), LogWriter(world.root), None, shell=PY_SHELL
-        ) == []
+        assert (
+            hooks.deliver_pending(
+                store, AuditWriter(world.root), LogWriter(world.root), None, shell=PY_SHELL
+            )
+            == []
+        )
     assert hook_lines(done.out) == [event_id]
     assert len(audit_with_event(world.root, event_id)) == 1
 

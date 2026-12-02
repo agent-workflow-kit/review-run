@@ -44,10 +44,7 @@ class Crash(BaseException):
 
 def hook_cmd(out: Path) -> str:
     """A ``post-run`` hook (python code for ``PY -c``): one line, the event id, per delivery."""
-    return (
-        "import json,sys;"
-        f"open({str(out)!r},'a').write(json.load(sys.stdin)['event_id']+'\\n')"
-    )
+    return f"import json,sys;open({str(out)!r},'a').write(json.load(sys.stdin)['event_id']+'\\n')"
 
 
 def hook_lines(out: Path) -> list[str]:

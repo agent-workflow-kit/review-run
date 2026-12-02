@@ -14,8 +14,6 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-import pytest
-
 from review_run.reconcile import ReconcileOptions, reconcile
 from review_run.store import Store
 from tests.crash_helpers import (
@@ -67,7 +65,11 @@ def distinct_points(labels: list[str]) -> list[tuple[str, int]]:
     points: list[tuple[str, int]] = []
     for label in labels:
         seen[label] = seen.get(label, 0) + 1
-        if seen[label] == 1 or label in ("forgectl show", "pr-comment draft", "agent-spawn show"):  # also the end-head read, the draft check, the ownership recheck
+        if seen[label] == 1 or label in (
+            "forgectl show",
+            "pr-comment draft",
+            "agent-spawn show",
+        ):  # also the end-head read, the draft check, the ownership recheck
             points.append((label, seen[label]))
     return points
 
@@ -92,7 +94,9 @@ def test_the_runner_killed_in_front_of_each_call_is_repaired_to_one_terminal_sta
 
         counter = {"n": 0}
 
-        def probe(argv: Any, label: str = label, nth: int = nth, counter: dict[str, int] = counter) -> None:
+        def probe(
+            argv: Any, label: str = label, nth: int = nth, counter: dict[str, int] = counter
+        ) -> None:
             if str(argv[0]).rsplit("/", 1)[-1] not in SIBLINGS:
                 return
             name = f"{str(argv[0]).rsplit('/', 1)[-1]} {argv[1] if len(argv) > 1 else ''}".strip()
@@ -120,6 +124,12 @@ def test_the_runner_killed_in_front_of_each_call_is_repaired_to_one_terminal_sta
             assert hook_lines(hook_out) == []
             continue
         (run_id,) = ids
+        with Store.open(root) as store:
+            crashed_row = store.get_run(run_id)
+        assert crashed_row is not None
+        if crashed_row.state in ("done", "failed") and crashed_row.agent_id is not None:
+            # never terminal with a live agent, at the moment of the crash either
+            assert agent_status(sub, crashed_row.agent_id) not in LIVE, (label, nth)
         kill_runner(root, run_id)
         # the 120 s launch window of a launcher whose PID was never stored has passed
         later = lambda: dt.datetime.now(dt.UTC) + dt.timedelta(seconds=200)  # noqa: E731
@@ -129,7 +139,10 @@ def test_the_runner_killed_in_front_of_each_call_is_repaired_to_one_terminal_sta
             row = store.get_run(run_id)
         assert row is not None
         if row.state == "running":  # the agent is still live: the run is legitimately not over
-            assert row.agent_id is not None and agent_status(sub, row.agent_id) in LIVE, (label, row)
+            assert row.agent_id is not None and agent_status(sub, row.agent_id) in LIVE, (
+                label,
+                row,
+            )
             sub.fb.run("agent-spawn", "wait", row.agent_id, "--json")  # its session ends
             reconcile(root, options)
             with Store.open(root) as store:
@@ -145,7 +158,9 @@ def test_the_runner_killed_in_front_of_each_call_is_repaired_to_one_terminal_sta
         if row.agent_id is not None and agent_status(sub, row.agent_id) in LIVE:
             problems.append(f"{label}#{nth}: terminal with a live agent")
         if row.agent_id is not None and agent_status(sub, row.agent_id) != "torn_down":
-            problems.append(f"{label}#{nth}: agent not torn down ({agent_status(sub, row.agent_id)})")
+            problems.append(
+                f"{label}#{nth}: agent not torn down ({agent_status(sub, row.agent_id)})"
+            )
         events = events_of(root, run_id)
         if [e["hook"] for e in events] != ["post-run"] or not events[0]["delivered"]:
             problems.append(f"{label}#{nth}: events {events}")

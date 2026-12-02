@@ -75,7 +75,9 @@ POINTS: dict[str, Install] = {
 }
 
 
-@pytest.mark.parametrize("held_by_dead", [False, True], ids=["lease-released", "lease-of-dead-holder"])
+@pytest.mark.parametrize(
+    "held_by_dead", [False, True], ids=["lease-released", "lease-of-dead-holder"]
+)
 @pytest.mark.parametrize("point", sorted(POINTS))
 def test_a_crash_at_each_finalize_step_converges_to_one_terminal_transition(
     world: World, monkeypatch: pytest.MonkeyPatch, point: str, held_by_dead: bool

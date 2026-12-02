@@ -68,8 +68,16 @@ def _after(owner: Any, name: str) -> Install:
 POINTS: dict[str, tuple[Install, bool, bool]] = {
     "step-5-before-the-move": (_before(Store, "begin_resume"), False, False),
     "step-5-after-the-move": (_after(Store, "begin_resume"), False, True),
-    "step-6-before-the-agent-spawn-call": (lambda w, mp: on_call(w, "agent-spawn", "resume"), False, True),
-    "step-7-after-agent-spawn-started-before-it-is-stored": (_before(Store, "resume_started"), True, True),
+    "step-6-before-the-agent-spawn-call": (
+        lambda w, mp: on_call(w, "agent-spawn", "resume"),
+        False,
+        True,
+    ),
+    "step-7-after-agent-spawn-started-before-it-is-stored": (
+        _before(Store, "resume_started"),
+        True,
+        True,
+    ),
     "step-7-after-the-store-before-the-wait": (_before(ResumeFlow, "wait_for_session"), True, True),
 }
 
@@ -86,7 +94,9 @@ def escalated_run(world: World, done: DoneWorld) -> tuple[str, Path]:
 def resume(world: World, done: DoneWorld, run_id: str) -> Any:
     answer = world.tmp / "answer.txt"
     answer.write_text("the answer")
-    opts = ResumeOptions(caller=CALLER, sleep=world.sleeps.append, shell=PY_SHELL, config_path=done.config_path)
+    opts = ResumeOptions(
+        caller=CALLER, sleep=world.sleeps.append, shell=PY_SHELL, config_path=done.config_path
+    )
     return resume_run(world.root, run_id, str(answer), opts)
 
 

@@ -11,6 +11,8 @@ cannot renew, end the run or deliver anything.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from review_run import finalize as fin
@@ -35,7 +37,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> FakeStoreClock:
     return clock
 
 
-def finalize(world: World, run_id: str) -> object:
+def finalize(world: World, run_id: str) -> Any:
     return fin.finalize_agent(
         world.root, run_id, fin.AgentFinalize(finalized_by="wait", shell=PY_SHELL)
     )
@@ -104,7 +106,7 @@ def test_a_holder_that_keeps_renewing_keeps_the_lease(world: World, clock: FakeS
             assert renewed is not None
             lease = renewed
             row = finalize(world, run_id)
-            assert getattr(row, "state") == "running"
+            assert row.state == "running"
         assert hook_lines(done.out) == []
 
 
@@ -119,4 +121,4 @@ def test_the_waiter_of_a_held_lease_is_told_the_stored_row_not_an_error(
             row = finalize(world, run_id)
         except ReviewRunError as exc:  # pragma: no cover - the failure this test pins
             pytest.fail(f"a held lease must not raise: {exc}")
-        assert getattr(row, "state") == "running"
+        assert row.state == "running"

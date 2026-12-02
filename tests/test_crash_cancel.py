@@ -105,7 +105,9 @@ def test_a_cancel_interrupted_at_each_step_is_finished_once(
     if repair == "cancel-again":
         again = cancel_run(world.root, run_id, options(done, BOB))
         assert again.run.state == "failed"
-        if row.state == "failed":  # the transaction had stood: a cancel of a terminal run is a no-op
+        if (
+            row.state == "failed"
+        ):  # the transaction had stood: a cancel of a terminal run is a no-op
             assert (again.changed, again.action) == (False, "none")
         # what a terminal run still owes (teardown, delivery) is reconcile's, as interface.md says
         reconcile(world.root, ReconcileOptions(config_path=done.config_path, shell=PY_SHELL))
@@ -123,7 +125,12 @@ def test_a_cancel_interrupted_at_each_step_is_finished_once(
     with Store.open(world.root) as store:
         final = store.get_run(run_id)
     assert final is not None
-    assert (final.state, final.reason, final.exit_code, final.phase) == ("failed", "canceled", 143, None)
+    assert (final.state, final.reason, final.exit_code, final.phase) == (
+        "failed",
+        "canceled",
+        143,
+        None,
+    )
     assert final.cancel_actor == "human:alice"  # the first recording stands
     assert final.artifact_path is None
     assert final.teardown == "done" and agent_status(world, agent) == "torn_down"
