@@ -1,17 +1,17 @@
 # Live tests
 
-Two suites: the real-bubblewrap suite (issue #36, below) and the headless round trip against the real siblings and a real model (issue #25, [Round trip](#round-trip-issue-25)).
+Suites: the real-bubblewrap suite (issue #36, below), the headless round trip against the real siblings and a real model (issue #25, [Round trip](#round-trip-issue-25)), the headless cases and deny probes of #31, #42 and #127, and the second pass of 2026-12-02 (no-model cases, the TUI and interactive mode in tmux, real envelopes, closed and merged pull requests, recovery; see the second-pass section below). Only the bubblewrap suite is always harmless; the others are billed, write to the private fixture repository or start processes, see each section.
 
 ## Real bubblewrap
 
-The code run's sandbox is checked against a real `bwrap` by the suite in `tests/live` (issue #36). It is not part of `make verify` or CI: every test carries the pytest markers `live` and `live_bwrap`, and `addopts = -m 'not live'` leaves them out of a plain `pytest`. Everything it runs is a harmless command inside the sandbox, on files under the test's own temporary directory (canaries are planted there and must never appear in any output; the user's real home and state are never read).
+The code run's sandbox is checked against a real `bwrap` by the suite in `tests/live` (issue #36). It is not part of `make verify` or CI: every test under `tests/live` carries the pytest marker `live`, and `addopts = -m 'not live'` leaves them out of a plain `pytest`. The bubblewrap files (`test_attacks.py`, `test_profile.py`, `test_output.py`) also carry `live_bwrap`; `make live-bwrap` runs only those 66 tests (`pytest -m live_bwrap`), never a billed or mutating file. Everything the bubblewrap files run is a harmless command inside the sandbox, on files under the test's own temporary directory (canaries are planted there and must never appear in any output; the user's real home and state are never read).
 
 ## Running
 
 ```text
 make live-bwrap                       # the real-bubblewrap suite
 make live-bwrap LIVE_ENV=<file>       # source <file> first (puts bwrap and socat on PATH)
-make live                             # every live suite (`pytest -m live`)
+make live                             # every live suite (`pytest -m live`), billed ones included
 REVIEW_RUN_LIVE_HEAVY=1 make live-bwrap   # also the default 2 GiB workspace bound (writes about 2.4 GB)
 ```
 
@@ -33,6 +33,12 @@ The suite skips, saying why, when `bwrap` is missing, when `prlimit` is missing,
 | `tests/live/test_output.py` | output floods, a secret straddling the cap, the unsandboxed paths |
 | `tests/live/test_headless_cases.py` | more headless cases of #31 and #42 (below): needs-input then `resume`, the report-resume recovery, a second plugin's skill, partial coverage, the code run end to end, SIGKILL of the runner, deferred scheduling tools |
 | `tests/live/test_roundtrip_deny_probe.py` | how deny rules act on the tool list: `mcp__*` against the MCP resource tools, wildcard match, `ToolSearch` visibility (issue #127; billed, Claude login only) |
+| `tests/live/test_nomodel_cases.py` | cases that need no model: real wtctl throwaways, `draft check` at the size bounds, lease contention between real processes (second pass, below) |
+| `tests/live/test_tui_tmux.py`, `tests/live/tmux_driver.py` | `review-run tui` in a private tmux server |
+| `tests/live/test_interactive_tmux.py` | `run --mode interactive` with termctl and a private tmux server, an agent playing the human |
+| `tests/live/test_envelopes.py` | real envelopes and states asked for in review-watch#37 (billed, a few cents) |
+| `tests/live/test_pr_states.py` | a PR closed or merged during a review (throwaway branches in the fixture, never `main`) |
+| `tests/live/test_recovery_attempts.py` | the `--no-implicit-done` recovery of #2 (capped at USD 0.30) |
 
 ## Results
 
@@ -113,7 +119,7 @@ A mutation run of 100 profile and runner mutations (one flag or check removed or
 
 ## Round trip (issue #25)
 
-`tests/live/test_roundtrip.py` runs `review-run` as a child process against the real forgectl, pr-comment, agent-spawn, claude-session, wtctl and Claude Code, with `--model haiku`, on one throwaway pull request. It is billed (about $0.007 per review, about $0.03 for the whole file; the printed total adds the `total_cost_usd` of every private result file it could read, so it is a lower bound if some run left none) and never runs in CI or in `pytest` without `-m live`. `make live` runs it too whenever `REVIEW_RUN_LIVE_PR` is set (it is a `live` test), so unset the variable to run only the bubblewrap suite (`make live-bwrap`).
+`tests/live/test_roundtrip.py` runs `review-run` as a child process against the real forgectl, pr-comment, agent-spawn, claude-session, wtctl and Claude Code, with `--model haiku`, on one throwaway pull request. It is billed (about $0.007 per review, about $0.03 for the whole file; the printed total adds the `total_cost_usd` of every private result file it could read, so it is a lower bound if some run left none) and never runs in CI or in `pytest` without `-m live`. `make live` runs it too whenever `REVIEW_RUN_LIVE_PR` is set (it is a `live` test); `make live-bwrap` runs only the bubblewrap files and never this one.
 
 ```text
 export REVIEW_RUN_LIVE_PR=https://github.com/<owner>/review-run-live-fixture/pull/1
@@ -126,7 +132,7 @@ Every test skips, naming the reason, when `REVIEW_RUN_LIVE_PR` is unset, a sibli
 
 **Fixture.** A private repository `review-run-live-fixture` (README: throwaway, never public, never merged) with a tiny Python module and one open pull request (`add-median`) whose `median` has an even-length bug on line 16. Setup: create the private repository `<owner>/review-run-live-fixture` with a `mathutil.py` whose `median` has the even-length bug on line 16 on branch `add-median`, and open it as pull request 1; the pull request URL is the value of `REVIEW_RUN_LIVE_PR` (`https://github.com/<owner>/review-run-live-fixture/pull/1`).
 
-**Isolation.** Each run gets a private `HOME` and `XDG_*` tree under pytest's temp dir. Two credentials are copied into it and deleted at the end of the suite: the gh `hosts.yml` (`REVIEW_RUN_LIVE_GH_CONFIG_DIR`, default `~/.config/gh`, so forgectl can read the fixture; `hosts.yml` is copied whole, so point the variable at a config holding only the fixture account) and Claude Code's login file (`REVIEW_RUN_LIVE_CLAUDE_LOGIN`, default `~/.claude/.credentials.json`; claude-session runs Claude Code under the private `HOME`, so without it the session ends `api_error`). The real review-run state, config and audit are never read or written; the tests post nothing to any pull request. Children are recorded by PID; the only signal sent goes to a recorded PID whose command line is confirmed first. At the end of the suite (or when building the tree fails) leftover `review-run` children and running agents of the private state are stopped by exact PID or id, the credential files are unlinked first, and the tree is removed and checked gone. A SIGKILL or SIGTERM of pytest bypasses these finalizers and leaves the credential copies under pytest's temp dir: delete them by hand. Claude Code may refresh the copied token under the private `HOME`, which could rotate the refresh token and invalidate the real login, which is why a token near expiry skips the suite.
+**Isolation.** Each run gets a private `HOME` and `XDG_*` tree under pytest's temp dir. Two credentials are copied into it and deleted at the end of the suite: the gh `hosts.yml` (`REVIEW_RUN_LIVE_GH_CONFIG_DIR`, default `~/.config/gh`, so forgectl can read the fixture; `hosts.yml` is copied whole, so point the variable at a config holding only the fixture account) and Claude Code's login file (`REVIEW_RUN_LIVE_CLAUDE_LOGIN`, default `~/.claude/.credentials.json`; claude-session runs Claude Code under the private `HOME`, so without it the session ends `api_error`). The real review-run state, config and audit are never read or written; the tests post nothing to any pull request. Children are recorded by PID; the only signal sent goes to a recorded PID whose command line is confirmed first. At the end of the suite (or when building the tree fails) leftover `review-run` children and running agents of the private state are stopped by exact PID or id, the credential files are unlinked first, and the tree is removed and checked gone. A SIGKILL or SIGTERM of pytest bypasses these finalizers and leaves the credential copies under pytest's temp dir: delete them by hand. The tmux files leave more behind after a SIGKILL of pytest: a private tmux server (socket `-L rrlive-*`, or `-L default` under a `TMUX_TMPDIR` in the temp directory) with its panes, the `claude` sessions in them and the credential copy. End the server with `tmux -S <that socket> kill-server` and delete the credential copy by hand. Claude Code may refresh the copied token under the private `HOME`, which could rotate the refresh token and invalidate the real login, which is why a token near expiry skips the suite.
 
 ### Results
 
@@ -230,7 +236,7 @@ Not exercised by the first round trip (the cases below cover some): a `$CSESSION
 | needs-input, then `resume` with a new artifact (#31) | first run exit 13 `escalated`/`needs_input`, no artifact; `resume --prompt-file` ends `done`, answer carried, artifact attached again | exit 13, one `post-escalate` delivery (schema-valid, no `post-run`); `resume` exit 0 `done`, the answer's codeword is the first word of the stored review body, `skill_checked`, the session has two result files, one `post-run` delivery (schema-valid, `tools_checked` true, `session_sandbox` `required`), no agent left. The guideline that made the model escalate is a trusted prompt line (`guidelines_file`) | $0.0198 | pass |
 | `post-run` payload carries the session posture and warning codes (#31) | `session_sandbox`, `tools_checked`, `tools_unexpected`, `warnings` | present and schema-valid in the payload above | in the row above | pass |
 | `--previous <run>` with a real stored `review.json` | accepted, run `done`, `previous_run` set | `done`, `previous_run` equals the id | $0.0079 | pass |
-| `--no-implicit-done` recovery (#2) | a session that ends without a report exits 14, agent-spawn makes its one report-resume | a configured profile denying `Bash(claude-session:*)` makes the report impossible, on the assumption that this deny beats the allow claude-session injects for its own report command (observed on Claude Code 2.1.334 in this run only, one observation; nothing pins the precedence, and the test fails loudly if it changes): two result files, `failed`/`unreported`, exit 14, one `post-run`, teardown `done`, no agent left. `--no-implicit-done` is accepted by the installed agent-spawn 0.38.3 and claude-session 0.45.4 on launch and resume. Recovery to `done` was seen once in a development run that only asked the model by guideline not to report; later runs of that wording, and a skill telling it not to, were ignored by the model in 5 of 5 runs, so the pass does not show a successful recovery by the model | $0.031 | pass: report-resume attempted, not a recovery (recovery to `done` by the model: observed once, not reproducible) |
+| `--no-implicit-done` recovery (#2) | a session that ends without a report exits 14, agent-spawn makes its one report-resume | a configured profile denying `Bash(claude-session:*)` makes the report impossible, on the assumption that this deny beats the allow claude-session injects for its own report command (observed on Claude Code 2.1.334 in this run only, one observation; nothing pins the precedence, and the test fails loudly if it changes): two result files, `failed`/`unreported`, exit 14, one `post-run`, teardown `done`, no agent left. `--no-implicit-done` is accepted by the installed agent-spawn 0.38.3 and claude-session 0.45.4 on launch and resume. Recovery to `done` was seen once in a development run that only asked the model by guideline not to report; later runs of that wording, and a skill telling it not to, were ignored by the model in 5 of 5 runs, so this pass does not show a successful recovery by the model. Both facts hold: that model-only recovery was not reproduced here, and a second pass later the same day reproduced the recovery mechanism with a plugin skill that defers the report (see "Recovery to `done`: the mechanism"). That second result proves the mechanism only, not that the bundled skill ever ends without a report | $0.031 | pass: report-resume attempted, not a recovery by the model (the mechanism is shown in the second pass) |
 | a second plugin's skill through `plugin_dirs` | both skills in the init `skills`, `skill_checked` true | `live-second:second-review` and `review-run:review-pr` listed, run `done`, no `skill_unchecked` | $0.0066 | pass |
 | skipped files: no file fits | `too_large`, `no_file_fits`, no agent | exit 12 `failed`/`too_large`, `lower_code` `no_file_fits`, `agent_id` null (real forgectl diff and files) | $0 | pass |
 | large PR, partial coverage | files over `limits.max_files` skipped, honest coverage | six files, `max_files: 3`: coverage `partial`; the `skipped` entries with reason `file_cap` are exactly `f0004`, `f0005`, `f0006` (the `file` field holds the manifest ids, assigned in manifest order, so this is deterministic) and `reviewed` is a subset of `f0001` to `f0003` (which of them the model claims is the model's; the others are `not_reviewed` skips) | $0.0068 | pass |
@@ -245,14 +251,122 @@ What the SIGKILL cases do not cover: the issue asks for a kill at each phase, ea
 
 A SIGKILL of pytest during this suite leaves its credential copy (the `gh` `hosts.yml` and the Claude login) in the pytest temp directory `rr-live-hc*`; delete it by hand (see the Isolation note above).
 
-**Not run, and why.**
+**Not run, and why.** (The second pass of 2026-12-02, below, ran several of these; this list is what remains after it.)
 
-- Fork pull request head: needs a fork of the private fixture repository owned by another account (a second login); not available.
-- Interactive mode and placement, window close, the tmux items of #39, the TUI on real terminals (#49): need a human at a terminal or tmux window.
-- macOS items (`/proc`-less runner liveness, Seatbelt, crontab prompts): need a Mac.
-- `cron install`/`uninstall` against the real crontab: never run from a probe (the crontab incident of 2026-11-28).
-- `label add|remove` and a post-run hook that talks to a real forge: would put a label or comment on a pull request; not done.
-- `show_facts` for a merged or closed pull request: needs a merged fixture pull request, and merging one is an outward effect on the fixture history.
-- Lease contention between real processes, the 120-minute backstop, and `agent-spawn stop` timings under load: need long or loaded runs; not attempted.
-- An escalated run answered by a human in tmux (`cancel` of it): needs a human.
-- 8 MiB or 16 MiB drafts, FIFO, hard-link or swapped-in artifacts: not a real-model case; covered by the unit tests with fakes only.
+- Fork pull request head: needs a pull request whose head repository differs from its base repository. That takes a fork of the private fixture repository (a second login, or an organization fork, which creates a repository): not done on purpose (no fork is ever made by the suite). `throwaway.create` with a ref that cannot be fetched ends `ref_unavailable` and leaves no record (observed below), which is the local half.
+- macOS items (`/proc`-less runner liveness, Seatbelt, crontab prompts, iTerm): need a Mac.
+- `cron install`/`uninstall`/`--dry-run` and any `crontab -l`: never run from a probe (the crontab incident of 2026-11-28). They stay untested live unless a fake `crontab` on `PATH` is enforced by an autouse guard, which would no longer be a live test.
+- `label add|remove` act on the run's own labels in the state store, not on a pull request label: nothing outward to test; the store-level behavior is unit tested. A post-run hook that talks to a real forge would put a comment or label on a pull request: not done.
+- The 120-minute backstop, `agent-spawn stop` timings under load, adoption after a killed launcher at several moments, FIFO, hard-link or swapped-in frozen artifacts against the real finalize, and a hostile `--previous` review: need long, loaded or billed runs; not attempted in the second pass.
+- `chattr +i`, bind mounts and another uid inside a run directory (`prune`): need root.
+- Latin-1 locale for the TUI: only the `C`, `POSIX` and `C.UTF-8` locales exist on this host.
+- A terminal that goes away without a SIGHUP (`nohup`, a closed ssh), bracketed paste, slow-link arrow keys and iTerm or WSL terminals for the TUI.
+- The interactive trust-dialog and approval prompts are answered by `send-keys`; an interactive `needs-input`/`blocked` run, `resume` into a new window, `agent-spawn resume --mode interactive` of a headless escalated run, and `--keep-on-exit failed` teardown of an unreported pane: not exercised.
+- Ubuntu 24.04 AppArmor, WSL, bubblewrap 0.10.0 and a kernel before 5.14: not available on this host.
+
+## Second pass (2026-12-02): no-model cases, TUI, interactive mode, envelopes, recovery
+
+Claude Code 2.1.334, forgectl 0.56.2, pr-comment 0.39.1, agent-spawn 0.38.3, claude-session 0.45.4, wtctl 1.2.2, termctl 0.25.1 (installed into the live tools directory like the others), tmux 3.5a (Homebrew), bubblewrap 0.13.1, Python 3.13, model `claude-haiku-5-5`, native Ubuntu 22.04 (kernel 5.15). Files: `tests/live/test_nomodel_cases.py`, `test_tui_tmux.py`, `test_envelopes.py`, `test_interactive_tmux.py`, `test_pr_states.py`, `test_recovery_attempts.py` and the helper `tmux_driver.py`. Everything runs on private HOME, XDG and `TMUX_TMPDIR` trees; credential copies are deleted at the end of each file.
+
+**Spend.** Counted from the session result files (A and B one billed run each, C four runs of which three are the test's repeats and one an earlier development run): recovery attempts $0.0847 (A $0.0053, B $0.0082, C four runs $0.0173, $0.0208, $0.0170, $0.0161), closed and merged pull request cases $0.0126, envelope cases (about nine headless sessions, several cancelled or killed before a result line) well under $0.10. Interactive sessions write no `result.json`, so their cost is not counted: three reached the model (two of them in the mid-run close and the full review), each a few cents or less on haiku. Parts: recovery $0.0847 and closed/merged pull requests $0.0126 (counted), envelope cases under about $0.10 (an estimate: several runs were cancelled or killed before a result line) and three interactive sessions at a few cents each (not counted): about $0.25 in all. This is a lower bound: failed runs and runs without a result line are not counted. No spend cap is enforced by the suite except the USD 0.30 stop in `test_recovery_attempts.py`.
+
+### Cases that need no model (`test_nomodel_cases.py`, 13 passed)
+
+| Case | Observed |
+|---|---|
+| wtctl throwaway lifecycle through the product's own `throwaway.create/find_ours/remove` (items 1, 2, 3, 5, 6, 12, 13 of the PR #94 note) | `path` is `<base_dir>/<id>` with a normalized `base_dir`; a plain 0700 directory of the invoking user whose realpath equals the path; the checkout holds the pinned ref; `list --throwaways` with both labels finds exactly the run's record, another run's label finds none; `remove` works with `--decision-id`; a removed record is not listed by default; a second `remove` is exit 10 (the product counts it as gone) |
+| three simultaneous `create --throwaway` calls on one repo (item 10) | all succeed, distinct ids and paths, each run finds only its own, all removed |
+| `create` with a ref that does not exist (item 11, local half) | `ref_unavailable`, `orphan_possible: false`, no record listed even with `--all` |
+| `wtctl create` killed with SIGKILL (its exact pid) 0.4 s in (items 7 to 9) | a `creating` or `partial` record is left (the test skips when the kill landed before any record); the product's `remove_all_ours` cannot remove a `creating` one (it returns "not gone" and names the id, so the code run records a leak, as designed), a partial one may be removable; wtctl's own `reconcile --yes` settles it and the list is empty afterwards |
+| real `pr-comment draft check` at 8 MiB, 16 MiB minus one, exactly 16 MiB (compact JSON of 64 KiB-body file-level findings) | exit 0, `valid: true`; one byte over: exit 2, one error at pointer `""`: `draft is larger than 16 MiB` (the review-run cap of 8 MiB on the gateway's stdin is below it and unchanged) |
+| `body` of 65536 and 65537 characters | valid, then invalid |
+| a real second process holding the `reconcile` lease | `review-run reconcile` exits 0 with `already_running: true`; the same while the holder is stopped with SIGSTOP (alive, not renewing: the lease is kept until its TTL); after the holder is killed (PID and start time verifiably gone) the next `reconcile` takes over at once |
+| eight simultaneous `reconcile` processes on one state root | all exit 0, at least one pass ran, `PRAGMA integrity_check` is `ok`, the lease row is gone afterwards |
+
+Prune races that need no root (mode-000 directories) are covered by the unit tests, which use the real file system; the root-only ones are in the list above.
+
+### TUI in tmux (`test_tui_tmux.py`, 13 passed)
+
+A private tmux server (`tmux -L <random> -f /dev/null`, `TMUX_TMPDIR` under the test directory, ended by `kill-server` on that socket), the command run as `echo BEFORE; python -m review_run tui ...; echo EXIT=$?`, seeded runs through the store API.
+
+| Case | Observed |
+|---|---|
+| draw and quit | header `review-run  page 1  3 runs`, column header, one row per run with the `>` marker, footer `j/k move  enter open  n/p page  r refresh  q quit`; `alternate_on` is 1 while open and 0 after `q`; the shell's `BEFORE` line is hidden while open and back after; `EXIT=0` |
+| keys | `j`/`k` move the marker; `n`/`p` page (with `--page-size 2`, page 2 holds one run, `p` on page 1 does nothing); `g`/`G`; Enter, Right open the detail (`run detail`, the run id, state, `running`); Esc and `h` go back to the list (they do not quit); `r` refreshes; a lone Esc in the list quits with 0 |
+| Alt+key, F5, `z`, `?` | ignored (the Esc of `M-x` followed by `x` is not read as back); the view stays |
+| resize with `resize-window` | the label column drops at 40 columns; at 15x2 the line is `terminal too ~` (the message is cut to the width with a `~`); it redraws at 100x30; a resize with the detail open keeps it |
+| read-only | with `--refresh 1s` over several refreshes, a detail view and every key: the store snapshot (database, directory entries) is identical and no `-wal`, `-shm`, audit or log file appears |
+| Ctrl-C through the controlling tty (`send-keys C-c`) | exit 130, alternate screen left, `BEFORE` visible again |
+| SIGTERM to the exact pid | exit 143, terminal restored |
+| the pane's session killed (tmux sends SIGHUP) | the process is gone within 10 s (it does not spin); its exit code is not observable once the pane is gone |
+| rows whose skill is not plain text (an ESC sequence, a bidi control, wide and combining characters) | the row cannot be read: the view skips it and the footer says `2 unreadable run(s) skipped` (two seeded rows); nothing of it reaches the screen, and the OSC title in it is not applied (`pane_title` unchanged). Labels, PR and repo are grammar-checked ASCII, so wide characters cannot reach the display through valid rows at all |
+| locales `C`, `POSIX`, `C.UTF-8` | list and detail draw in each, every line within 100 columns |
+| no store | exit 23 with `unavailable` on the screen; no `state.db` is created |
+
+Recorded, not asserted: the effect of `g` and `G` (jump to the top or bottom), that `r` refreshes (the view is only checked to stay up), the exact text of the detail view beyond `run detail`, the run id, state and `running`, and the SIGHUP exit code (not observable once the pane is gone). Asserted: page 2 holds one run, `p` on page 1 does nothing, every row is drawn at 40 columns, `terminal too ~` at 15x2, and two unreadable rows are reported with nothing of them on the screen (checked with `capture-pane -e` for escape sequences).
+
+### Interactive mode in tmux (`test_interactive_tmux.py`, 4 passed)
+
+termctl starts the window in a private tmux server: the test sets `TMUX_TMPDIR` to a fresh 0700 directory and `TERMCTL_SOCKET` to an absolute socket path in it, and refuses to run unless `termctl open --dry-run` names that socket (an unset or unusable `TMUX_TMPDIR` makes termctl fall back to `/tmp/tmux-<uid>/default`, the user's own server; it was seen to do so in a dry run only). The human is played with `send-keys`. On a fresh private HOME Claude Code shows, in order: the theme choice (Enter), a security note (Enter), the folder trust dialog (the default is `No, exit`: Down, Enter) and two `Yes, add it` approval dialogs (Down, Enter); a HOME that has seen them shows only the trust and the two approvals.
+
+**Fragility of the dialog handler.** The handler recognises the screen texts of Claude Code 2.1.334 (`Choose the text style`, `Press Enter to continue`, `Yes, I trust this folder`, the `No, exit` / `Yes, ...` approvals). A different version with other texts is not answered: the tests then skip with "Claude Code dialogs not recognised (version-dependent screen texts)" instead of failing or passing silently (the full-review test also skips when the run ends non-zero with a dialog still on the screen). Before any key is sent the tests read `agent-spawn show --json`: its placement is the mode string (`window`) and carries no socket path, so the check that the window sits on the private server is the `tmux list-windows` listing of the private socket plus termctl's dry run in the fixture.
+
+| Case | Expected (from the #39 note) | Observed | Cost |
+|---|---|---|---|
+| window closed (`tmux kill-window`) at the trust dialog | `failed`/`killed`, exit 15 | exit 15, state `failed`, reason `killed`, mode `interactive`; agent `torn_down`, `park_reason: killed`, `needs_attention` null, placement `window`; teardown `done`; no agent left | $0 |
+| user quits at the trust dialog (`No, exit`) | `failed`/`unreported`, exit 14 | exit 14, `unreported`; agent `park_reason: unreported`; teardown `done` | $0 |
+| window closed while the model is thinking | `killed`, exit 15 | exit 15, `killed`; agent `park_reason: killed`; no agent left | a few cents (not counted) |
+| a full interactive review | `done`, `skill_unchecked`, `tools_unchecked`; does the window auto-exit? | exit 0 `done` 20 s after the dialogs, warnings `skill_unchecked` and `tools_unchecked`, `agent.park_reason: done`; the window closed by itself (`auto_exit`), none left, no permission prompt was needed (`dontAsk`: a Bash call was denied, the model used Read instead) | a few cents (not counted) |
+
+Recorded, not asserted: the agent fields of the closed-window cases (`status`, `park_reason`, `needs_attention`, `placement`), the teardown values, the warnings of the killed runs, and the time and cost of the full review. Asserted: the exit code, state and reason of each case, no agent left (the first three cases), and for the full review exit 0 `done` with the `skill_unchecked` warning (the tests skip rather than fail when the dialogs are not recognised).
+
+### Real envelopes and states (`test_envelopes.py`, answers to review-watch#37)
+
+| Question | Observed |
+|---|---|
+| `--version` | `review-run 0.33.6` |
+| PR forms | a URL, an upper-case host, an upper-case owner and `host/owner/repo#N` all give the same canonical `pr` (`github.com/<owner>/<repo>#N`) |
+| `no_tmux` | `run --mode interactive` with a `PATH` that has no tmux: exit 12, `{"error": {"code": "failed", "reason": "no_tmux", "tool": "termctl", "lower_code": "tmux_missing", "message": ...}}`; nothing allocated (`agent-spawn list` empty). With a private `TMUX_TMPDIR` that termctl refuses (group-writable) the `lower_code` is `server_unavailable` |
+| `schema_newer` | with `schema_version` 999 in `state.db`: `list`, `show`, `reconcile` and `run` exit 12 `{"error": {"code": "failed", "reason": "schema_newer", "details": {"found": 999, "known": 3}}}`; `list --read-only` exits 23 `{"code": "unavailable", "reason": "store_newer", "details": {"found": 999, "known": 3}}`. `run --dry-run` exits 0 with `would_exit: 0` (filed as #137) |
+| `plugin_changed` | an escalated run of `--skill live-extra:extra-review`; after a byte appended to that plugin's SKILL.md, `resume` exits 12 `{"error": {"code": "failed", "reason": "plugin_changed", "message": "the plugin directories changed since the run was created"}}`, no `tool`, and the run stays `escalated`/`needs_input`. A change to a plugin directory that was not passed (only listed in `plugin_dirs`) is not seen: the hash covers the passed directories |
+| `run --no-wait --json` | exit 0, `state: running`, `phase: session`, `exit_code: null`, `agent_id` and `csession_id` set, `anchor` (`base_ref`, `base_sha`, `head_sha`, `merge_base_sha`) set, `head_sha`, labels as given in order with duplicates kept (`["z=1","a=1","a=1"]`) |
+| `show` of an escalated run | exit 0 (the run's 13 is `run`'s and `resume`'s exit code, not `show`'s) |
+| `show --draft` without a stored draft | exit 10 `not_found`, `details.run_id`, message `the run has no stored draft` (running, escalated and killed runs alike) |
+| `cancel` of a live agent (`run --no-wait`) | exit 0, `{action: "stop", changed: true, run: ...}`; the run is `failed`/`canceled`, exit_code 143, teardown `done`, no agent left |
+| `cancel` of an escalated run | exit 0, `action: "none"`, `changed: true`; the run is `failed`/`canceled`, 143, teardown `done`, no agent left |
+| `cancel` of a run whose runner was SIGKILLed before the agent existed | exit 0, `action: "none"`, `changed: false`: the refresh inside `cancel` had already ended the run `failed`/`runner_lost` (exit_code 12); a second `cancel` exit 0 `changed: false`; an unknown id exit 10 `not_found` (`no such run`) |
+| SIGTERM / SIGINT during a blocking `run` once an agent id is stored | exit 143 / 130, one run object on stdout, the run `failed`/`canceled` with `cancel_requested_at` set and exit_code 143 / 130, no agent left |
+| SIGHUP during a blocking `run`, once the run is in its session phase with an agent id stored (the launcher may still have been in flight) | exit 130, nothing on stdout, the run stays `running` with no cancellation recorded and one agent still live (all asserted). A later `wait` was observed to end it `failed`/`launch_failed` (exit 12, `failure.tool` `agent-spawn`, `lower_code` `launch_failed`), teardown `done`: a SUSPECTED product bug, filed as issue #138 (docs/interface.md says SIGHUP only stops waiting, and recovery is `runner_lost` or adoption). It is recorded, not claimed as correct; the test asserts only a terminal state with teardown `done` for that `wait` |
+| stderr in `--json` mode | the one-line human message (`review-run: failed: ...`) is also printed on stderr next to the JSON envelope on stdout |
+
+Not observed: `retry_after` placement in a retryable `lower_failed` (needs a rate-limited forgectl), the `--help` text beyond its first line, and a rate-limit envelope.
+
+### A pull request closed or merged during the review (`test_pr_states.py`, 2 passed)
+
+Outward effects, all in the private fixture repository: two throwaway branches and pull requests per case through the GitHub API, the merged case merged into a throwaway base branch (asserted `!= main` before the call; `main` is unchanged), the branches deleted afterwards (the closed and merged pull requests #3 and #4 stay as records). Nothing is posted: no review, no comment, no label. Because the file writes, it skips unless the repository named by `REVIEW_RUN_LIVE_PR` is private (`gh api repos/<owner>/<repo> --jq .private`, with the copied gh login) or `REVIEW_RUN_LIVE_ALLOW_WRITES=1` is set. Writes: throwaway branches, pull requests and a squash merge into a throwaway base branch. At the end each branch deletion is checked: a failure or timeout is reported as a warning and an assertion that lists the branches left.
+
+| Case | Observed | Cost |
+|---|---|---|
+| review launched with `run --no-wait`, the PR closed, then `wait` | `done`, exit 0; `forgectl show` of it is `state: closed` with the same head; `summary.head_moved` false (the end head read is not state-checked, as designed) | $0.0061 |
+| the same with the PR merged into a throwaway base | `done`, exit 0; `state: merged`, `merged_head_sha` present, `head_moved` false | $0.0065 |
+| a new `run --dry-run` on each | exit 20 `refused`, reason `not_open`, `details.state` `closed` / `merged`, `tool` `forgectl` | $0 |
+
+### Recovery to `done`: the mechanism (#2, `test_recovery_attempts.py`)
+
+`--no-implicit-done` recovery: a session whose first run ends without a report is resumed once by agent-spawn, and that run reports. Three ways were tried, then the one that worked was repeated. The test file starts five billed runs: A once, B once, C three times (`parametrize`); the table's "4 of 4" for C is those three plus one earlier development run of C.
+
+| Attempt | Observed |
+|---|---|
+| A. `max_turns: 2` | first run stops at the turn limit: exit 16, `failed`/`timeout`, one result file, no resume. By claude-session's outcome table the turn limit is `timeout`, not `exited-unreported`, so this can never reach the report resume |
+| B. a guideline saying to end the turn without reporting | the model reported in the first run anyway: `done`, one result file |
+| C. a plugin skill that says: write the files, end the turn with `files written`, report only when the supervisor's follow-up message arrives | 4 of 4 runs (the 3 test repeats and the development run): first run issues 0 `claude-session report` commands, agent-spawn's automatic report resume starts a second run (two result files), which issues 1 report; the run ends `done`, exit 0, no warning |
+
+What this proves, and what it does not. It proves the recovery MECHANISM only: with a plugin skill that is itself told to defer the report, the first run ends without one, agent-spawn's automatic report resume starts a second run, that run reports and the run ends `done`. It does not show that the bundled skill ever ends a first run without a report: attempt B showed the bundled skill reporting in its first run, so the end-to-end case of an unreported bundled-skill run recovering stays unobserved. The header's wording still tells the model that the run is lost without a report, so a guideline alone is not enough.
+
+Assertions. Attempt A records its outcome (expected exit 16, `timeout`, one result file) and asserts only the closed exit codes, plus reason `timeout` when the exit is 16. Attempt B is model dependent: only the closed exit codes are asserted and its outcome is a noted observation. Attempt C must not pass when no recovery happens: it asserts two result files, 0 report commands in the first run and at least 1 in the second, and the final state `done` with exit 0; when the model reported in its first run (one result file) it skips with that reason.
+
+### Corrections and findings
+
+- termctl resolves its server from `TMUX_TMPDIR` only when that directory exists and is not group- or world-writable; otherwise it silently uses `/tmp/tmux-<uid>/default`. A live test that opens windows must pin the socket (done above).
+- Claude Code on a fresh HOME shows the dialogs listed above even with the login file copied; a HOME seeded from a previous run shows only the trust and approval dialogs.
+- A dry run does not report `schema_newer` (#137).
