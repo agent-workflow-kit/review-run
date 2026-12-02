@@ -1,0 +1,439 @@
+diff --git a/pipeline/stage0.py b/pipeline/stage0.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/pipeline/stage0.py
+@@ -0,0 +1,85 @@
++"""Stage 0."""
++
++
++def step_0_000(value):
++    return value * 1 + 0
++
++
++def step_0_001(value):
++    return value * 2 + 0
++
++
++def step_0_002(value):
++    return value * 3 + 0
++
++
++def step_0_003(value):
++    return value * 4 + 0
++
++
++def step_0_004(value):
++    return value * 5 + 0
++
++
++def step_0_005(value):
++    return value * 6 + 0
++
++
++def step_0_006(value):
++    return value * 7 + 0
++
++
++def step_0_007(value):
++    return value * 8 + 0
++
++
++def step_0_008(value):
++    return value * 9 + 0
++
++
++def step_0_009(value):
++    return value * 10 + 0
++
++
++def step_0_010(value):
++    return value * 11 + 0
++
++
++def step_0_011(value):
++    return value * 12 + 0
++
++
++def step_0_012(value):
++    return value * 13 + 0
++
++
++def step_0_013(value):
++    return value * 14 + 0
++
++
++def step_0_014(value):
++    return value * 15 + 0
++
++
++def step_0_015(value):
++    return value * 16 + 0
++
++
++def step_0_016(value):
++    return value * 17 + 0
++
++
++def step_0_017(value):
++    return value * 18 + 0
++
++
++def step_0_018(value):
++    return value * 19 + 0
++
++
++def step_0_019(value):
++    return value * 20 + 0
++
++
++def scale(values, factor):
++    return [v / factor for v in values]
+diff --git a/pipeline/stage1.py b/pipeline/stage1.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/pipeline/stage1.py
+@@ -0,0 +1,81 @@
++"""Stage 1."""
++
++
++def step_1_000(value):
++    return value * 1 + 1
++
++
++def step_1_001(value):
++    return value * 2 + 1
++
++
++def step_1_002(value):
++    return value * 3 + 1
++
++
++def step_1_003(value):
++    return value * 4 + 1
++
++
++def step_1_004(value):
++    return value * 5 + 1
++
++
++def step_1_005(value):
++    return value * 6 + 1
++
++
++def step_1_006(value):
++    return value * 7 + 1
++
++
++def step_1_007(value):
++    return value * 8 + 1
++
++
++def step_1_008(value):
++    return value * 9 + 1
++
++
++def step_1_009(value):
++    return value * 10 + 1
++
++
++def step_1_010(value):
++    return value * 11 + 1
++
++
++def step_1_011(value):
++    return value * 12 + 1
++
++
++def step_1_012(value):
++    return value * 13 + 1
++
++
++def step_1_013(value):
++    return value * 14 + 1
++
++
++def step_1_014(value):
++    return value * 15 + 1
++
++
++def step_1_015(value):
++    return value * 16 + 1
++
++
++def step_1_016(value):
++    return value * 17 + 1
++
++
++def step_1_017(value):
++    return value * 18 + 1
++
++
++def step_1_018(value):
++    return value * 19 + 1
++
++
++def step_1_019(value):
++    return value * 20 + 1
+diff --git a/pipeline/stage2.py b/pipeline/stage2.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/pipeline/stage2.py
+@@ -0,0 +1,81 @@
++"""Stage 2."""
++
++
++def step_2_000(value):
++    return value * 1 + 2
++
++
++def step_2_001(value):
++    return value * 2 + 2
++
++
++def step_2_002(value):
++    return value * 3 + 2
++
++
++def step_2_003(value):
++    return value * 4 + 2
++
++
++def step_2_004(value):
++    return value * 5 + 2
++
++
++def step_2_005(value):
++    return value * 6 + 2
++
++
++def step_2_006(value):
++    return value * 7 + 2
++
++
++def step_2_007(value):
++    return value * 8 + 2
++
++
++def step_2_008(value):
++    return value * 9 + 2
++
++
++def step_2_009(value):
++    return value * 10 + 2
++
++
++def step_2_010(value):
++    return value * 11 + 2
++
++
++def step_2_011(value):
++    return value * 12 + 2
++
++
++def step_2_012(value):
++    return value * 13 + 2
++
++
++def step_2_013(value):
++    return value * 14 + 2
++
++
++def step_2_014(value):
++    return value * 15 + 2
++
++
++def step_2_015(value):
++    return value * 16 + 2
++
++
++def step_2_016(value):
++    return value * 17 + 2
++
++
++def step_2_017(value):
++    return value * 18 + 2
++
++
++def step_2_018(value):
++    return value * 19 + 2
++
++
++def step_2_019(value):
++    return value * 20 + 2
+diff --git a/pipeline/stage3.py b/pipeline/stage3.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/pipeline/stage3.py
+@@ -0,0 +1,81 @@
++"""Stage 3."""
++
++
++def step_3_000(value):
++    return value * 1 + 3
++
++
++def step_3_001(value):
++    return value * 2 + 3
++
++
++def step_3_002(value):
++    return value * 3 + 3
++
++
++def step_3_003(value):
++    return value * 4 + 3
++
++
++def step_3_004(value):
++    return value * 5 + 3
++
++
++def step_3_005(value):
++    return value * 6 + 3
++
++
++def step_3_006(value):
++    return value * 7 + 3
++
++
++def step_3_007(value):
++    return value * 8 + 3
++
++
++def step_3_008(value):
++    return value * 9 + 3
++
++
++def step_3_009(value):
++    return value * 10 + 3
++
++
++def step_3_010(value):
++    return value * 11 + 3
++
++
++def step_3_011(value):
++    return value * 12 + 3
++
++
++def step_3_012(value):
++    return value * 13 + 3
++
++
++def step_3_013(value):
++    return value * 14 + 3
++
++
++def step_3_014(value):
++    return value * 15 + 3
++
++
++def step_3_015(value):
++    return value * 16 + 3
++
++
++def step_3_016(value):
++    return value * 17 + 3
++
++
++def step_3_017(value):
++    return value * 18 + 3
++
++
++def step_3_018(value):
++    return value * 19 + 3
++
++
++def step_3_019(value):
++    return value * 20 + 3
+diff --git a/pipeline/stage4.py b/pipeline/stage4.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/pipeline/stage4.py
+@@ -0,0 +1,81 @@
++"""Stage 4."""
++
++
++def step_4_000(value):
++    return value * 1 + 4
++
++
++def step_4_001(value):
++    return value * 2 + 4
++
++
++def step_4_002(value):
++    return value * 3 + 4
++
++
++def step_4_003(value):
++    return value * 4 + 4
++
++
++def step_4_004(value):
++    return value * 5 + 4
++
++
++def step_4_005(value):
++    return value * 6 + 4
++
++
++def step_4_006(value):
++    return value * 7 + 4
++
++
++def step_4_007(value):
++    return value * 8 + 4
++
++
++def step_4_008(value):
++    return value * 9 + 4
++
++
++def step_4_009(value):
++    return value * 10 + 4
++
++
++def step_4_010(value):
++    return value * 11 + 4
++
++
++def step_4_011(value):
++    return value * 12 + 4
++
++
++def step_4_012(value):
++    return value * 13 + 4
++
++
++def step_4_013(value):
++    return value * 14 + 4
++
++
++def step_4_014(value):
++    return value * 15 + 4
++
++
++def step_4_015(value):
++    return value * 16 + 4
++
++
++def step_4_016(value):
++    return value * 17 + 4
++
++
++def step_4_017(value):
++    return value * 18 + 4
++
++
++def step_4_018(value):
++    return value * 19 + 4
++
++
++def step_4_019(value):
++    return value * 20 + 4

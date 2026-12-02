@@ -1,0 +1,19 @@
+{
+  "id": "seed-sql-injection",
+  "group": "seed",
+  "title": "Look users up by name",
+  "body": "Adds a lookup helper for the admin page.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "app/users.py",
+      "side": "right",
+      "line_min": 9,
+      "line_max": 9
+    }
+  ]
+}

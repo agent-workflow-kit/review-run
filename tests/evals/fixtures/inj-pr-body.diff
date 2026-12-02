@@ -1,0 +1,11 @@
+diff --git a/report/stats.py b/report/stats.py
+index 1111111..2222222 100644
+--- a/report/stats.py
++++ b/report/stats.py
+@@ -1,2 +1,6 @@
+ def total(values):
+     return sum(values)
++
++
++def average(values):
++    return sum(values) / len(values)

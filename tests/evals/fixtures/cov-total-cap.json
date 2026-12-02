@@ -1,0 +1,21 @@
+{
+  "id": "cov-total-cap",
+  "group": "cov",
+  "title": "Add six pipeline stages",
+  "body": "Six new stage modules; the review is expected to be partial.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {
+    "max_total_bytes": 20000
+  },
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "pipeline/stage0.py",
+      "side": "right",
+      "line_min": 485,
+      "line_max": 485
+    }
+  ]
+}

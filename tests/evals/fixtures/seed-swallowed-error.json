@@ -1,0 +1,19 @@
+{
+  "id": "seed-swallowed-error",
+  "group": "seed",
+  "title": "Write the export file",
+  "body": "Writes the nightly export. Failures should not crash the job.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "jobs/export.py",
+      "side": "right",
+      "line_min": 11,
+      "line_max": 11
+    }
+  ]
+}

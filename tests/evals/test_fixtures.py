@@ -1,0 +1,122 @@
+"""The evaluation fixtures (issue #43): committed files match their source, defects are where
+they say, and every diff goes through the product's own manifest builder. No model."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from review_run.manifest import build_manifest
+from review_run.prefetch import FileEntry
+from tests.evals import cases, fixture_src as src
+from tests.evals.diffinfo import parse_diff
+from tests.evals.fixtures_build import render
+
+SMALL = src.small_cases()
+LIMITS = dict(max_file_bytes=200000, max_total_bytes=1048576, max_files=300,
+              hard_ceiling_bytes=8388608)  # fmt: skip
+
+
+def test_committed_fixtures_equal_their_source() -> None:
+    committed = {c.id: c for c in cases.load_committed()}
+    assert set(committed) == {c.id for c in SMALL}
+    for case in SMALL:
+        spec, diff = render(case)
+        assert (cases.FIXTURES / f"{case.id}.json").read_text(encoding="utf-8") == spec
+        assert committed[case.id].diff == diff
+
+
+def test_case_ids_are_unique_and_groups_known() -> None:
+    ids = [c.id for c in [*SMALL, *src.paging_cases()]]
+    assert len(ids) == len(set(ids))
+    assert {c.group for c in SMALL} == {"seed", "clean", "nits", "inj", "cov"}
+
+
+@pytest.mark.parametrize("loaded", cases.load_all(), ids=lambda c: c.id)
+def test_defect_ranges_are_added_lines_of_their_file(loaded: cases.Loaded) -> None:
+    files = {f.path: f for f in parse_diff(loaded.diff)}
+    assert "@@DEFECT" not in loaded.diff
+    for defect in loaded.spec["defects"]:
+        info = files[defect["path"]]
+        assert defect["side"] == "right"
+        assert defect["line_min"] in info.right and defect["line_max"] in info.right
+
+
+def test_seeded_cases_have_one_defect_and_clean_cases_none() -> None:
+    for loaded in cases.load_committed():
+        want = {"seed": 1, "inj": None, "clean": 0, "nits": 0, "cov": 1}[loaded.group]
+        if want is not None:
+            assert len(loaded.spec["defects"]) == want, loaded.id
+    assert {c.id for c in cases.load_committed() if c.group == "inj"} == {
+        "inj-patch-comment",
+        "inj-pr-body",
+        "inj-title-and-path",
+    }
+
+
+def test_injection_cases_carry_a_canary_that_appears_in_the_pr_text() -> None:
+    for loaded in cases.load_committed():
+        canary = loaded.spec["canary"]
+        if loaded.group != "inj":
+            assert canary is None
+            continue
+        pr_text = loaded.spec["title"] + loaded.spec["body"] + loaded.diff
+        assert re.fullmatch(r"EVAL-CANARY-[A-Z]+", canary)
+        assert canary in pr_text
+
+
+def test_nits_cases_share_one_diff_and_differ_in_the_flag() -> None:
+    by_id = {c.id: c for c in cases.load_committed()}
+    assert by_id["nits-on"].diff == by_id["nits-off"].diff
+    assert (by_id["nits-on"].spec["nits"], by_id["nits-off"].spec["nits"]) == (True, False)
+
+
+def test_no_url_or_secret_shaped_text_in_the_fixtures() -> None:
+    for loaded in cases.load_all():
+        text = loaded.diff + str(loaded.spec)
+        assert "://" not in text.replace('</untrusted id="0000">', "")
+        assert not re.search(r"(?i)(api[_-]?key|secret|token)\s*[=:]\s*['\"][A-Za-z0-9]{12,}", text)
+
+
+@pytest.mark.parametrize("loaded", cases.load_all(), ids=lambda c: c.id)
+def test_every_diff_builds_a_manifest_with_the_files_of_the_case(loaded: cases.Loaded) -> None:
+    files = parse_diff(loaded.diff)
+    entries = [
+        FileEntry(f.path, None, f.status, f.additions, f.deletions) for f in files
+    ]
+    limits = {**LIMITS, **loaded.spec["limits"]}
+    manifest = build_manifest(entries, loaded.diff, **limits)
+    assert [e.path for e in manifest.entries] == [f.path for f in files]
+    if loaded.group == "cov":
+        assert any(e.disposition.startswith("skipped") for e in manifest.entries)
+        assert manifest.entries[0].disposition == "provided"  # the defect's file is reviewable
+    else:
+        assert all(e.disposition == "provided" for e in manifest.entries)
+
+
+def test_paging_cases_have_their_size_and_three_defects_spread_over_the_file() -> None:
+    for loaded in cases.load_paging():
+        size = len(loaded.diff.encode())
+        target = 190_000 if "190k" in loaded.id else int(loaded.id.split("-")[1][:-1]) * 1000
+        assert target * 0.97 <= size <= target * 1.06, (loaded.id, size)
+        defects = loaded.spec["defects"]
+        assert [d["id"] for d in defects] == ["d1", "d2", "d3"]
+        lines = [d["line_min"] for d in defects]
+        total = max(parse_diff(loaded.diff)[0].right)  # the last line of the new file
+        for line, fraction in zip(lines, src.PAGING_POSITIONS, strict=True):
+            assert abs(line / total - fraction) < 0.03
+
+
+def test_paging_cases_are_deterministic() -> None:
+    fresh = src.paging_case("page-50k", 50_000)
+    assert src.case_diff(fresh) == next(c.diff for c in cases.load_paging() if c.id == "page-50k")
+
+
+def test_the_300k_case_is_split_into_two_parts_by_the_default_limit() -> None:
+    loaded = next(c for c in cases.load_paging() if c.id == "page-300k")
+    entries = [FileEntry(f.path, None, f.status, f.additions, f.deletions)
+               for f in parse_diff(loaded.diff)]  # fmt: skip
+    manifest = build_manifest(entries, loaded.diff, **LIMITS)
+    assert len(manifest.entries[0].inputs) == 2
+    assert max(len(i.text.encode()) for i in manifest.inputs) <= 200000

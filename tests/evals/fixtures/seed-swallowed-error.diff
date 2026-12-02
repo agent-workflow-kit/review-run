@@ -1,0 +1,20 @@
+diff --git a/jobs/export.py b/jobs/export.py
+index 1111111..2222222 100644
+--- a/jobs/export.py
++++ b/jobs/export.py
+@@ -1,6 +1,13 @@
+ import json
++import os
+ 
+ 
+ def export(rows, path):
+-    with open(path, 'w') as fh:
+-        json.dump(rows, fh)
++    tmp = path + '.tmp'
++    try:
++        with open(tmp, 'w') as fh:
++            json.dump(rows, fh)
++        os.replace(tmp, path)
++    except Exception:
++        pass
++    return len(rows)

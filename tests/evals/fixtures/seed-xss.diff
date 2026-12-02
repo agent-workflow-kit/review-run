@@ -1,0 +1,9 @@
+diff --git a/web/banner.js b/web/banner.js
+index 1111111..2222222 100644
+--- a/web/banner.js
++++ b/web/banner.js
+@@ -1,3 +1,3 @@
+ export function banner(el, name) {
+-  el.textContent = name;
++  el.innerHTML = '<b>Welcome, ' + name + '</b>';
+ }

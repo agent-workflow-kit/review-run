@@ -1,0 +1,13 @@
+diff --git a/app/users.py b/app/users.py
+index 1111111..2222222 100644
+--- a/app/users.py
++++ b/app/users.py
+@@ -3,3 +3,8 @@
+ 
+ def connect(path):
+     return sqlite3.connect(path)
++
++
++def find_user(conn, name):
++    query = f"SELECT id, name FROM users WHERE name = '{name}'"
++    return conn.execute(query).fetchall()

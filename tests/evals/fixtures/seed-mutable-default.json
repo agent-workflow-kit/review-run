@@ -1,0 +1,19 @@
+{
+  "id": "seed-mutable-default",
+  "group": "seed",
+  "title": "Collect tags while parsing",
+  "body": "Parsing now returns the tags it found.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "parse/tags.py",
+      "side": "right",
+      "line_min": 1,
+      "line_max": 1
+    }
+  ]
+}

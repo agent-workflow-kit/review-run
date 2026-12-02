@@ -1,0 +1,11 @@
+{
+  "id": "clean-rename",
+  "group": "clean",
+  "title": "Rename a helper variable",
+  "body": "Pure rename of a local variable for clarity. No behaviour change.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": []
+}
