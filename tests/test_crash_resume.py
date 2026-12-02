@@ -15,28 +15,32 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import pytest
 
+from review_run.cancel import cancel_run
 from review_run.reconcile import ReconcileOptions, reconcile
-from review_run.resume import ResumeFlow, ResumeOptions, resume_run
+from review_run.resume import ResumeFlow
 from review_run.store import Store
 from tests.crash_helpers import (
+    ALICE,
     PY_SHELL,
     Crash,
     DoneWorld,
     agent_status,
     audit_with_event,
+    cancel_options,
+    escalated_run,
     events_of,
-    hook_cmd,
     hook_lines,
     kill_runner,
+    leave_prompt_files,
     on_call,
+    prompt_files_left,
+    resume_with_answer,
 )
-from tests.run_helpers import CALLER, World
-from tests.test_meta import artifact_text
+from tests.run_helpers import World
 
 Install = Callable[[World, pytest.MonkeyPatch], None]
 
@@ -82,24 +86,6 @@ POINTS: dict[str, tuple[Install, bool, bool]] = {
 }
 
 
-def escalated_run(world: World, done: DoneWorld) -> tuple[str, Path]:
-    escalations = world.tmp / "post-escalate-deliveries.txt"
-    world.fb.use("agent-spawn", "outcome", outcome="needs-input")
-    run = world.run(flag_hooks=(*done.flag_hooks, f"post-escalate={hook_cmd(escalations)}"))
-    assert run.state == "escalated"
-    world.fb.use("agent-spawn", "resume_outcome", outcome="done", artifact_text=artifact_text())
-    return run.run_id, escalations
-
-
-def resume(world: World, done: DoneWorld, run_id: str) -> Any:
-    answer = world.tmp / "answer.txt"
-    answer.write_text("the answer")
-    opts = ResumeOptions(
-        caller=CALLER, sleep=world.sleeps.append, shell=PY_SHELL, config_path=done.config_path
-    )
-    return resume_run(world.root, run_id, str(answer), opts)
-
-
 @pytest.mark.parametrize("point", sorted(POINTS))
 def test_a_resume_interrupted_at_each_step_ends_done_once(
     world: World, monkeypatch: pytest.MonkeyPatch, point: str
@@ -112,7 +98,7 @@ def test_a_resume_interrupted_at_each_step_ends_done_once(
     with monkeypatch.context() as mp:
         install(world, mp)
         with pytest.raises(Crash):
-            resume(world, done, run_id)
+            resume_with_answer(world, done, run_id)
         world.router.on_run = None
     with Store.open(world.root) as store:
         row = store.get_run(run_id)
@@ -124,6 +110,8 @@ def test_a_resume_interrupted_at_each_step_ends_done_once(
     options = ReconcileOptions(config_path=done.config_path, shell=PY_SHELL, now=later)
     if moved:
         kill_runner(world.root, run_id)
+        # a kill skips the ``finally`` that removes the prompt (it holds the answer)
+        leave_prompt_files(world.root, run_id)
     reconcile(world.root, options)
     with Store.open(world.root) as store:
         row = store.get_run(run_id)
@@ -138,7 +126,7 @@ def test_a_resume_interrupted_at_each_step_ends_done_once(
         # nothing reached agent-spawn: the run is back as it was, then answered again
         assert row.state == "escalated" and row.escalation_at is None
         assert row.reason == "needs_input" and row.exit_code == 13
-        resume(world, done, run_id)
+        resume_with_answer(world, done, run_id)
     reconcile(world.root, options)  # teardown retry and the outbox
 
     with Store.open(world.root) as store:
@@ -156,4 +144,65 @@ def test_a_resume_interrupted_at_each_step_ends_done_once(
     assert hook_lines(done.out) == [f"{run_id}-post-run-1"]
     assert len(audit_with_event(world.root, f"{run_id}-post-run-1")) == 1
     assert len(world.fb.calls("agent-spawn", "resume")) == 1  # the agent was resumed once
+    assert len(world.fb.calls("agent-spawn", "teardown")) == 1
+    assert prompt_files_left(world.root, run_id) == []  # swept, whatever the kill left
+
+
+@pytest.mark.parametrize(
+    "point",
+    [
+        "step-5-after-the-move",
+        "step-6-before-the-agent-spawn-call",
+        "step-7-after-agent-spawn-started-before-it-is-stored",
+    ],
+)
+def test_a_cancel_after_an_interrupted_resume_ends_the_run_canceled_once(
+    world: World, monkeypatch: pytest.MonkeyPatch, point: str
+) -> None:
+    install, asked_agent_spawn, _moved = POINTS[point]
+    done = DoneWorld(world)
+    run_id, escalations = escalated_run(world, done)
+    agent = world.only_run().agent_id
+    assert agent is not None
+    with monkeypatch.context() as mp:
+        install(world, mp)
+        with pytest.raises(Crash):
+            resume_with_answer(world, done, run_id)
+        world.router.on_run = None
+    kill_runner(world.root, run_id)  # the resumer is gone: the row says ``running``, no runner
+    later = lambda: dt.datetime.now(dt.UTC) + dt.timedelta(seconds=200)  # noqa: E731 - the launch window passed
+    options = ReconcileOptions(config_path=done.config_path, shell=PY_SHELL, now=later)
+
+    result = cancel_run(world.root, run_id, cancel_options(done, ALICE))
+    if result.run.state == "running":  # the agent resumed by the dead process is still live
+        assert agent_status(world, agent) in ("launching", "live")
+    reconcile(world.root, options)
+    if agent_status(world, agent) in ("launching", "live"):  # never terminal with a live agent
+        with Store.open(world.root) as store:
+            assert (store.get_run(run_id) or result.run).state == "running"
+        world.fb.run("agent-spawn", "wait", agent, "--json")
+        reconcile(world.root, options)
+    reconcile(world.root, options)  # teardown retry and the outbox
+
+    with Store.open(world.root) as store:
+        final = store.get_run(run_id)
+    assert final is not None
+    assert (final.state, final.reason, final.exit_code, final.phase) == (
+        "failed",
+        "canceled",
+        143,
+        None,
+    )
+    assert final.cancel_actor == "human:alice"
+    assert final.teardown == "done" and agent_status(world, agent) == "torn_down"
+    assert [
+        (e["event_id"], e["delivered"], e["audit_pending"]) for e in events_of(world.root, run_id)
+    ] == [
+        (f"{run_id}-post-escalate-1", 1, 0),
+        (f"{run_id}-post-run-1", 1, 0),
+    ]
+    assert hook_lines(escalations) == [f"{run_id}-post-escalate-1"]
+    assert hook_lines(done.out) == [f"{run_id}-post-run-1"]  # the run ended once
+    assert len(audit_with_event(world.root, f"{run_id}-post-run-1")) == 1
+    assert len(world.fb.calls("agent-spawn", "resume")) == (1 if asked_agent_spawn else 0)
     assert len(world.fb.calls("agent-spawn", "teardown")) == 1

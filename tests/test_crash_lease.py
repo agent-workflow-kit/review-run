@@ -11,12 +11,16 @@ cannot renew, end the run or deliver anything.
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
 from review_run import finalize as fin
 from review_run.errors import ReviewRunError
+from review_run.keeper import LeaseKeeper
 from review_run.reconcile import ReconcileOptions, reconcile
 from review_run.store import Expect, LeaseLostError, Store, lease_name
 from tests.crash_helpers import (
@@ -122,3 +126,100 @@ def test_the_waiter_of_a_held_lease_is_told_the_stored_row_not_an_error(
         except ReviewRunError as exc:  # pragma: no cover - the failure this test pins
             pytest.fail(f"a held lease must not raise: {exc}")
         assert row.state == "running"
+
+
+def test_a_stale_holder_can_neither_begin_the_finalize_phase_nor_record_a_teardown(
+    world: World, clock: FakeStoreClock
+) -> None:
+    done = DoneWorld(world)
+    run_id = done.parked()
+    name = lease_name(run_id)
+    with Store.open(world.root) as store:
+        stale = store.acquire_lease(name)
+        assert stale is not None
+        clock.advance(301)  # not renewed: another finalizer takes the lease over
+        taker = store.acquire_lease(name)
+        assert taker is not None and taker.token != stale.token
+        before = store.get_run(run_id)
+        assert before is not None
+        with pytest.raises(LeaseLostError):
+            store.begin_finalize(run_id, before.key, lease=stale)
+        with pytest.raises(LeaseLostError):
+            store.set_teardown(run_id, "done", lease=stale)
+        assert store.get_run(run_id) == before  # neither wrote anything
+        assert store.begin_finalize(run_id, before.key, lease=taker) is True  # the holder can
+
+
+def test_a_finalizer_whose_lease_is_lost_in_the_middle_stops_and_the_next_one_ends_the_run(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done = DoneWorld(world)
+    run_id = done.parked()
+    keepers: list[LeaseKeeper] = []
+
+    class Spy(LeaseKeeper):
+        def __init__(self, *args: Any, **kw: Any) -> None:
+            super().__init__(*args, **kw)
+            keepers.append(self)
+
+    monkeypatch.setattr(fin, "LeaseKeeper", Spy)
+
+    def lose_the_lease(argv: Any) -> None:
+        # the keeper learned, while the finalizer waited for the session check, that the lease
+        # was taken over (its flag lags the database: the row is still ours)
+        if str(argv[0]).endswith("claude-session") and list(argv[1:2]) == ["status"]:
+            keepers[-1].lost.set()
+
+    world.router.on_run = lose_the_lease
+    with pytest.raises(ReviewRunError):
+        finalize(world, run_id)
+    world.router.on_run = None
+    with Store.open(world.root) as store:
+        row = store.get_run(run_id)
+    assert row is not None and (row.state, row.phase) == ("running", "finalize")
+    assert row.artifact_path is None and not (world.root / "runs" / run_id / "review.json").exists()
+    assert hook_lines(done.out) == [] and world.fb.calls("agent-spawn", "teardown") == []
+
+    reconcile(world.root, ReconcileOptions(config_path=done.config_path, shell=PY_SHELL))
+    with Store.open(world.root) as store:
+        row = store.get_run(run_id)
+    assert row is not None and (row.state, row.teardown) == ("done", "done")
+    assert hook_lines(done.out) == [f"{run_id}-post-run-1"]
+
+
+def _wait_for(condition: Callable[[], bool], seconds: float = 10.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() >= deadline:
+            return False
+        threading.Event().wait(0.01)
+    return True
+
+
+def test_the_keeper_moves_the_expiry_while_the_finalizer_works_and_flags_a_takeover(
+    world: World, clock: FakeStoreClock
+) -> None:
+    done = DoneWorld(world)
+    run_id = done.parked()
+    name = lease_name(run_id)
+    with Store.open(world.root) as store:
+        lease = store.acquire_lease(name)
+        assert lease is not None
+        first = store.lease_info(name)
+        assert first is not None
+        keeper = LeaseKeeper(world.root, lease, 0.01)  # a short interval, the injected clock
+        keeper.start()
+        try:
+            clock.advance(120)  # two minutes of work in one call: the keeper renews meanwhile
+            moved = _wait_for(
+                lambda: (
+                    (info := store.lease_info(name)) is not None
+                    and info.expires_at > first.expires_at
+                )
+            )
+            assert moved and not keeper.lost.is_set()
+            with store.transaction() as conn:  # another process takes the lease over
+                conn.execute("UPDATE leases SET token = 'taken' WHERE name = ?", (name,))
+            assert _wait_for(keeper.lost.is_set)
+        finally:
+            keeper.stop()
