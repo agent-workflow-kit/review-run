@@ -1098,3 +1098,20 @@ def test_end_run_stores_the_labels_held_in_the_terminal_transaction(store: Store
     (pending,) = store.pending_events(run_id)
     assert pending["payload"]["labels"] == ["a=1", "b=2"]
     assert pending["payload"]["state"] == "done"
+
+
+@pytest.mark.parametrize("sibling", ["-wal", "-shm"])
+def test_a_peek_with_only_one_wal_sibling_creates_nothing(tmp_path: Path, sibling: str) -> None:
+    """A read-only open of a WAL database creates the missing -wal or -shm; with exactly one
+    present the peeks (dry run) do not open the database at all (D-44)."""
+    from review_run import store as store_mod
+
+    root = tmp_path / "root"
+    Store.open(root).close()
+    for suffix in ("-wal", "-shm"):
+        (root / f"state.db{suffix}").unlink(missing_ok=True)
+    (root / f"state.db{sibling}").write_bytes(b"")
+    before = sorted(p.name for p in root.iterdir())
+    store_mod.check_store_compatible(root)
+    assert store_mod.peek_leaked_throwaway_count(root) == 0
+    assert sorted(p.name for p in root.iterdir()) == before

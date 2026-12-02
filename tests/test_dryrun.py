@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from review_run.store import Store
+from review_run.store_schema import MIGRATIONS
 from tests.conftest import validate_against
 from tests.golden_harness import check_golden
 from tests.helpers import Result, run_cli
@@ -1109,7 +1110,7 @@ def test_a_newer_store_is_schema_newer_with_no_code_run_and_no_previous(world: W
     assert res.code == 12, res.err
     error = res.envelope()["error"]
     assert (error["code"], error["reason"]) == ("failed", "schema_newer")
-    assert error["details"] == {"found": 999, "known": 3}
+    assert error["details"] == {"found": 999, "known": len(MIGRATIONS)}
     assert "would_fail" not in res.envelope()
     assert [p for p in state_listing(state_root(world)) if p != "tmp"] == before
     assert hashlib.sha256(db.read_bytes()).hexdigest() == digest  # nothing written or migrated

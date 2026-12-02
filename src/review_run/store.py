@@ -436,6 +436,11 @@ def _peek_connection(root: Path | str) -> sqlite3.Connection | None:
         raise _unsafe() from None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
         raise _unsafe()
+    # exactly one of -wal/-shm: a read-only open would create the other, so the database is not
+    # opened in place at all (no information; nothing is created)
+    siblings = [os.path.lexists(f"{path}{suffix}") for suffix in ("-wal", "-shm")]
+    if siblings.count(True) == 1:
+        return None
     try:
         conn = _connect_read_only(path, timeout=1.0)
     except sqlite3.Error:

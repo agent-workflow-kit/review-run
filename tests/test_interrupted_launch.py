@@ -113,6 +113,59 @@ def test_an_interrupted_envelope_naming_a_look_alike_agent_is_never_touched(
     untouched(world)
 
 
+def test_an_interrupted_parked_agent_that_show_cannot_confirm_is_left_alone(
+    world: World,
+    cli,  # type: ignore[no-untyped-def]
+) -> None:
+    run_id = started(cli, world)
+    agent = stored(run_id).agent_id or ""
+    orphaned(run_id, agent)
+    serve(world, agent, run=0, status="parked")  # ownership cannot be confirmed
+    assert rec(cli)["changes"] == []
+    run = stored(run_id)
+    assert (run.state, run.agent_id) == ("running", None)
+    untouched(world)  # never torn down: its ownership is unknown
+
+
+# -- the envelope names no agent ----------------------------------------------------------------
+
+
+def test_an_interrupted_envelope_naming_no_agent_and_none_found_ends_runner_lost(
+    world: World,
+    cli,  # type: ignore[no-untyped-def]
+) -> None:
+    run_id = started(cli, world)
+    orphaned(run_id, None)
+    world.fb.script("agent-spawn", "list", {"stdout_raw": json.dumps({"agents": []})})
+    assert kinds(rec(cli)) == [(run_id, "runner_lost")]
+    run = stored(run_id)
+    assert (run.state, run.reason) == ("failed", "runner_lost")
+    assert "agent_unknown" in run.warnings
+
+
+def test_an_interrupted_envelope_naming_no_agent_adopts_the_live_labelled_agent(
+    world: World,
+    cli,  # type: ignore[no-untyped-def]
+) -> None:
+    run_id = live(cli)
+    agent = stored(run_id).agent_id or ""
+    orphaned(run_id, None)
+    assert kinds(rec(cli)) == [(run_id, "agent_adopted")]
+    run = stored(run_id)
+    assert (run.state, run.agent_id, run.reason) == ("running", agent, None)
+    untouched(world)
+
+
+def test_a_non_interrupted_envelope_naming_no_agent_is_still_launch_failed(
+    world: World,
+    cli,  # type: ignore[no-untyped-def]
+) -> None:
+    run_id = started(cli, world)
+    orphaned(run_id, None, cause=None)
+    assert kinds(rec(cli)) == [(run_id, "finalized")]
+    assert stored(run_id).reason == "launch_failed"
+
+
 # -- the agent is parked ------------------------------------------------------------------------
 
 

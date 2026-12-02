@@ -595,10 +595,15 @@ class _Recovery:
         )
         disposition = lc.map_launch(found, found.exit_code)
         failed = Repair("finalized", run.run_id, {"state": "failed", "reason": disposition.reason})
+        interrupted = found.envelope is not None and found.envelope.cause == "interrupted"
         if agent_id is None:
-            return (
-                _Plan(failed, {"disposition": disposition}) if disposition.kind == "fail" else None
-            )
+            if disposition.kind != "fail":
+                return None
+            if interrupted:
+                # the signal may have cut the launch short after the agent was created: look for
+                # it by its labels (none found ends the run runner_lost, agent_unknown)
+                return self._plan_label(run)
+            return _Plan(failed, {"disposition": disposition})
         csession = found.csession_id if found.envelope is None else None
         verdict, doc = lc.show_parked(
             agent_id,
@@ -617,13 +622,12 @@ class _Recovery:
             # A run never ends with its agent live, and a launch the runner's own signal cut short
             # (``details.cause: interrupted``, #138) did not fail: it is recovered like a launch
             # with no launch.json, from what ``show`` says of the agent the launcher named.
-            interrupted = found.envelope is not None and found.envelope.cause == "interrupted"
             if (verdict == "live" or interrupted) and doc is not None:
                 confirmed = _confirmed(_Found(agent_id, None), verdict, doc)
                 if confirmed is not None:
                     return self._plan_known(run, confirmed)
-                if verdict == "live":
-                    return None  # unreadable: left running, tried again
+                # ownership not confirmed: never torn down, left running and tried again
+                return None
             return _Plan(failed, {"disposition": disposition})
         awaited = found.run_number if found.final else found.agent_run
         if awaited is None:
