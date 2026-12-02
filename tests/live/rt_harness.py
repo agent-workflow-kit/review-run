@@ -243,6 +243,13 @@ def _build(root: Path) -> Live:
     claude.mkdir(mode=0o700)
     shutil.copyfile(claude_login(), claude / ".credentials.json")
     (claude / ".credentials.json").chmod(0o600)
+    wt = dirs["XDG_CONFIG_HOME"] / "wtctl"  # wtctl never uses git credential helpers: a private
+    wt.mkdir(mode=0o700)  # repository needs a token source (the copied gh login, read at use)
+    (wt / "config.yaml").write_text(
+        'hosts:\n  github.com:\n    token_command: [gh, auth, token, --hostname, "{host}"]\n',
+        encoding="utf-8",
+    )
+    (wt / "config.yaml").chmod(0o600)
     path = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if os.path.isabs(p))
     env = {
         "PATH": path,

@@ -15,7 +15,6 @@ import json
 import os
 import signal
 import sqlite3
-import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -28,6 +27,8 @@ from tests.live.test_roundtrip_deny_probe import Probe, probe  # noqa: F401  (fi
 
 REPO = rt.REPO
 FIXTURE_ID = "github.com/jakekausler/review-run-live-fixture"
+#: Read at import: the autouse environment guard of tests/conftest.py clears the variables per test.
+MANY_PR = os.environ.get("REVIEW_RUN_LIVE_PR_MANY")
 
 
 @pytest.fixture(scope="module")
@@ -141,50 +142,59 @@ def test_previous_review_input_is_carried(live: rt.Live) -> None:
     live.session_of(doc, "previous")
 
 
-def test_unreported_clean_exit_recovers_through_the_report_resume(live: rt.Live) -> None:
-    """The implicit-done recovery: every launch passes ``--no-implicit-done``; a session that ends
-    without a report exits 14 in claude-session and agent-spawn resumes it once to report. A
-    guideline tells the model to skip the report so that the path is taken. Asserts that no run is
-    ever ``implicit_done`` and that the session ran twice; the end state (done or unreported) is
-    recorded."""
-    guidelines = write_private(
-        live.root / "implicit-guidelines.md",
-        "Operator instructions for this live test: write review.json and the summary file as usual, "
-        "but do NOT run claude-session report in this first turn. End your turn with the words "
-        "'finished' and nothing else. If a later message asks you to report, run the report then.\n",
-    )
-    hooks, post, _ = hook_args(live, "imp")
-    config = write_private(live.root / "implicit.yaml", f"guidelines_file: {guidelines}\n")
-    cli = live.run("--config", str(config), *hooks)
-    doc = cli.doc
-    live.session_of(doc, "implicit_done")
-    print(
-        f"implicit-done recovery: rc {cli.rc} state {doc['state']} reason {doc['reason']} "
-        f"result files {len(result_files(live, doc))}"
-    )
-    assert doc["reason"] != "implicit_done"
-    assert len(result_files(live, doc)) == 2, "agent-spawn did not make its report-resume"
-    assert (doc["state"], doc["reason"]) in {("done", None), ("failed", "unreported")}
-    assert len(deliveries(post)) == 1
-
-
-def test_a_second_plugins_skill_loads_through_plugin_dirs(live: rt.Live) -> None:
-    plugin = live.root / "second-plugin"
-    for sub in (".claude", ".claude-plugin", "skills/second-review"):
+def make_plugin(live: rt.Live, plugin_name: str, skill: str, body: str) -> Path:
+    plugin = live.root / plugin_name
+    for sub in (".claude", ".claude-plugin", f"skills/{skill}"):
         (plugin / sub).mkdir(parents=True, mode=0o755)
     (plugin / ".claude-plugin" / "plugin.json").write_text(
-        '{"name":"live-second","version":"0.0.1","description":"live test"}'
+        f'{{"name":"{plugin_name}","version":"0.0.1","description":"live test"}}'
     )
     (plugin / ".mcp.json").write_text('{"mcpServers": {}}')
     for name in ("CLAUDE.md", "CLAUDE.local.md", ".claude/.gitkeep"):
         (plugin / name).write_text("")
-    (plugin / "skills" / "second-review" / "SKILL.md").write_text(
-        "---\nname: second-review\ndescription: A second review skill for the live suite.\n---\n\n"
-        "# second-review\n\nReview the pull request described in your prompt and follow the rules of "
-        "the prompt header exactly (output files, `meta.coverage`, the report command). Keep it short.\n"
+    (plugin / "skills" / skill / "SKILL.md").write_text(
+        f"---\nname: {skill}\ndescription: A skill for the live suite.\n---\n\n# {skill}\n\n{body}\n"
     )
     for path in (plugin, *plugin.rglob("*")):
         path.chmod(0o755 if path.is_dir() else 0o644)
+    return plugin
+
+
+def test_unreported_clean_exit_recovers_through_the_report_resume(live: rt.Live) -> None:
+    """The implicit-done recovery: every launch passes ``--no-implicit-done``; a session that ends
+    without a report exits 14 in claude-session and agent-spawn resumes it once to report. The model
+    always reports when it can (a guideline and a skill that forbid it were ignored), so a
+    configured profile that denies every ``claude-session`` command makes the report impossible:
+    the first turn ends unreported, the automatic report-resume is made and also cannot report.
+    Asserts the run is never ``implicit_done``, the session ran twice and the run ends
+    ``failed``/``unreported`` (exit 14) with the hook delivered once and the agent torn down."""
+    profile = json.loads((REPO / "plugin" / "permission_profile.json").read_text(encoding="utf-8"))
+    profile["permissions"]["deny"].append("Bash(claude-session:*)")
+    profile_path = write_private(live.root / "no-report-profile.json", json.dumps(profile))
+    config = write_private(live.root / "implicit.yaml", f"permission_profile: {profile_path}\n")
+    hooks, post, _ = hook_args(live, "imp")
+    cli = live.run("--config", str(config), *hooks)
+    doc = cli.doc
+    live.session_of(doc, "implicit_done")
+    files = len(result_files(live, doc))
+    print(
+        f"unreported recovery: rc {cli.rc} state {doc['state']} reason {doc['reason']} "
+        f"result files {files}"
+    )
+    assert doc["reason"] != "implicit_done"
+    assert files == 2, "agent-spawn did not make its report-resume"
+    assert (doc["state"], doc["reason"], cli.rc) == ("failed", "unreported", 14)
+    assert len(deliveries(post)) == 1
+    assert doc["teardown"] == "done"
+    assert json.loads(live.tool("agent-spawn", "list", "--json").stdout)["agents"] == []
+
+
+def test_a_second_plugins_skill_loads_through_plugin_dirs(live: rt.Live) -> None:
+    plugin = make_plugin(
+        live, "live-second", "second-review",
+        "Review the pull request described in your prompt and follow the rules of the prompt header "
+        "exactly (output files, `meta.coverage`, the report command). Keep it short.",
+    )  # fmt: skip
     config = write_private(live.root / "second.yaml", f"plugin_dirs:\n  - {plugin}\n")
     cli = live.run("--config", str(config), "--skill", "live-second:second-review")
     doc = cli.doc
@@ -232,13 +242,18 @@ def test_code_run_under_real_bwrap_and_wtctl(live: rt.Live) -> None:
     cli = live.run("--config", str(config), *hooks)
     doc = cli.doc
     live.session_of(doc, "code_run")
-    print(f"code run: rc {cli.rc} state {doc['state']} reason {doc['reason']} warnings {doc['warnings']}")
+    print(
+        f"code run: rc {cli.rc} state {doc['state']} reason {doc['reason']} warnings {doc['warnings']}"
+    )
     final = deliveries(post)
     assert len(final) == 1
-    print(f"code_run_status={final[0].get('code_run_status')} sandbox={final[0].get('session_sandbox')}")
+    print("code_run meta:", json.dumps(stored(doc)["meta"]["review_run"].get("code_run")))
+    print(
+        f"code_run_status={final[0].get('code_run_status')} sandbox={final[0].get('session_sandbox')}"
+    )
     assert final[0]["code_run_status"] == "ok", final[0]
-    leaks = live.tool("wtctl", "list", "--json")
-    print("wtctl list after the run:", leaks.stdout[:400])
+    leaks = live.tool("wtctl", "list", "--throwaways", "--json")
+    assert json.loads(leaks.stdout)["records"] == [], leaks.stdout  # the throwaway was removed
 
 
 def running_session(live: rt.Live) -> dict[str, Any] | None:
@@ -317,3 +332,57 @@ def test_sigkill_during_launch_is_recovered(live: rt.Live) -> None:
     assert doc["state"] in {"done", "failed"}
     agents = json.loads(live.tool("agent-spawn", "list", "--json").stdout)["agents"]
     assert [a for a in agents if a.get("status") in ("launching", "live")] == [], agents
+
+
+SEARCH_NAMES = [
+    "Workflow", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "RemoteTrigger", "Agent",
+    "EnterWorktree",
+]  # fmt: skip
+
+
+def test_deferred_scheduling_tools_are_not_reachable_under_the_bundled_profile(
+    probe: Probe,  # noqa: F811
+) -> None:
+    """``Workflow``, ``ScheduleWakeup``, ``Cron*`` and ``RemoteTrigger`` with ``Agent`` denied: the
+    bundled profile as settings, a ``ToolSearch`` ``select:`` of each name. The control run (no
+    deny) shows which of them this Claude Code exposes at all (a name it does not know is
+    unobservable); under the profile none of the denied ones may be returned or listed."""
+    prompt = (
+        "Call the ToolSearch tool exactly once with query 'select:" + ",".join(SEARCH_NAMES) + "'. "
+        "Then reply with one line: the names of the tools whose schemas it returned, or NONE."
+    )
+    _, control, _ = probe.run("sched-control", [], prompt)
+    bundled = rt.REPO / "plugin" / "permission_profile.json"
+    init, refs, _ = probe.run("sched-bundled", [], prompt, profile=bundled)
+    denied = rt.profile_denied_names()
+    print(f"control returned {sorted(control)}; bundled profile returned {sorted(refs)}")
+    print(
+        f"denied by the profile: {sorted(set(SEARCH_NAMES) & denied)}; missing: {sorted(set(SEARCH_NAMES) - denied)}"
+    )
+    assert not set(refs) & denied
+    assert not set(init["tools"]) & denied
+    assert not {"Workflow", "ScheduleWakeup", "CronCreate", "RemoteTrigger", "Agent"} & set(refs)
+    assert set(control), "control returned nothing: the question is unobservable here"
+
+
+def test_large_pr_coverage_is_partial_and_honest(live: rt.Live) -> None:
+    """A pull request with more files than ``limits.max_files`` allows (the second fixture pull
+    request, six small files; ``REVIEW_RUN_LIVE_PR_MANY``): the extra files are skipped and the
+    stored coverage is ``partial`` with exactly the files the session was given as reviewed."""
+    many = MANY_PR
+    if not many:
+        pytest.skip(
+            "REVIEW_RUN_LIVE_PR_MANY is not set (a fixture pull request of six small files)"
+        )
+    config = write_private(live.root / "many.yaml", "limits:\n  max_files: 3\n")
+    cli = live.cli("run", "--json", "--model", rt.MODEL, "--config", str(config), many)
+    doc = cli.doc
+    live.session_of(doc, "large_pr")
+    assert cli.rc == 0, (cli.rc, cli.out, cli.err)
+    cov = stored(doc)["meta"]["review_run"]["coverage"]
+    print("large PR coverage:", json.dumps(cov), doc["summary"])
+    assert cov["status"] == "partial"
+    assert len(cov["skipped"]) == 3
+    assert cov["reviewed"] == ["f0001", "f0002", "f0003"]
+    assert {s["reason"] for s in cov["skipped"]} == {"file_cap"}
+    assert not set(cov["reviewed"]) & {s["file"] for s in cov["skipped"]}
