@@ -121,14 +121,24 @@ HEADER_NEEDLES = (
     "the line numbers a Read shows count the input file's own lines",
     "Take the number from the nearest hunk header above the line, the line that starts with two "
     "at-signs and reads `-a,b +c,d` between them",
-    "on the right side the first line under it is line c, on the left side line a",
-    "A `-` line takes no right-side number, a `+` line takes no left-side number",
+    "The first line under it that has a number on that side is line c on the right side and "
+    "line a on the left side",  # R2: the first line may have no number on that side
+    "on the right side a context line or a `+` line has a number, on the left side a context "
+    "line or a `-` line has one",
+    "Count down from there over context lines (they start with a space) and, on the right side, "
+    "`+` lines or, on the left side, `-` lines",
+    "A `-` line takes no right-side number, a `+` line takes no left-side number, and a line "
+    "starting with a backslash is not a line",
+    "(the patch header lines and the hunk headers included)",
     "under a hunk header whose numbers are `-10,3 +12,4`, a context line with the text keep, "
-    "the line `-old` and the line `+new` are",
-    "so `+new` is `line: 13`",
-    "For a finding on one line leave `start_line` out",  # equal to line is invalid
-    "A suggestion of N lines replaces N lines: with N above 1 give `start_line` (the first) "
-    "and `line` (the last), with N equal to 1 leave `start_line` out",
+    "the line `-old` and the line `+new` are right-side lines 12, none and 13 and left-side "
+    "lines 10, 11 and none, so `+new` is `line: 13` on the right side",
+    "For a finding on one line leave `start_line` out; a `start_line` equal to `line` is invalid",
+    "`start_line` and `line` must both be lines shown in the patch on that side (context or "
+    "changed), in one `diff` of that file",  # R3
+    "The range `start_line` through `line` is what a suggestion replaces, whatever the number "
+    "of elements in `lines`",  # R1
+    "give `start_line` only when the suggestion replaces more than one existing line",  # R1
 )
 
 
@@ -279,6 +289,10 @@ SKILL_NEEDLES = (
     "`line` is the file's own line number, worked out from the nearest hunk header above the line "
     "(`-a,b +c,d` between two at-signs)",
     "never a number from the Read output or a position in the input file",
+    "the first line under it that has a number on that side is c on the right side and a on the "
+    "left",  # R2
+    "a `-` line has no right-side number",
+    "the header has an example",
 )
 
 
