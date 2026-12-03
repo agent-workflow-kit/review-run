@@ -561,6 +561,42 @@ def test_a_pytest_run_of_a_small_project_passes(lab: Lab) -> None:
     assert "3 passed" in result.out, result.out
 
 
+def test_a_unittest_run_of_a_small_project_passes(lab: Lab) -> None:
+    """The stdlib test runner under the filter: needs no vendored package, so it runs on any host
+    whose sandbox has a ``python3`` (unlike the pytest test, which skips on a Python mismatch)."""
+    (lab.work / "test_small_unittest.py").write_text(
+        textwrap.dedent(
+            """
+            import os, subprocess, tempfile, threading, unittest
+
+            class Small(unittest.TestCase):
+                def test_add(self):
+                    self.assertEqual(1 + 1, 2)
+
+                def test_threads_and_subprocess(self):
+                    box = []
+                    t = threading.Thread(target=lambda: box.append(1)); t.start(); t.join()
+                    self.assertEqual(box, [1])
+                    out = subprocess.run(["/bin/echo", "x"], capture_output=True, text=True).stdout
+                    self.assertEqual(out, "x\\n")
+                    with tempfile.TemporaryDirectory() as d:
+                        path = os.path.join(d, "f")
+                        with open(path, "w") as f:
+                            f.write("data")
+                        with open(path) as f:
+                            self.assertEqual(f.read(), "data")
+
+                def test_environment(self):
+                    self.assertEqual(os.environ["HOME"], "/home/sandbox")
+            """
+        )
+    )
+    result = lab.run([PY, "-m", "unittest", "-v", "test_small_unittest"])
+    assert result.doc["exit_code"] == 0, (result.out, result.text)
+    assert "Ran 3 tests" in result.out, result.out
+    assert "OK" in result.out, result.out
+
+
 # -- fail closed -------------------------------------------------------------------------------------
 
 
@@ -609,7 +645,7 @@ def test_bwrap_refuses_the_real_filter_cut_to_a_multiple_of_eight(lab: Lab) -> N
     mid-way (its jumps run off the end), which the kernel refuses; the command must not run."""
     marker = lab.work / "ran"
     program = seccomp.build()
-    cut = program[:1048]
+    cut = program[: len(program) - 8]
     assert len(cut) % 8 == 0 and len(cut) < len(program)
     done = raw_run(lab, ["/bin/sh", "-c", f"echo ran > {marker}"], cut)
     assert done.returncode != 0
