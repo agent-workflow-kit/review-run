@@ -561,6 +561,24 @@ def test_a_non_linux_host_is_unsupported(
     assert bwrap_calls(world) == [] and "bwrap" not in tool_names(doc)
 
 
+@pytest.mark.parametrize("mode", ["preferred", "required"])
+def test_a_missing_filter_would_skip_a_run_in_both_modes(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+    mode: str,
+) -> None:
+    from review_run import sandbox
+
+    with_bwrap(world, monkeypatch, CODE + f"      sandbox: {mode}\n")
+    found = sandbox.Probe("unsupported", "/x/bwrap", "0.10.0", filter_missing=True)
+    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: found)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["sandbox_probe"] == "unsupported"
+    assert doc["code_run_plan"]["would_skip"] == "sandbox_unsupported"
+
+
 def test_ro_binds_are_checked_as_a_real_run_does_and_closed_at_once(
     world: World,
     cli,

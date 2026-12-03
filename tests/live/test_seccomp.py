@@ -610,8 +610,11 @@ def test_an_unsupported_machine_never_starts_a_sandbox(lab: Lab) -> None:
         ):
             raise AssertionError("a plan for a machine without a filter must not exist")
     assert info.value.reason == "sandbox_unsupported"
-    lowered = sandbox.decide("preferred", lambda: sandbox.probe(machine="riscv64"))
-    assert lowered.sandboxed is False and lowered.lowered is True
+    with pytest.raises(
+        SandboxSkip
+    ) as preferred:  # never lowered: bwrap works, the filter is missing
+        sandbox.decide("preferred", lambda: sandbox.probe(machine="riscv64"))
+    assert preferred.value.reason == "sandbox_unsupported"
 
 
 @pytest.mark.parametrize("size", [0, 4, 7, 9])
@@ -637,7 +640,8 @@ def test_the_trial_run_of_the_probe_gets_the_real_filter_and_passes(
     argv, stdin = seen[-1]  # the trial is the last call
     assert argv[argv.index("--seccomp") :][:2] == ["--seccomp", "0"]
     assert stdin is not None and stdin.encode("utf-8", "surrogateescape") == seccomp.build()
-    assert sandbox.probe(machine="riscv64").state == "unsupported"
+    missing = sandbox.probe(machine="riscv64")
+    assert missing.state == "unsupported" and missing.filter_missing and missing.path is not None
 
 
 def test_bwrap_refuses_the_real_filter_cut_to_a_multiple_of_eight(lab: Lab) -> None:

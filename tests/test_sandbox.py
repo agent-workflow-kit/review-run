@@ -734,7 +734,7 @@ def bad(state: str) -> Probe:
         ("required", "unsupported", "sandbox_unsupported"),
         ("preferred", "ok", ("preferred", True, False)),
         ("preferred", "unavailable", ("preferred", False, True)),
-        ("preferred", "unsupported", ("preferred", False, True)),
+        ("preferred", "unsupported", ("preferred", False, True)),  # not Linux: no bwrap at all
         ("off", "ok", ("off", False, False)),
         ("off", "unavailable", ("off", False, False)),
         ("off", "unsupported", ("off", False, False)),
@@ -760,6 +760,21 @@ def test_off_never_probes_and_a_probe_that_is_not_ok_without_a_path_is_not_usabl
     assert sandbox.decide("off", explode).sandboxed is False
     with pytest.raises(SandboxSkip):
         sandbox.decide("required", lambda: Probe("ok", None))
+
+
+def test_the_decision_matrix_with_a_missing_filter() -> None:
+    for state, reason in (
+        ("unsupported", "sandbox_unsupported"),
+        ("unavailable", "sandbox_unavailable"),
+    ):
+        found = Probe(state, BWRAP, "0.10.0", filter_missing=True)
+        for mode in ("required", "preferred"):
+            assert sandbox.would_skip(mode, found) == reason
+            with pytest.raises(SandboxSkip) as info:
+                sandbox.decide(mode, lambda f=found: f)
+            assert info.value.reason == reason
+        assert sandbox.would_skip("off", found) is None
+        assert sandbox.decide("off", lambda f=found: f).sandboxed is False
 
 
 def test_would_skip_mirrors_the_decision() -> None:
@@ -922,12 +937,25 @@ def test_the_probe_requires_the_seccomp_flag(fb_on_path: FakeBin) -> None:
 
 
 @pytest.mark.parametrize("machine", ["i686", "armv7l", "riscv64", "s390x", "ppc64le", ""])
-def test_a_machine_without_a_filter_is_unsupported_and_bwrap_is_never_run(
+def test_a_machine_without_a_filter_is_unsupported_and_only_the_bare_profile_is_run(
     fb_on_path: FakeBin, machine: str
 ) -> None:
-    fb_on_path.install_bwrap()
-    assert sandbox.probe("linux", machine=machine) == Probe("unsupported")
-    assert [c for c in fb_on_path.all_calls() if c.tool == "bwrap"] == []
+    """bwrap is usable (the profile passes without the filter): ``filter_missing``; the only
+    trial run is the one without ``--seccomp``."""
+    path = fb_on_path.install_bwrap()
+    assert sandbox.probe("linux", machine=machine) == Probe(
+        "unsupported", path, "0.10.0", filter_missing=True
+    )
+    calls = [c.argv for c in fb_on_path.all_calls() if c.tool == "bwrap"]
+    assert len(calls) == 3 and all("--seccomp" not in c[:-2] for c in calls[2:])
+    assert calls[2][-2:] == ["--", "true"]
+
+
+def test_a_machine_without_a_filter_and_without_a_usable_bwrap_is_plain_unavailable(
+    fb_on_path: FakeBin,
+) -> None:
+    path = fb_on_path.install_bwrap(usable=False)
+    assert sandbox.probe("linux", machine="riscv64") == Probe("unavailable", path, "0.10.0")
 
 
 @pytest.mark.parametrize("machine", ["x86_64", "aarch64", "arm64", "amd64"])
@@ -959,16 +987,108 @@ def test_the_trial_run_gets_the_filter_on_stdin_bit_for_bit(
     assert b"\0" in program and any(b >= 0x80 for b in program)  # the awkward bytes are there
 
 
-def test_an_unsupported_machine_makes_required_skip_and_preferred_lower() -> None:
-    def unsupported() -> Probe:
-        return sandbox.probe("linux", machine="riscv64")
+@pytest.fixture
+def unsandboxed_spy(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Every gateway call that is not bubblewrap itself (an unsandboxed command would be one)."""
+    others: list[list[str]] = []
+    real_run, real_start = sandbox.gateway.run, sandbox.gateway.start_command
 
+    def run(argv: Any, **kw: Any) -> Any:
+        if os.path.basename(argv[0]) != "bwrap":
+            others.append(list(argv))
+        return real_run(argv, **kw)
+
+    def start(argv: Any, *a: Any, **kw: Any) -> Any:
+        others.append(list(argv))
+        return real_start(argv, *a, **kw)
+
+    monkeypatch.setattr(sandbox.gateway, "run", run)
+    monkeypatch.setattr(sandbox.gateway, "start_command", start)
+    return others
+
+
+def _filter_failure(case: str, fb: FakeBin, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The probe of a host where bwrap works but the filter cannot be made or loaded."""
+    fb.install_bwrap()
+    if case == "no_bwrap":
+        return lambda: sandbox.probe("linux")
+    if case == "unsupported_arch":
+        return lambda: sandbox.probe("linux", machine="riscv64")
+    if case == "build_failure":
+
+        def boom(machine: str | None = None) -> bytes:
+            raise RuntimeError("cannot build")
+
+        monkeypatch.setattr(seccomp, "build", boom)
+        return lambda: sandbox.probe("linux")
+    real = sandbox.gateway.run
+
+    def load_fails(argv: Any, **kw: Any) -> Any:  # only the trial with the filter fails
+        done = real(argv, **kw)
+        return dataclasses.replace(done, returncode=1) if kw.get("stdin") else done
+
+    monkeypatch.setattr(sandbox.gateway, "run", load_fails)
+    return lambda: sandbox.probe("linux")
+
+
+@pytest.mark.parametrize("mode", ["preferred", "required"])
+@pytest.mark.parametrize(
+    ("case", "state", "reason"),
+    [
+        ("unsupported_arch", "unsupported", "sandbox_unsupported"),
+        ("build_failure", "unavailable", "sandbox_unavailable"),
+        ("load_failure", "unavailable", "sandbox_unavailable"),
+    ],
+)
+def test_a_missing_filter_skips_in_both_modes_and_never_runs_unsandboxed(
+    fb_on_path: FakeBin,
+    monkeypatch: pytest.MonkeyPatch,
+    unsandboxed_spy: list[list[str]],
+    mode: str,
+    case: str,
+    state: str,
+    reason: str,
+    tmp_path: Path,
+    host: dict[str, str],
+) -> None:
+    probe_fn = _filter_failure(case, fb_on_path, monkeypatch)
+    found = probe_fn()
+    assert found.state == state and found.filter_missing and found.path is not None
+    assert sandbox.would_skip(mode, found) == reason
     with pytest.raises(SandboxSkip) as info:
-        sandbox.decide("required", unsupported)
-    assert info.value.reason == "sandbox_unsupported"
-    lowered = sandbox.decide("preferred", unsupported)
-    assert lowered.sandboxed is False and lowered.lowered is True
-    assert sandbox.would_skip("required", Probe("unsupported")) == "sandbox_unsupported"
+        sandbox.decide(mode, probe_fn)
+    assert (info.value.reason, info.value.filter_missing) == (reason, True)
+    work = tmp_path / "wt"
+    work.mkdir()
+    with pytest.raises(SandboxSkip) as info:
+        with sandbox.prepare(cfg(sandbox=mode), str(work), probe_fn=probe_fn, host_env=host):
+            raise AssertionError("no plan, sandboxed or not, may exist without the filter")
+    assert info.value.reason == reason
+    assert unsandboxed_spy == []
+
+
+@pytest.mark.parametrize("mode", ["preferred", "required"])
+def test_without_a_usable_bwrap_preferred_lowers_and_required_skips(
+    fb_on_path: FakeBin, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    probe_fn = _filter_failure("no_bwrap", fb_on_path, monkeypatch)
+    os.unlink(fb_on_path.bin / "bwrap")
+    found = probe_fn()
+    assert found == Probe("unavailable") and not found.filter_missing
+    if mode == "preferred":
+        assert sandbox.would_skip(mode, found) is None
+        lowered = sandbox.decide(mode, probe_fn)
+        assert lowered.sandboxed is False and lowered.lowered is True
+    else:
+        with pytest.raises(SandboxSkip) as info:
+            sandbox.decide(mode, probe_fn)
+        assert (info.value.reason, info.value.filter_missing) == ("sandbox_unavailable", False)
+
+
+def test_a_filter_that_loads_costs_one_trial_run(fb_on_path: FakeBin) -> None:
+    fb_on_path.install_bwrap()
+    assert sandbox.probe("linux", machine="x86_64").state == "ok"
+    assert len([c for c in fb_on_path.all_calls() if c.tool == "bwrap"]) == 3
 
 
 def test_prepare_runs_nothing_when_the_filter_cannot_be_made(

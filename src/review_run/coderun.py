@@ -325,7 +325,7 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
                             deps,
                             run.run_id,
                             "warning",
-                            "code run not sandboxed (preferred: no usable bwrap or seccomp filter)",
+                            "code run not sandboxed (preferred: no usable bwrap)",
                             level="warn",
                             code="sandbox_lowered",
                         )
@@ -343,6 +343,15 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
                     started()  # a runner that never reported the start (a test double)
         except sandbox.SandboxSkip as skip:
             result = CodeRunInput.skipped(skip.reason)
+            if skip.filter_missing:  # bwrap works, the filter does not: said plainly, never lowered
+                _note(
+                    deps,
+                    run.run_id,
+                    "warning",
+                    sandbox.filter_missing_text(skip.reason),
+                    level="warn",
+                    code=skip.reason,
+                )
         if result.kind == "skipped":
             assert result.reason is not None
             write_code_run_file(deps.run_dir, skipped_doc(result.reason))

@@ -1029,6 +1029,31 @@ def test_a_platform_that_is_not_linux_skips_as_unsupported_unless_lowered(
     assert [c.sandbox is not None and c.sandbox.argv is None for c in seen] == [True, True]
 
 
+@pytest.mark.parametrize("mode", ["preferred", "required"])
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [("unsupported", "sandbox_unsupported"), ("unavailable", "sandbox_unavailable")],
+)
+def test_a_missing_filter_skips_with_a_plain_warning_and_never_runs_unsandboxed(
+    code_world: World, monkeypatch: pytest.MonkeyPatch, mode: str, state: str, reason: str
+) -> None:
+    from review_run import sandbox
+
+    world = code_world
+    with_sandbox(world, mode)
+    found = sandbox.Probe(state, "/usr/bin/bwrap", "0.10.0", filter_missing=True)
+    monkeypatch.setattr(sandbox, "probe", lambda **kw: found)
+    seen: list[RunContext] = []
+    run = world.run(code_runner=capture(seen))
+    assert seen == []
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == reason
+    assert "sandbox_lowered" not in run.warnings
+    lines = [r for r in log_lines(world) if r.get("code") == reason]
+    assert len(lines) == 1
+    message = str(lines[0].get("message", ""))
+    assert "seccomp filter" in message and "not running unsandboxed" in message
+
+
 def test_the_probe_looks_for_bwrap_in_the_environment_given_to_the_step(
     code_world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
