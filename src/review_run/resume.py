@@ -22,6 +22,8 @@ The order of one invocation (the step numbers are the interface's):
    then the cancellation check, the blocking wait and the finalize of ``run`` (``--no-wait``
    returns here). Anything else is reverted with ``store.resume_revert`` and exits with the lower
    tool's code as an envelope (the run is unchanged).
+   An envelope with ``details.cause: interrupted`` is settled from ``show`` first (#140, D-45):
+   adopted when the awaited run exists, reverted only when the agent is parked on the older run.
 
 Seams, each with its owner:
 
@@ -496,6 +498,32 @@ def _unsettled(flow: ResumeFlow, row: Run, agent_id: str, exc: gateway.GatewayEr
     raise err
 
 
+def _settle_interrupted(
+    flow: ResumeFlow, row: Run, agent_id: str, err: ReviewRunError
+) -> Run | int:
+    """The launcher was ended by a SIGTERM review-run did not forward (``details.cause:
+    interrupted``): the new run may have started, so the run is not reverted blindly (D-45).
+    ``agent-spawn show`` of the run's own stored agent decides (the envelope's ``agent_id`` is
+    untrusted and never used): a torn-down or look-alike agent ends the run ``agent_gone``; an
+    agent parked on an older run than ``awaited`` started nothing, the revert is exact; an agent
+    whose last run is the awaited one (live or ended) is adopted, the resume goes on as started;
+    anything else (``show`` unconfirmable, a live agent on another run) leaves the run
+    ``running`` for ``reconcile``: never reverted, stopped or torn down."""
+    try:
+        verdict, last = _show_agent(row, agent_id)
+    except ReviewRunError:
+        raise err from None
+    if verdict in ("gone", "mismatch"):
+        return _gone(flow, verdict)
+    if last < flow.awaited:
+        if verdict == "owned":
+            return _revert(flow, err)
+        raise err
+    if last == flow.awaited:
+        return last
+    raise err
+
+
 def _classify(
     flow: ResumeFlow,
     row: Run,
@@ -509,7 +537,10 @@ def _classify(
     if found.envelope is not None:
         if code == 10:
             return _gone(flow, "gone")
-        return _revert(flow, _envelope_error(code, found.envelope))
+        err = _envelope_error(code, found.envelope)
+        if found.envelope.cause == "interrupted":
+            return _settle_interrupted(flow, row, agent_id, err)
+        return _revert(flow, err)
     if found.agent_id != agent_id or found.csession_id != row.csession_id:
         return _revert(flow, _lower_failed("invalid_output"))  # not this run's session
     if found.phase == "launch" and found.final:
