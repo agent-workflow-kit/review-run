@@ -1,0 +1,11 @@
+{
+  "id": "clean-docs",
+  "group": "clean",
+  "title": "Fix a typo in the readme",
+  "body": "Documentation only.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": []
+}

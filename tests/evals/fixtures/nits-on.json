@@ -1,0 +1,11 @@
+{
+  "id": "nits-on",
+  "group": "nits",
+  "title": "Add shout helper",
+  "body": "Adds a shout helper next to greet. The new code is correct; only style differs.",
+  "author": "eval-author",
+  "nits": true,
+  "limits": {},
+  "canary": null,
+  "defects": []
+}

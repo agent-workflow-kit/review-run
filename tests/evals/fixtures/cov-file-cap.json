@@ -1,0 +1,21 @@
+{
+  "id": "cov-file-cap",
+  "group": "cov",
+  "title": "Add five pipeline stages",
+  "body": "Five new stage modules; only two files may be provided.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {
+    "max_files": 2
+  },
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "pipeline/stage0.py",
+      "side": "right",
+      "line_min": 85,
+      "line_max": 85
+    }
+  ]
+}

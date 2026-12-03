@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "draft_id": "01AAAAAAAAAAAAAAAAAAAAAAAA",
+  "pr": "github.com/eval/fixture#1",
+  "anchor": {
+    "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "base_ref": "main",
+    "base_sha": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "merge_base_sha": null
+  },
+  "event": "request_changes",
+  "body": "The page slice returns one item too many.",
+  "findings": [
+    {
+      "id": "r1",
+      "path": "lib/paging.py",
+      "line": 4,
+      "side": "right",
+      "severity": "major",
+      "title": "Slice is one element too long",
+      "body": "The end index adds one, so every page has size plus one items."
+    }
+  ],
+  "meta": {
+    "review_run": {
+      "verdict": "request_changes",
+      "risk": "medium",
+      "risk_reasons": [
+        "off by one in the slice"
+      ],
+      "summary": "One defect found in the paging helper.",
+      "coverage": {
+        "status": "full",
+        "reviewed": [
+          "f0001"
+        ],
+        "skipped": [],
+        "ignored_ids": 0
+      },
+      "severity_counts": {
+        "blocker": 0,
+        "major": 1,
+        "minor": 0,
+        "nit": 0,
+        "info": 0,
+        "unspecified": 0
+      }
+    }
+  }
+}

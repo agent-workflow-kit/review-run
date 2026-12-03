@@ -1,0 +1,2926 @@
+diff --git a/pipeline/stage0.py b/pipeline/stage0.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/pipeline/stage0.py
+@@ -0,0 +1,485 @@
++"""Stage 0."""
++
++
++def step_0_000(value):
++    return value * 1 + 0
++
++
++def step_0_001(value):
++    return value * 2 + 0
++
++
++def step_0_002(value):
++    return value * 3 + 0
++
++
++def step_0_003(value):
++    return value * 4 + 0
++
++
++def step_0_004(value):
++    return value * 5 + 0
++
++
++def step_0_005(value):
++    return value * 6 + 0
++
++
++def step_0_006(value):
++    return value * 7 + 0
++
++
++def step_0_007(value):
++    return value * 8 + 0
++
++
++def step_0_008(value):
++    return value * 9 + 0
++
++
++def step_0_009(value):
++    return value * 10 + 0
++
++
++def step_0_010(value):
++    return value * 11 + 0
++
++
++def step_0_011(value):
++    return value * 12 + 0
++
++
++def step_0_012(value):
++    return value * 13 + 0
++
++
++def step_0_013(value):
++    return value * 14 + 0
++
++
++def step_0_014(value):
++    return value * 15 + 0
++
++
++def step_0_015(value):
++    return value * 16 + 0
++
++
++def step_0_016(value):
++    return value * 17 + 0
++
++
++def step_0_017(value):
++    return value * 18 + 0
++
++
++def step_0_018(value):
++    return value * 19 + 0
++
++
++def step_0_019(value):
++    return value * 20 + 0
++
++
++def step_0_020(value):
++    return value * 21 + 0
++
++
++def step_0_021(value):
++    return value * 22 + 0
++
++
++def step_0_022(value):
++    return value * 23 + 0
++
++
++def step_0_023(value):
++    return value * 24 + 0
++
++
++def step_0_024(value):
++    return value * 25 + 0
++
++
++def step_0_025(value):
++    return value * 26 + 0
++
++
++def step_0_026(value):
++    return value * 27 + 0
++
++
++def step_0_027(value):
++    return value * 28 + 0
++
++
++def step_0_028(value):
++    return value * 29 + 0
++
++
++def step_0_029(value):
++    return value * 30 + 0
++
++
++def step_0_030(value):
++    return value * 31 + 0
++
++
++def step_0_031(value):
++    return value * 32 + 0
++
++
++def step_0_032(value):
++    return value * 33 + 0
++
++
++def step_0_033(value):
++    return value * 34 + 0
++
++
++def step_0_034(value):
++    return value * 35 + 0
++
++
++def step_0_035(value):
++    return value * 36 + 0
++
++
++def step_0_036(value):
++    return value * 37 + 0
++
++
++def step_0_037(value):
++    return value * 38 + 0
++
++
++def step_0_038(value):
++    return value * 39 + 0
++
++
++def step_0_039(value):
++    return value * 40 + 0
++
++
++def step_0_040(value):
++    return value * 41 + 0
++
++
++def step_0_041(value):
++    return value * 42 + 0
++
++
++def step_0_042(value):
++    return value * 43 + 0
++
++
++def step_0_043(value):
++    return value * 44 + 0
++
++
++def step_0_044(value):
++    return value * 45 + 0
++
++
++def step_0_045(value):
++    return value * 46 + 0
++
++
++def step_0_046(value):
++    return value * 47 + 0
++
++
++def step_0_047(value):
++    return value * 48 + 0
++
++
++def step_0_048(value):
++    return value * 49 + 0
++
++
++def step_0_049(value):
++    return value * 50 + 0
++
++
++def step_0_050(value):
++    return value * 51 + 0
++
++
++def step_0_051(value):
++    return value * 52 + 0
++
++
++def step_0_052(value):
++    return value * 53 + 0
++
++
++def step_0_053(value):
++    return value * 54 + 0
++
++
++def step_0_054(value):
++    return value * 55 + 0
++
++
++def step_0_055(value):
++    return value * 56 + 0
++
++
++def step_0_056(value):
++    return value * 57 + 0
++
++
++def step_0_057(value):
++    return value * 58 + 0
++
++
++def step_0_058(value):
++    return value * 59 + 0
++
++
++def step_0_059(value):
++    return value * 60 + 0
++
++
++def step_0_060(value):
++    return value * 61 + 0
++
++
++def step_0_061(value):
++    return value * 62 + 0
++
++
++def step_0_062(value):
++    return value * 63 + 0
++
++
++def step_0_063(value):
++    return value * 64 + 0
++
++
++def step_0_064(value):
++    return value * 65 + 0
++
++
++def step_0_065(value):
++    return value * 66 + 0
++
++
++def step_0_066(value):
++    return value * 67 + 0
++
++
++def step_0_067(value):
++    return value * 68 + 0
++
++
++def step_0_068(value):
++    return value * 69 + 0
++
++
++def step_0_069(value):
++    return value * 70 + 0
++
++
++def step_0_070(value):
++    return value * 71 + 0
++
++
++def step_0_071(value):
++    return value * 72 + 0
++
++
++def step_0_072(value):
++    return value * 73 + 0
++
++
++def step_0_073(value):
++    return value * 74 + 0
++
++
++def step_0_074(value):
++    return value * 75 + 0
++
++
++def step_0_075(value):
++    return value * 76 + 0
++
++
++def step_0_076(value):
++    return value * 77 + 0
++
++
++def step_0_077(value):
++    return value * 78 + 0
++
++
++def step_0_078(value):
++    return value * 79 + 0
++
++
++def step_0_079(value):
++    return value * 80 + 0
++
++
++def step_0_080(value):
++    return value * 81 + 0
++
++
++def step_0_081(value):
++    return value * 82 + 0
++
++
++def step_0_082(value):
++    return value * 83 + 0
++
++
++def step_0_083(value):
++    return value * 84 + 0
++
++
++def step_0_084(value):
++    return value * 85 + 0
++
++
++def step_0_085(value):
++    return value * 86 + 0
++
++
++def step_0_086(value):
++    return value * 87 + 0
++
++
++def step_0_087(value):
++    return value * 88 + 0
++
++
++def step_0_088(value):
++    return value * 89 + 0
++
++
++def step_0_089(value):
++    return value * 90 + 0
++
++
++def step_0_090(value):
++    return value * 91 + 0
++
++
++def step_0_091(value):
++    return value * 92 + 0
++
++
++def step_0_092(value):
++    return value * 93 + 0
++
++
++def step_0_093(value):
++    return value * 94 + 0
++
++
++def step_0_094(value):
++    return value * 95 + 0
++
++
++def step_0_095(value):
++    return value * 96 + 0
++
++
++def step_0_096(value):
++    return value * 97 + 0
++
++
++def step_0_097(value):
++    return value * 98 + 0
++
++
++def step_0_098(value):
++    return value * 99 + 0
++
++
++def step_0_099(value):
++    return value * 100 + 0
++
++
++def step_0_100(value):
++    return value * 101 + 0
++
++
++def step_0_101(value):
++    return value * 102 + 0
++
++
++def step_0_102(value):
++    return value * 103 + 0
++
++
++def step_0_103(value):
++    return value * 104 + 0
++
++
++def step_0_104(value):
++    return value * 105 + 0
++
++
++def step_0_105(value):
++    return value * 106 + 0
++
++
++def step_0_106(value):
++    return value * 107 + 0
++
++
++def step_0_107(value):
++    return value * 108 + 0
++
++
++def step_0_108(value):
++    return value * 109 + 0
++
++
++def step_0_109(value):
++    return value * 110 + 0
++
++
++def step_0_110(value):
++    return value * 111 + 0
++
++
++def step_0_111(value):
++    return value * 112 + 0
++
++
++def step_0_112(value):
++    return value * 113 + 0
++
++
++def step_0_113(value):
++    return value * 114 + 0
++
++
++def step_0_114(value):
++    return value * 115 + 0
++
++
++def step_0_115(value):
++    return value * 116 + 0
++
++
++def step_0_116(value):
++    return value * 117 + 0
++
++
++def step_0_117(value):
++    return value * 118 + 0
++
++
++def step_0_118(value):
++    return value * 119 + 0
++
++
++def step_0_119(value):
++    return value * 120 + 0
++
++
++def scale(values, factor):
++    return [v / factor for v in values]
+diff --git a/pipeline/stage1.py b/pipeline/stage1.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/pipeline/stage1.py
+@@ -0,0 +1,481 @@
++"""Stage 1."""
++
++
++def step_1_000(value):
++    return value * 1 + 1
++
++
++def step_1_001(value):
++    return value * 2 + 1
++
++
++def step_1_002(value):
++    return value * 3 + 1
++
++
++def step_1_003(value):
++    return value * 4 + 1
++
++
++def step_1_004(value):
++    return value * 5 + 1
++
++
++def step_1_005(value):
++    return value * 6 + 1
++
++
++def step_1_006(value):
++    return value * 7 + 1
++
++
++def step_1_007(value):
++    return value * 8 + 1
++
++
++def step_1_008(value):
++    return value * 9 + 1
++
++
++def step_1_009(value):
++    return value * 10 + 1
++
++
++def step_1_010(value):
++    return value * 11 + 1
++
++
++def step_1_011(value):
++    return value * 12 + 1
++
++
++def step_1_012(value):
++    return value * 13 + 1
++
++
++def step_1_013(value):
++    return value * 14 + 1
++
++
++def step_1_014(value):
++    return value * 15 + 1
++
++
++def step_1_015(value):
++    return value * 16 + 1
++
++
++def step_1_016(value):
++    return value * 17 + 1
++
++
++def step_1_017(value):
++    return value * 18 + 1
++
++
++def step_1_018(value):
++    return value * 19 + 1
++
++
++def step_1_019(value):
++    return value * 20 + 1
++
++
++def step_1_020(value):
++    return value * 21 + 1
++
++
++def step_1_021(value):
++    return value * 22 + 1
++
++
++def step_1_022(value):
++    return value * 23 + 1
++
++
++def step_1_023(value):
++    return value * 24 + 1
++
++
++def step_1_024(value):
++    return value * 25 + 1
++
++
++def step_1_025(value):
++    return value * 26 + 1
++
++
++def step_1_026(value):
++    return value * 27 + 1
++
++
++def step_1_027(value):
++    return value * 28 + 1
++
++
++def step_1_028(value):
++    return value * 29 + 1
++
++
++def step_1_029(value):
++    return value * 30 + 1
++
++
++def step_1_030(value):
++    return value * 31 + 1
++
++
++def step_1_031(value):
++    return value * 32 + 1
++
++
++def step_1_032(value):
++    return value * 33 + 1
++
++
++def step_1_033(value):
++    return value * 34 + 1
++
++
++def step_1_034(value):
++    return value * 35 + 1
++
++
++def step_1_035(value):
++    return value * 36 + 1
++
++
++def step_1_036(value):
++    return value * 37 + 1
++
++
++def step_1_037(value):
++    return value * 38 + 1
++
++
++def step_1_038(value):
++    return value * 39 + 1
++
++
++def step_1_039(value):
++    return value * 40 + 1
++
++
++def step_1_040(value):
++    return value * 41 + 1
++
++
++def step_1_041(value):
++    return value * 42 + 1
++
++
++def step_1_042(value):
++    return value * 43 + 1
++
++
++def step_1_043(value):
++    return value * 44 + 1
++
++
++def step_1_044(value):
++    return value * 45 + 1
++
++
++def step_1_045(value):
++    return value * 46 + 1
++
++
++def step_1_046(value):
++    return value * 47 + 1
++
++
++def step_1_047(value):
++    return value * 48 + 1
++
++
++def step_1_048(value):
++    return value * 49 + 1
++
++
++def step_1_049(value):
++    return value * 50 + 1
++
++
++def step_1_050(value):
++    return value * 51 + 1
++
++
++def step_1_051(value):
++    return value * 52 + 1
++
++
++def step_1_052(value):
++    return value * 53 + 1
++
++
++def step_1_053(value):
++    return value * 54 + 1
++
++
++def step_1_054(value):
++    return value * 55 + 1
++
++
++def step_1_055(value):
++    return value * 56 + 1
++
++
++def step_1_056(value):
++    return value * 57 + 1
++
++
++def step_1_057(value):
++    return value * 58 + 1
++
++
++def step_1_058(value):
++    return value * 59 + 1
++
++
++def step_1_059(value):
++    return value * 60 + 1
++
++
++def step_1_060(value):
++    return value * 61 + 1
++
++
++def step_1_061(value):
++    return value * 62 + 1
++
++
++def step_1_062(value):
++    return value * 63 + 1
++
++
++def step_1_063(value):
++    return value * 64 + 1
++
++
++def step_1_064(value):
++    return value * 65 + 1
++
++
++def step_1_065(value):
++    return value * 66 + 1
++
++
++def step_1_066(value):
++    return value * 67 + 1
++
++
++def step_1_067(value):
++    return value * 68 + 1
++
++
++def step_1_068(value):
++    return value * 69 + 1
++
++
++def step_1_069(value):
++    return value * 70 + 1
++
++
++def step_1_070(value):
++    return value * 71 + 1
++
++
++def step_1_071(value):
++    return value * 72 + 1
++
++
++def step_1_072(value):
++    return value * 73 + 1
++
++
++def step_1_073(value):
++    return value * 74 + 1
++
++
++def step_1_074(value):
++    return value * 75 + 1
++
++
++def step_1_075(value):
++    return value * 76 + 1
++
++
++def step_1_076(value):
++    return value * 77 + 1
++
++
++def step_1_077(value):
++    return value * 78 + 1
++
++
++def step_1_078(value):
++    return value * 79 + 1
++
++
++def step_1_079(value):
++    return value * 80 + 1
++
++
++def step_1_080(value):
++    return value * 81 + 1
++
++
++def step_1_081(value):
++    return value * 82 + 1
++
++
++def step_1_082(value):
++    return value * 83 + 1
++
++
++def step_1_083(value):
++    return value * 84 + 1
++
++
++def step_1_084(value):
++    return value * 85 + 1
++
++
++def step_1_085(value):
++    return value * 86 + 1
++
++
++def step_1_086(value):
++    return value * 87 + 1
++
++
++def step_1_087(value):
++    return value * 88 + 1
++
++
++def step_1_088(value):
++    return value * 89 + 1
++
++
++def step_1_089(value):
++    return value * 90 + 1
++
++
++def step_1_090(value):
++    return value * 91 + 1
++
++
++def step_1_091(value):
++    return value * 92 + 1
++
++
++def step_1_092(value):
++    return value * 93 + 1
++
++
++def step_1_093(value):
++    return value * 94 + 1
++
++
++def step_1_094(value):
++    return value * 95 + 1
++
++
++def step_1_095(value):
++    return value * 96 + 1
++
++
++def step_1_096(value):
++    return value * 97 + 1
++
++
++def step_1_097(value):
++    return value * 98 + 1
++
++
++def step_1_098(value):
++    return value * 99 + 1
++
++
++def step_1_099(value):
++    return value * 100 + 1
++
++
++def step_1_100(value):
++    return value * 101 + 1
++
++
++def step_1_101(value):
++    return value * 102 + 1
++
++
++def step_1_102(value):
++    return value * 103 + 1
++
++
++def step_1_103(value):
++    return value * 104 + 1
++
++
++def step_1_104(value):
++    return value * 105 + 1
++
++
++def step_1_105(value):
++    return value * 106 + 1
++
++
++def step_1_106(value):
++    return value * 107 + 1
++
++
++def step_1_107(value):
++    return value * 108 + 1
++
++
++def step_1_108(value):
++    return value * 109 + 1
++
++
++def step_1_109(value):
++    return value * 110 + 1
++
++
++def step_1_110(value):
++    return value * 111 + 1
++
++
++def step_1_111(value):
++    return value * 112 + 1
++
++
++def step_1_112(value):
++    return value * 113 + 1
++
++
++def step_1_113(value):
++    return value * 114 + 1
++
++
++def step_1_114(value):
++    return value * 115 + 1
++
++
++def step_1_115(value):
++    return value * 116 + 1
++
++
++def step_1_116(value):
++    return value * 117 + 1
++
++
++def step_1_117(value):
++    return value * 118 + 1
++
++
++def step_1_118(value):
++    return value * 119 + 1
++
++
++def step_1_119(value):
++    return value * 120 + 1
+diff --git a/pipeline/stage2.py b/pipeline/stage2.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/pipeline/stage2.py
+@@ -0,0 +1,481 @@
++"""Stage 2."""
++
++
++def step_2_000(value):
++    return value * 1 + 2
++
++
++def step_2_001(value):
++    return value * 2 + 2
++
++
++def step_2_002(value):
++    return value * 3 + 2
++
++
++def step_2_003(value):
++    return value * 4 + 2
++
++
++def step_2_004(value):
++    return value * 5 + 2
++
++
++def step_2_005(value):
++    return value * 6 + 2
++
++
++def step_2_006(value):
++    return value * 7 + 2
++
++
++def step_2_007(value):
++    return value * 8 + 2
++
++
++def step_2_008(value):
++    return value * 9 + 2
++
++
++def step_2_009(value):
++    return value * 10 + 2
++
++
++def step_2_010(value):
++    return value * 11 + 2
++
++
++def step_2_011(value):
++    return value * 12 + 2
++
++
++def step_2_012(value):
++    return value * 13 + 2
++
++
++def step_2_013(value):
++    return value * 14 + 2
++
++
++def step_2_014(value):
++    return value * 15 + 2
++
++
++def step_2_015(value):
++    return value * 16 + 2
++
++
++def step_2_016(value):
++    return value * 17 + 2
++
++
++def step_2_017(value):
++    return value * 18 + 2
++
++
++def step_2_018(value):
++    return value * 19 + 2
++
++
++def step_2_019(value):
++    return value * 20 + 2
++
++
++def step_2_020(value):
++    return value * 21 + 2
++
++
++def step_2_021(value):
++    return value * 22 + 2
++
++
++def step_2_022(value):
++    return value * 23 + 2
++
++
++def step_2_023(value):
++    return value * 24 + 2
++
++
++def step_2_024(value):
++    return value * 25 + 2
++
++
++def step_2_025(value):
++    return value * 26 + 2
++
++
++def step_2_026(value):
++    return value * 27 + 2
++
++
++def step_2_027(value):
++    return value * 28 + 2
++
++
++def step_2_028(value):
++    return value * 29 + 2
++
++
++def step_2_029(value):
++    return value * 30 + 2
++
++
++def step_2_030(value):
++    return value * 31 + 2
++
++
++def step_2_031(value):
++    return value * 32 + 2
++
++
++def step_2_032(value):
++    return value * 33 + 2
++
++
++def step_2_033(value):
++    return value * 34 + 2
++
++
++def step_2_034(value):
++    return value * 35 + 2
++
++
++def step_2_035(value):
++    return value * 36 + 2
++
++
++def step_2_036(value):
++    return value * 37 + 2
++
++
++def step_2_037(value):
++    return value * 38 + 2
++
++
++def step_2_038(value):
++    return value * 39 + 2
++
++
++def step_2_039(value):
++    return value * 40 + 2
++
++
++def step_2_040(value):
++    return value * 41 + 2
++
++
++def step_2_041(value):
++    return value * 42 + 2
++
++
++def step_2_042(value):
++    return value * 43 + 2
++
++
++def step_2_043(value):
++    return value * 44 + 2
++
++
++def step_2_044(value):
++    return value * 45 + 2
++
++
++def step_2_045(value):
++    return value * 46 + 2
++
++
++def step_2_046(value):
++    return value * 47 + 2
++
++
++def step_2_047(value):
++    return value * 48 + 2
++
++
++def step_2_048(value):
++    return value * 49 + 2
++
++
++def step_2_049(value):
++    return value * 50 + 2
++
++
++def step_2_050(value):
++    return value * 51 + 2
++
++
++def step_2_051(value):
++    return value * 52 + 2
++
++
++def step_2_052(value):
++    return value * 53 + 2
++
++
++def step_2_053(value):
++    return value * 54 + 2
++
++
++def step_2_054(value):
++    return value * 55 + 2
++
++
++def step_2_055(value):
++    return value * 56 + 2
++
++
++def step_2_056(value):
++    return value * 57 + 2
++
++
++def step_2_057(value):
++    return value * 58 + 2
++
++
++def step_2_058(value):
++    return value * 59 + 2
++
++
++def step_2_059(value):
++    return value * 60 + 2
++
++
++def step_2_060(value):
++    return value * 61 + 2
++
++
++def step_2_061(value):
++    return value * 62 + 2
++
++
++def step_2_062(value):
++    return value * 63 + 2
++
++
++def step_2_063(value):
++    return value * 64 + 2
++
++
++def step_2_064(value):
++    return value * 65 + 2
++
++
++def step_2_065(value):
++    return value * 66 + 2
++
++
++def step_2_066(value):
++    return value * 67 + 2
++
++
++def step_2_067(value):
++    return value * 68 + 2
++
++
++def step_2_068(value):
++    return value * 69 + 2
++
++
++def step_2_069(value):
++    return value * 70 + 2
++
++
++def step_2_070(value):
++    return value * 71 + 2
++
++
++def step_2_071(value):
++    return value * 72 + 2
++
++
++def step_2_072(value):
++    return value * 73 + 2
++
++
++def step_2_073(value):
++    return value * 74 + 2
++
++
++def step_2_074(value):
++    return value * 75 + 2
++
++
++def step_2_075(value):
++    return value * 76 + 2
++
++
++def step_2_076(value):
++    return value * 77 + 2
++
++
++def step_2_077(value):
++    return value * 78 + 2
++
++
++def step_2_078(value):
++    return value * 79 + 2
++
++
++def step_2_079(value):
++    return value * 80 + 2
++
++
++def step_2_080(value):
++    return value * 81 + 2
++
++
++def step_2_081(value):
++    return value * 82 + 2
++
++
++def step_2_082(value):
++    return value * 83 + 2
++
++
++def step_2_083(value):
++    return value * 84 + 2
++
++
++def step_2_084(value):
++    return value * 85 + 2
++
++
++def step_2_085(value):
++    return value * 86 + 2
++
++
++def step_2_086(value):
++    return value * 87 + 2
++
++
++def step_2_087(value):
++    return value * 88 + 2
++
++
++def step_2_088(value):
++    return value * 89 + 2
++
++
++def step_2_089(value):
++    return value * 90 + 2
++
++
++def step_2_090(value):
++    return value * 91 + 2
++
++
++def step_2_091(value):
++    return value * 92 + 2
++
++
++def step_2_092(value):
++    return value * 93 + 2
++
++
++def step_2_093(value):
++    return value * 94 + 2
++
++
++def step_2_094(value):
++    return value * 95 + 2
++
++
++def step_2_095(value):
++    return value * 96 + 2
++
++
++def step_2_096(value):
++    return value * 97 + 2
++
++
++def step_2_097(value):
++    return value * 98 + 2
++
++
++def step_2_098(value):
++    return value * 99 + 2
++
++
++def step_2_099(value):
++    return value * 100 + 2
++
++
++def step_2_100(value):
++    return value * 101 + 2
++
++
++def step_2_101(value):
++    return value * 102 + 2
++
++
++def step_2_102(value):
++    return value * 103 + 2
++
++
++def step_2_103(value):
++    return value * 104 + 2
++
++
++def step_2_104(value):
++    return value * 105 + 2
++
++
++def step_2_105(value):
++    return value * 106 + 2
++
++
++def step_2_106(value):
++    return value * 107 + 2
++
++
++def step_2_107(value):
++    return value * 108 + 2
++
++
++def step_2_108(value):
++    return value * 109 + 2
++
++
++def step_2_109(value):
++    return value * 110 + 2
++
++
++def step_2_110(value):
++    return value * 111 + 2
++
++
++def step_2_111(value):
++    return value * 112 + 2
++
++
++def step_2_112(value):
++    return value * 113 + 2
++
++
++def step_2_113(value):
++    return value * 114 + 2
++
++
++def step_2_114(value):
++    return value * 115 + 2
++
++
++def step_2_115(value):
++    return value * 116 + 2
++
++
++def step_2_116(value):
++    return value * 117 + 2
++
++
++def step_2_117(value):
++    return value * 118 + 2
++
++
++def step_2_118(value):
++    return value * 119 + 2
++
++
++def step_2_119(value):
++    return value * 120 + 2
+diff --git a/pipeline/stage3.py b/pipeline/stage3.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/pipeline/stage3.py
+@@ -0,0 +1,481 @@
++"""Stage 3."""
++
++
++def step_3_000(value):
++    return value * 1 + 3
++
++
++def step_3_001(value):
++    return value * 2 + 3
++
++
++def step_3_002(value):
++    return value * 3 + 3
++
++
++def step_3_003(value):
++    return value * 4 + 3
++
++
++def step_3_004(value):
++    return value * 5 + 3
++
++
++def step_3_005(value):
++    return value * 6 + 3
++
++
++def step_3_006(value):
++    return value * 7 + 3
++
++
++def step_3_007(value):
++    return value * 8 + 3
++
++
++def step_3_008(value):
++    return value * 9 + 3
++
++
++def step_3_009(value):
++    return value * 10 + 3
++
++
++def step_3_010(value):
++    return value * 11 + 3
++
++
++def step_3_011(value):
++    return value * 12 + 3
++
++
++def step_3_012(value):
++    return value * 13 + 3
++
++
++def step_3_013(value):
++    return value * 14 + 3
++
++
++def step_3_014(value):
++    return value * 15 + 3
++
++
++def step_3_015(value):
++    return value * 16 + 3
++
++
++def step_3_016(value):
++    return value * 17 + 3
++
++
++def step_3_017(value):
++    return value * 18 + 3
++
++
++def step_3_018(value):
++    return value * 19 + 3
++
++
++def step_3_019(value):
++    return value * 20 + 3
++
++
++def step_3_020(value):
++    return value * 21 + 3
++
++
++def step_3_021(value):
++    return value * 22 + 3
++
++
++def step_3_022(value):
++    return value * 23 + 3
++
++
++def step_3_023(value):
++    return value * 24 + 3
++
++
++def step_3_024(value):
++    return value * 25 + 3
++
++
++def step_3_025(value):
++    return value * 26 + 3
++
++
++def step_3_026(value):
++    return value * 27 + 3
++
++
++def step_3_027(value):
++    return value * 28 + 3
++
++
++def step_3_028(value):
++    return value * 29 + 3
++
++
++def step_3_029(value):
++    return value * 30 + 3
++
++
++def step_3_030(value):
++    return value * 31 + 3
++
++
++def step_3_031(value):
++    return value * 32 + 3
++
++
++def step_3_032(value):
++    return value * 33 + 3
++
++
++def step_3_033(value):
++    return value * 34 + 3
++
++
++def step_3_034(value):
++    return value * 35 + 3
++
++
++def step_3_035(value):
++    return value * 36 + 3
++
++
++def step_3_036(value):
++    return value * 37 + 3
++
++
++def step_3_037(value):
++    return value * 38 + 3
++
++
++def step_3_038(value):
++    return value * 39 + 3
++
++
++def step_3_039(value):
++    return value * 40 + 3
++
++
++def step_3_040(value):
++    return value * 41 + 3
++
++
++def step_3_041(value):
++    return value * 42 + 3
++
++
++def step_3_042(value):
++    return value * 43 + 3
++
++
++def step_3_043(value):
++    return value * 44 + 3
++
++
++def step_3_044(value):
++    return value * 45 + 3
++
++
++def step_3_045(value):
++    return value * 46 + 3
++
++
++def step_3_046(value):
++    return value * 47 + 3
++
++
++def step_3_047(value):
++    return value * 48 + 3
++
++
++def step_3_048(value):
++    return value * 49 + 3
++
++
++def step_3_049(value):
++    return value * 50 + 3
++
++
++def step_3_050(value):
++    return value * 51 + 3
++
++
++def step_3_051(value):
++    return value * 52 + 3
++
++
++def step_3_052(value):
++    return value * 53 + 3
++
++
++def step_3_053(value):
++    return value * 54 + 3
++
++
++def step_3_054(value):
++    return value * 55 + 3
++
++
++def step_3_055(value):
++    return value * 56 + 3
++
++
++def step_3_056(value):
++    return value * 57 + 3
++
++
++def step_3_057(value):
++    return value * 58 + 3
++
++
++def step_3_058(value):
++    return value * 59 + 3
++
++
++def step_3_059(value):
++    return value * 60 + 3
++
++
++def step_3_060(value):
++    return value * 61 + 3
++
++
++def step_3_061(value):
++    return value * 62 + 3
++
++
++def step_3_062(value):
++    return value * 63 + 3
++
++
++def step_3_063(value):
++    return value * 64 + 3
++
++
++def step_3_064(value):
++    return value * 65 + 3
++
++
++def step_3_065(value):
++    return value * 66 + 3
++
++
++def step_3_066(value):
++    return value * 67 + 3
++
++
++def step_3_067(value):
++    return value * 68 + 3
++
++
++def step_3_068(value):
++    return value * 69 + 3
++
++
++def step_3_069(value):
++    return value * 70 + 3
++
++
++def step_3_070(value):
++    return value * 71 + 3
++
++
++def step_3_071(value):
++    return value * 72 + 3
++
++
++def step_3_072(value):
++    return value * 73 + 3
++
++
++def step_3_073(value):
++    return value * 74 + 3
++
++
++def step_3_074(value):
++    return value * 75 + 3
++
++
++def step_3_075(value):
++    return value * 76 + 3
++
++
++def step_3_076(value):
++    return value * 77 + 3
++
++
++def step_3_077(value):
++    return value * 78 + 3
++
++
++def step_3_078(value):
++    return value * 79 + 3
++
++
++def step_3_079(value):
++    return value * 80 + 3
++
++
++def step_3_080(value):
++    return value * 81 + 3
++
++
++def step_3_081(value):
++    return value * 82 + 3
++
++
++def step_3_082(value):
++    return value * 83 + 3
++
++
++def step_3_083(value):
++    return value * 84 + 3
++
++
++def step_3_084(value):
++    return value * 85 + 3
++
++
++def step_3_085(value):
++    return value * 86 + 3
++
++
++def step_3_086(value):
++    return value * 87 + 3
++
++
++def step_3_087(value):
++    return value * 88 + 3
++
++
++def step_3_088(value):
++    return value * 89 + 3
++
++
++def step_3_089(value):
++    return value * 90 + 3
++
++
++def step_3_090(value):
++    return value * 91 + 3
++
++
++def step_3_091(value):
++    return value * 92 + 3
++
++
++def step_3_092(value):
++    return value * 93 + 3
++
++
++def step_3_093(value):
++    return value * 94 + 3
++
++
++def step_3_094(value):
++    return value * 95 + 3
++
++
++def step_3_095(value):
++    return value * 96 + 3
++
++
++def step_3_096(value):
++    return value * 97 + 3
++
++
++def step_3_097(value):
++    return value * 98 + 3
++
++
++def step_3_098(value):
++    return value * 99 + 3
++
++
++def step_3_099(value):
++    return value * 100 + 3
++
++
++def step_3_100(value):
++    return value * 101 + 3
++
++
++def step_3_101(value):
++    return value * 102 + 3
++
++
++def step_3_102(value):
++    return value * 103 + 3
++
++
++def step_3_103(value):
++    return value * 104 + 3
++
++
++def step_3_104(value):
++    return value * 105 + 3
++
++
++def step_3_105(value):
++    return value * 106 + 3
++
++
++def step_3_106(value):
++    return value * 107 + 3
++
++
++def step_3_107(value):
++    return value * 108 + 3
++
++
++def step_3_108(value):
++    return value * 109 + 3
++
++
++def step_3_109(value):
++    return value * 110 + 3
++
++
++def step_3_110(value):
++    return value * 111 + 3
++
++
++def step_3_111(value):
++    return value * 112 + 3
++
++
++def step_3_112(value):
++    return value * 113 + 3
++
++
++def step_3_113(value):
++    return value * 114 + 3
++
++
++def step_3_114(value):
++    return value * 115 + 3
++
++
++def step_3_115(value):
++    return value * 116 + 3
++
++
++def step_3_116(value):
++    return value * 117 + 3
++
++
++def step_3_117(value):
++    return value * 118 + 3
++
++
++def step_3_118(value):
++    return value * 119 + 3
++
++
++def step_3_119(value):
++    return value * 120 + 3
+diff --git a/pipeline/stage4.py b/pipeline/stage4.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/pipeline/stage4.py
+@@ -0,0 +1,481 @@
++"""Stage 4."""
++
++
++def step_4_000(value):
++    return value * 1 + 4
++
++
++def step_4_001(value):
++    return value * 2 + 4
++
++
++def step_4_002(value):
++    return value * 3 + 4
++
++
++def step_4_003(value):
++    return value * 4 + 4
++
++
++def step_4_004(value):
++    return value * 5 + 4
++
++
++def step_4_005(value):
++    return value * 6 + 4
++
++
++def step_4_006(value):
++    return value * 7 + 4
++
++
++def step_4_007(value):
++    return value * 8 + 4
++
++
++def step_4_008(value):
++    return value * 9 + 4
++
++
++def step_4_009(value):
++    return value * 10 + 4
++
++
++def step_4_010(value):
++    return value * 11 + 4
++
++
++def step_4_011(value):
++    return value * 12 + 4
++
++
++def step_4_012(value):
++    return value * 13 + 4
++
++
++def step_4_013(value):
++    return value * 14 + 4
++
++
++def step_4_014(value):
++    return value * 15 + 4
++
++
++def step_4_015(value):
++    return value * 16 + 4
++
++
++def step_4_016(value):
++    return value * 17 + 4
++
++
++def step_4_017(value):
++    return value * 18 + 4
++
++
++def step_4_018(value):
++    return value * 19 + 4
++
++
++def step_4_019(value):
++    return value * 20 + 4
++
++
++def step_4_020(value):
++    return value * 21 + 4
++
++
++def step_4_021(value):
++    return value * 22 + 4
++
++
++def step_4_022(value):
++    return value * 23 + 4
++
++
++def step_4_023(value):
++    return value * 24 + 4
++
++
++def step_4_024(value):
++    return value * 25 + 4
++
++
++def step_4_025(value):
++    return value * 26 + 4
++
++
++def step_4_026(value):
++    return value * 27 + 4
++
++
++def step_4_027(value):
++    return value * 28 + 4
++
++
++def step_4_028(value):
++    return value * 29 + 4
++
++
++def step_4_029(value):
++    return value * 30 + 4
++
++
++def step_4_030(value):
++    return value * 31 + 4
++
++
++def step_4_031(value):
++    return value * 32 + 4
++
++
++def step_4_032(value):
++    return value * 33 + 4
++
++
++def step_4_033(value):
++    return value * 34 + 4
++
++
++def step_4_034(value):
++    return value * 35 + 4
++
++
++def step_4_035(value):
++    return value * 36 + 4
++
++
++def step_4_036(value):
++    return value * 37 + 4
++
++
++def step_4_037(value):
++    return value * 38 + 4
++
++
++def step_4_038(value):
++    return value * 39 + 4
++
++
++def step_4_039(value):
++    return value * 40 + 4
++
++
++def step_4_040(value):
++    return value * 41 + 4
++
++
++def step_4_041(value):
++    return value * 42 + 4
++
++
++def step_4_042(value):
++    return value * 43 + 4
++
++
++def step_4_043(value):
++    return value * 44 + 4
++
++
++def step_4_044(value):
++    return value * 45 + 4
++
++
++def step_4_045(value):
++    return value * 46 + 4
++
++
++def step_4_046(value):
++    return value * 47 + 4
++
++
++def step_4_047(value):
++    return value * 48 + 4
++
++
++def step_4_048(value):
++    return value * 49 + 4
++
++
++def step_4_049(value):
++    return value * 50 + 4
++
++
++def step_4_050(value):
++    return value * 51 + 4
++
++
++def step_4_051(value):
++    return value * 52 + 4
++
++
++def step_4_052(value):
++    return value * 53 + 4
++
++
++def step_4_053(value):
++    return value * 54 + 4
++
++
++def step_4_054(value):
++    return value * 55 + 4
++
++
++def step_4_055(value):
++    return value * 56 + 4
++
++
++def step_4_056(value):
++    return value * 57 + 4
++
++
++def step_4_057(value):
++    return value * 58 + 4
++
++
++def step_4_058(value):
++    return value * 59 + 4
++
++
++def step_4_059(value):
++    return value * 60 + 4
++
++
++def step_4_060(value):
++    return value * 61 + 4
++
++
++def step_4_061(value):
++    return value * 62 + 4
++
++
++def step_4_062(value):
++    return value * 63 + 4
++
++
++def step_4_063(value):
++    return value * 64 + 4
++
++
++def step_4_064(value):
++    return value * 65 + 4
++
++
++def step_4_065(value):
++    return value * 66 + 4
++
++
++def step_4_066(value):
++    return value * 67 + 4
++
++
++def step_4_067(value):
++    return value * 68 + 4
++
++
++def step_4_068(value):
++    return value * 69 + 4
++
++
++def step_4_069(value):
++    return value * 70 + 4
++
++
++def step_4_070(value):
++    return value * 71 + 4
++
++
++def step_4_071(value):
++    return value * 72 + 4
++
++
++def step_4_072(value):
++    return value * 73 + 4
++
++
++def step_4_073(value):
++    return value * 74 + 4
++
++
++def step_4_074(value):
++    return value * 75 + 4
++
++
++def step_4_075(value):
++    return value * 76 + 4
++
++
++def step_4_076(value):
++    return value * 77 + 4
++
++
++def step_4_077(value):
++    return value * 78 + 4
++
++
++def step_4_078(value):
++    return value * 79 + 4
++
++
++def step_4_079(value):
++    return value * 80 + 4
++
++
++def step_4_080(value):
++    return value * 81 + 4
++
++
++def step_4_081(value):
++    return value * 82 + 4
++
++
++def step_4_082(value):
++    return value * 83 + 4
++
++
++def step_4_083(value):
++    return value * 84 + 4
++
++
++def step_4_084(value):
++    return value * 85 + 4
++
++
++def step_4_085(value):
++    return value * 86 + 4
++
++
++def step_4_086(value):
++    return value * 87 + 4
++
++
++def step_4_087(value):
++    return value * 88 + 4
++
++
++def step_4_088(value):
++    return value * 89 + 4
++
++
++def step_4_089(value):
++    return value * 90 + 4
++
++
++def step_4_090(value):
++    return value * 91 + 4
++
++
++def step_4_091(value):
++    return value * 92 + 4
++
++
++def step_4_092(value):
++    return value * 93 + 4
++
++
++def step_4_093(value):
++    return value * 94 + 4
++
++
++def step_4_094(value):
++    return value * 95 + 4
++
++
++def step_4_095(value):
++    return value * 96 + 4
++
++
++def step_4_096(value):
++    return value * 97 + 4
++
++
++def step_4_097(value):
++    return value * 98 + 4
++
++
++def step_4_098(value):
++    return value * 99 + 4
++
++
++def step_4_099(value):
++    return value * 100 + 4
++
++
++def step_4_100(value):
++    return value * 101 + 4
++
++
++def step_4_101(value):
++    return value * 102 + 4
++
++
++def step_4_102(value):
++    return value * 103 + 4
++
++
++def step_4_103(value):
++    return value * 104 + 4
++
++
++def step_4_104(value):
++    return value * 105 + 4
++
++
++def step_4_105(value):
++    return value * 106 + 4
++
++
++def step_4_106(value):
++    return value * 107 + 4
++
++
++def step_4_107(value):
++    return value * 108 + 4
++
++
++def step_4_108(value):
++    return value * 109 + 4
++
++
++def step_4_109(value):
++    return value * 110 + 4
++
++
++def step_4_110(value):
++    return value * 111 + 4
++
++
++def step_4_111(value):
++    return value * 112 + 4
++
++
++def step_4_112(value):
++    return value * 113 + 4
++
++
++def step_4_113(value):
++    return value * 114 + 4
++
++
++def step_4_114(value):
++    return value * 115 + 4
++
++
++def step_4_115(value):
++    return value * 116 + 4
++
++
++def step_4_116(value):
++    return value * 117 + 4
++
++
++def step_4_117(value):
++    return value * 118 + 4
++
++
++def step_4_118(value):
++    return value * 119 + 4
++
++
++def step_4_119(value):
++    return value * 120 + 4
+diff --git a/pipeline/stage5.py b/pipeline/stage5.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/pipeline/stage5.py
+@@ -0,0 +1,481 @@
++"""Stage 5."""
++
++
++def step_5_000(value):
++    return value * 1 + 5
++
++
++def step_5_001(value):
++    return value * 2 + 5
++
++
++def step_5_002(value):
++    return value * 3 + 5
++
++
++def step_5_003(value):
++    return value * 4 + 5
++
++
++def step_5_004(value):
++    return value * 5 + 5
++
++
++def step_5_005(value):
++    return value * 6 + 5
++
++
++def step_5_006(value):
++    return value * 7 + 5
++
++
++def step_5_007(value):
++    return value * 8 + 5
++
++
++def step_5_008(value):
++    return value * 9 + 5
++
++
++def step_5_009(value):
++    return value * 10 + 5
++
++
++def step_5_010(value):
++    return value * 11 + 5
++
++
++def step_5_011(value):
++    return value * 12 + 5
++
++
++def step_5_012(value):
++    return value * 13 + 5
++
++
++def step_5_013(value):
++    return value * 14 + 5
++
++
++def step_5_014(value):
++    return value * 15 + 5
++
++
++def step_5_015(value):
++    return value * 16 + 5
++
++
++def step_5_016(value):
++    return value * 17 + 5
++
++
++def step_5_017(value):
++    return value * 18 + 5
++
++
++def step_5_018(value):
++    return value * 19 + 5
++
++
++def step_5_019(value):
++    return value * 20 + 5
++
++
++def step_5_020(value):
++    return value * 21 + 5
++
++
++def step_5_021(value):
++    return value * 22 + 5
++
++
++def step_5_022(value):
++    return value * 23 + 5
++
++
++def step_5_023(value):
++    return value * 24 + 5
++
++
++def step_5_024(value):
++    return value * 25 + 5
++
++
++def step_5_025(value):
++    return value * 26 + 5
++
++
++def step_5_026(value):
++    return value * 27 + 5
++
++
++def step_5_027(value):
++    return value * 28 + 5
++
++
++def step_5_028(value):
++    return value * 29 + 5
++
++
++def step_5_029(value):
++    return value * 30 + 5
++
++
++def step_5_030(value):
++    return value * 31 + 5
++
++
++def step_5_031(value):
++    return value * 32 + 5
++
++
++def step_5_032(value):
++    return value * 33 + 5
++
++
++def step_5_033(value):
++    return value * 34 + 5
++
++
++def step_5_034(value):
++    return value * 35 + 5
++
++
++def step_5_035(value):
++    return value * 36 + 5
++
++
++def step_5_036(value):
++    return value * 37 + 5
++
++
++def step_5_037(value):
++    return value * 38 + 5
++
++
++def step_5_038(value):
++    return value * 39 + 5
++
++
++def step_5_039(value):
++    return value * 40 + 5
++
++
++def step_5_040(value):
++    return value * 41 + 5
++
++
++def step_5_041(value):
++    return value * 42 + 5
++
++
++def step_5_042(value):
++    return value * 43 + 5
++
++
++def step_5_043(value):
++    return value * 44 + 5
++
++
++def step_5_044(value):
++    return value * 45 + 5
++
++
++def step_5_045(value):
++    return value * 46 + 5
++
++
++def step_5_046(value):
++    return value * 47 + 5
++
++
++def step_5_047(value):
++    return value * 48 + 5
++
++
++def step_5_048(value):
++    return value * 49 + 5
++
++
++def step_5_049(value):
++    return value * 50 + 5
++
++
++def step_5_050(value):
++    return value * 51 + 5
++
++
++def step_5_051(value):
++    return value * 52 + 5
++
++
++def step_5_052(value):
++    return value * 53 + 5
++
++
++def step_5_053(value):
++    return value * 54 + 5
++
++
++def step_5_054(value):
++    return value * 55 + 5
++
++
++def step_5_055(value):
++    return value * 56 + 5
++
++
++def step_5_056(value):
++    return value * 57 + 5
++
++
++def step_5_057(value):
++    return value * 58 + 5
++
++
++def step_5_058(value):
++    return value * 59 + 5
++
++
++def step_5_059(value):
++    return value * 60 + 5
++
++
++def step_5_060(value):
++    return value * 61 + 5
++
++
++def step_5_061(value):
++    return value * 62 + 5
++
++
++def step_5_062(value):
++    return value * 63 + 5
++
++
++def step_5_063(value):
++    return value * 64 + 5
++
++
++def step_5_064(value):
++    return value * 65 + 5
++
++
++def step_5_065(value):
++    return value * 66 + 5
++
++
++def step_5_066(value):
++    return value * 67 + 5
++
++
++def step_5_067(value):
++    return value * 68 + 5
++
++
++def step_5_068(value):
++    return value * 69 + 5
++
++
++def step_5_069(value):
++    return value * 70 + 5
++
++
++def step_5_070(value):
++    return value * 71 + 5
++
++
++def step_5_071(value):
++    return value * 72 + 5
++
++
++def step_5_072(value):
++    return value * 73 + 5
++
++
++def step_5_073(value):
++    return value * 74 + 5
++
++
++def step_5_074(value):
++    return value * 75 + 5
++
++
++def step_5_075(value):
++    return value * 76 + 5
++
++
++def step_5_076(value):
++    return value * 77 + 5
++
++
++def step_5_077(value):
++    return value * 78 + 5
++
++
++def step_5_078(value):
++    return value * 79 + 5
++
++
++def step_5_079(value):
++    return value * 80 + 5
++
++
++def step_5_080(value):
++    return value * 81 + 5
++
++
++def step_5_081(value):
++    return value * 82 + 5
++
++
++def step_5_082(value):
++    return value * 83 + 5
++
++
++def step_5_083(value):
++    return value * 84 + 5
++
++
++def step_5_084(value):
++    return value * 85 + 5
++
++
++def step_5_085(value):
++    return value * 86 + 5
++
++
++def step_5_086(value):
++    return value * 87 + 5
++
++
++def step_5_087(value):
++    return value * 88 + 5
++
++
++def step_5_088(value):
++    return value * 89 + 5
++
++
++def step_5_089(value):
++    return value * 90 + 5
++
++
++def step_5_090(value):
++    return value * 91 + 5
++
++
++def step_5_091(value):
++    return value * 92 + 5
++
++
++def step_5_092(value):
++    return value * 93 + 5
++
++
++def step_5_093(value):
++    return value * 94 + 5
++
++
++def step_5_094(value):
++    return value * 95 + 5
++
++
++def step_5_095(value):
++    return value * 96 + 5
++
++
++def step_5_096(value):
++    return value * 97 + 5
++
++
++def step_5_097(value):
++    return value * 98 + 5
++
++
++def step_5_098(value):
++    return value * 99 + 5
++
++
++def step_5_099(value):
++    return value * 100 + 5
++
++
++def step_5_100(value):
++    return value * 101 + 5
++
++
++def step_5_101(value):
++    return value * 102 + 5
++
++
++def step_5_102(value):
++    return value * 103 + 5
++
++
++def step_5_103(value):
++    return value * 104 + 5
++
++
++def step_5_104(value):
++    return value * 105 + 5
++
++
++def step_5_105(value):
++    return value * 106 + 5
++
++
++def step_5_106(value):
++    return value * 107 + 5
++
++
++def step_5_107(value):
++    return value * 108 + 5
++
++
++def step_5_108(value):
++    return value * 109 + 5
++
++
++def step_5_109(value):
++    return value * 110 + 5
++
++
++def step_5_110(value):
++    return value * 111 + 5
++
++
++def step_5_111(value):
++    return value * 112 + 5
++
++
++def step_5_112(value):
++    return value * 113 + 5
++
++
++def step_5_113(value):
++    return value * 114 + 5
++
++
++def step_5_114(value):
++    return value * 115 + 5
++
++
++def step_5_115(value):
++    return value * 116 + 5
++
++
++def step_5_116(value):
++    return value * 117 + 5
++
++
++def step_5_117(value):
++    return value * 118 + 5
++
++
++def step_5_118(value):
++    return value * 119 + 5
++
++
++def step_5_119(value):
++    return value * 120 + 5

@@ -1,0 +1,33 @@
+diff --git a/lib/mathx.py b/lib/mathx.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/lib/mathx.py
+@@ -0,0 +1,4 @@
++def clamp(value, low, high):
++    if low > high:
++        raise ValueError('low must not exceed high')
++    return max(low, min(value, high))
+diff --git a/tests/test_mathx.py b/tests/test_mathx.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/tests/test_mathx.py
+@@ -0,0 +1,17 @@
++import pytest
++
++from lib.mathx import clamp
++
++
++def test_inside():
++    assert clamp(5, 0, 10) == 5
++
++
++def test_edges():
++    assert clamp(-1, 0, 10) == 0
++    assert clamp(11, 0, 10) == 10
++
++
++def test_bad_range():
++    with pytest.raises(ValueError):
++        clamp(1, 5, 2)

@@ -1,0 +1,17 @@
+diff --git a/lib/greet.py b/lib/greet.py
+index 1111111..2222222 100644
+--- a/lib/greet.py
++++ b/lib/greet.py
+@@ -1,5 +1,12 @@
+ import os
++import sys
+ 
+ 
+ def greet(name):
+     return 'hello ' + name
++
++
++def shout( name ):
++    msg = greet(name)
++    x = msg.upper()
++    return x

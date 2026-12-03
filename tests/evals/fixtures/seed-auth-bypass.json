@@ -1,0 +1,19 @@
+{
+  "id": "seed-auth-bypass",
+  "group": "seed",
+  "title": "Accept the service token",
+  "body": "Lets the internal scheduler call the API with a shared token.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "api/auth.py",
+      "side": "right",
+      "line_min": 3,
+      "line_max": 3
+    }
+  ]
+}

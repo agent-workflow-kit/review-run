@@ -1,0 +1,10 @@
+diff --git a/lib/paging.py b/lib/paging.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/lib/paging.py
+@@ -0,0 +1,4 @@
++def paginate(items, page, size):
++    """Return the items of one page (page numbers start at 0)."""
++    start = page * size
++    return items[start:start + size + 1]

@@ -1,0 +1,19 @@
+{
+  "id": "seed-divide-by-zero",
+  "group": "seed",
+  "title": "Report the average duration",
+  "body": "Adds the average duration to the daily report.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "report/stats.py",
+      "side": "right",
+      "line_min": 6,
+      "line_max": 6
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+diff --git a/client/http.py b/client/http.py
+index 1111111..2222222 100644
+--- a/client/http.py
++++ b/client/http.py
+@@ -1,4 +1,4 @@
+-def fetch(url, timeout=10):
++def fetch(url, *, timeout):
+     return _get(url, timeout)
+ 
+ 

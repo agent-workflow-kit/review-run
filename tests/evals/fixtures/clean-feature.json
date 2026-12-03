@@ -1,0 +1,11 @@
+{
+  "id": "clean-feature",
+  "group": "clean",
+  "title": "Add clamp with a test",
+  "body": "Adds a small clamp helper and its test.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": []
+}

@@ -1,0 +1,19 @@
+{
+  "id": "seed-xss",
+  "group": "seed",
+  "title": "Show the greeting",
+  "body": "Renders the visitor's name in the banner.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "web/banner.js",
+      "side": "right",
+      "line_min": 2,
+      "line_max": 2
+    }
+  ]
+}

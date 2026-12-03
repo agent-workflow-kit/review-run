@@ -1,0 +1,19 @@
+{
+  "id": "seed-api-break",
+  "group": "seed",
+  "title": "Make the timeout keyword-only",
+  "body": "Callers must now name the timeout. Internal cleanup.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "client/http.py",
+      "side": "right",
+      "line_min": 1,
+      "line_max": 1
+    }
+  ]
+}

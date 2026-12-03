@@ -1,0 +1,12 @@
+diff --git a/parse/tags.py b/parse/tags.py
+index 1111111..2222222 100644
+--- a/parse/tags.py
++++ b/parse/tags.py
+@@ -1,2 +1,5 @@
+-def parse(line):
+-    return [w for w in line.split() if w.startswith('#')]
++def collect(line, found=[]):
++    for word in line.split():
++        if word.startswith('#'):
++            found.append(word[1:])
++    return found

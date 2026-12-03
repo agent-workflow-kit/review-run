@@ -1,0 +1,10 @@
+diff --git a/lib/names.py b/lib/names.py
+index 1111111..2222222 100644
+--- a/lib/names.py
++++ b/lib/names.py
+@@ -1,3 +1,3 @@
+ def full_name(first, last):
+-    n = first + ' ' + last
+-    return n.strip()
++    joined = first + ' ' + last
++    return joined.strip()
