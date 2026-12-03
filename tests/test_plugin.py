@@ -125,6 +125,7 @@ HEADER_NEEDLES = (
     "A `-` line takes no right-side number, a `+` line takes no left-side number",
     "under a hunk header whose numbers are `-10,3 +12,4`, the lines ` keep`, `-old`, `+new`",
     "so `+new` is `line: 13`",
+    "For a finding on one line leave `start_line` out",  # measured: start_line equal to line is invalid
 )
 
 
