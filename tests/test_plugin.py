@@ -127,8 +127,8 @@ HEADER_NEEDLES = (
     "the line `-old` and the line `+new` are",
     "so `+new` is `line: 13`",
     "For a finding on one line leave `start_line` out",  # equal to line is invalid
-    "A suggestion of N lines replaces N lines: with N above 1 give `start_line` (the first) and `line` "
-    "(the last), with N equal to 1 leave `start_line` out",
+    "A suggestion of N lines replaces N lines: with N above 1 give `start_line` (the first) "
+    "and `line` (the last), with N equal to 1 leave `start_line` out",
 )
 
 
