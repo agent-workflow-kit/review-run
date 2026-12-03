@@ -60,14 +60,20 @@ _OFF_ARCH: Final = 4
 _OFF_ARG0: Final = 16  # low 32 bits (little endian)
 _X32_BIT: Final = 0x40000000
 
-#: CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET: the low-word namespace flags.
+#: CLONE_NEWTIME, NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET: the eight low-word
+#: namespace flags. 0x80 (NEWTIME) lies in ``clone``'s exit-signal byte but is never a valid
+#: signal (the highest is 64), so one mask serves ``clone`` and ``unshare``.
 NS_FLAGS: Final = (
-    0x20000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000
+    0x80 | 0x20000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000
 )
 #: The only ``personality`` values allowed: Linux, ``PER_LINUX32``, ``UNAME26`` (with and without
 #: it) and the ``0xffffffff`` query; they are the values container runtimes allow.
 PERSONALITY_ALLOWED: Final = (0x0, 0x8, 0x20000, 0x20008, 0xFFFFFFFF)
 
+# todo(#150): default allow leaves two gaps open on purpose for now: socket families (AF_ALG,
+# AF_VSOCK, raw AF_NETLINK, AF_PPPOX, AF_SMC, AF_QIPCRTR are reachable in the sandbox's own
+# network namespace; an allow-list on ``socket``'s domain would close them) and syscalls newer
+# than the generated tables (the headers used end at 448; e.g. open_tree_attr 467 stays allowed).
 #: Denied with ``EPERM``, in program order. A name an architecture does not have is left out.
 DENIED: Final = (
     # rings, tracing, race-widening

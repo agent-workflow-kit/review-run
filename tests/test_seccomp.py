@@ -5,7 +5,6 @@ interpreter, golden bytes and the syscall numbers against the kernel headers."""
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import struct
@@ -20,7 +19,16 @@ ARCH_FIELD = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
 EPERM, ENOSYS = 1, 38
 ALLOW = 0x7FFF0000
 KILL_PROCESS = 0x80000000
-CLONE_NEW_BITS = (0x20000, 0x02000000, 0x04000000, 0x08000000, 0x10000000, 0x20000000, 0x40000000)
+CLONE_NEW_BITS = (
+    0x80,
+    0x20000,
+    0x02000000,
+    0x04000000,
+    0x08000000,
+    0x10000000,
+    0x20000000,
+    0x40000000,
+)
 
 
 def errno_ret(code: int) -> int:
@@ -182,6 +190,10 @@ def test_namespace_flags_are_denied_and_thread_and_fork_flags_are_allowed(
         run_filter(program, nr, ARCH_FIELD[arch], (0x01200011,)) == ALLOW
     )  # fork: SIGCHLD|CHILD_SETTID|CLEARTID
     assert run_filter(program, nr, ARCH_FIELD[arch], (0x4111,)) == ALLOW  # vfork-like
+    # every exit signal (the low byte of clone's flags) up to SIGRTMAX stays allowed; 0x80 is
+    # CLONE_NEWTIME for unshare and never a valid signal for clone
+    for sig in range(0, 65):
+        assert run_filter(program, nr, ARCH_FIELD[arch], (0x01200000 | sig,)) == ALLOW, sig
     assert run_filter(program, nr, ARCH_FIELD[arch], (0,)) == ALLOW
     # the flag word is the low 32 bits only; nothing in the high half matters
     assert run_filter(program, nr, ARCH_FIELD[arch], (1 << 40 | 0x11,)) == ALLOW
@@ -221,10 +233,16 @@ def test_golden_bytes(arch: str) -> None:
     assert golden.read_bytes() == seccomp.build(arch), f"regenerate {golden.name} on purpose"
 
 
-def test_the_golden_files_are_whole_instruction_lists() -> None:
-    for arch in ARCHES:
-        data = (Path(__file__).parent / "golden" / f"seccomp-{arch}.bpf").read_bytes()
-        assert len(data) % 8 == 0 and hashlib.sha256(data).hexdigest()
+@pytest.mark.parametrize("arch", ARCHES)
+def test_the_golden_files_are_whole_valid_instruction_lists(arch: str) -> None:
+    data = (Path(__file__).parent / "golden" / f"seccomp-{arch}.bpf").read_bytes()
+    assert data and len(data) % 8 == 0
+    ins = decode(data)
+    for i, (code, jt, jf, _k) in enumerate(ins):
+        assert code in (0x20, 0x15, 0x45, 0x06), (i, hex(code))  # LD|W|ABS, JEQ, JSET, RET
+        if code in (0x15, 0x45):
+            assert i + 1 + jt < len(ins) and i + 1 + jf < len(ins), i
+    assert ins[-1][0] == 0x06
 
 
 # -- architectures --------------------------------------------------------------------------------
@@ -280,14 +298,40 @@ def test_the_numbers_are_the_headers_numbers(arch: str, header: str) -> None:
     assert not missing, (arch, sorted(missing))
 
 
+def _header_define(path: Path, name: str) -> str | None:
+    found = re.search(rf"^#define\s+{name}\s+(.+?)\s*$", path.read_text(), re.M)
+    return re.sub(r"/\*.*?\*/", "", found.group(1)).strip() if found else None
+
+
+def _header_value(path: Path, name: str) -> int:
+    """A header ``#define`` that is a number, a name defined in the same headers or an ``|`` of
+    those (the forms ``linux/audit.h`` uses for ``AUDIT_ARCH_*``)."""
+    audit = Path("/usr/include/linux/audit.h")
+    em = Path("/usr/include/linux/elf-em.h")
+    text = _header_define(path, name)
+    assert text is not None, name
+    total = 0
+    for part in re.sub(r"[()]", "", text).split("|"):
+        part = part.strip()
+        if re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)[uU]?[lL]*", part):
+            total |= int(part.rstrip("uUlL"), 0)
+            continue
+        for source in (audit, em):
+            if _header_define(source, part) is not None:
+                total |= _header_value(source, part)
+                break
+        else:
+            raise AssertionError(f"{part} is not defined in the headers")
+    return total
+
+
 def test_the_audit_arch_constants_match_the_header() -> None:
     audit = Path("/usr/include/linux/audit.h")
     em = Path("/usr/include/linux/elf-em.h")
     if not (audit.is_file() and em.is_file()):
-        pytest.skip("kernel headers are not installed")
-    assert "AUDIT_ARCH_X86_64\t(EM_X86_64|__AUDIT_ARCH_64BIT|__AUDIT_ARCH_LE)" in audit.read_text()
-    assert seccomp.AUDIT_ARCH["x86_64"] == 62 | 0x80000000 | 0x40000000
-    assert seccomp.AUDIT_ARCH["aarch64"] == 183 | 0x80000000 | 0x40000000
+        pytest.skip("kernel headers (linux/audit.h, linux/elf-em.h) are not installed")
+    assert seccomp.AUDIT_ARCH["x86_64"] == _header_value(audit, "AUDIT_ARCH_X86_64")
+    assert seccomp.AUDIT_ARCH["aarch64"] == _header_value(audit, "AUDIT_ARCH_AARCH64")
 
 
 # -- the descriptor ---------------------------------------------------------------------------------

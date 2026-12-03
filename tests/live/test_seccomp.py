@@ -16,9 +16,9 @@ Three runs are compared for the denied calls:
 from __future__ import annotations
 
 import ctypes
+import importlib.util
 import json
 import os
-import pwd
 import shutil
 import struct
 import subprocess
@@ -192,7 +192,7 @@ def test_clone3_returns_enosys_which_the_kernel_does_not(lab: Lab) -> None:
 
 CLONE_NEW = {
     "CLONE_NEWNS": 0x00020000, "CLONE_NEWCGROUP": 0x02000000, "CLONE_NEWUTS": 0x04000000,
-    "CLONE_NEWIPC": 0x08000000, "CLONE_NEWUSER": 0x10000000, "CLONE_NEWPID": 0x20000000,
+    "CLONE_NEWTIME": 0x00000080, "CLONE_NEWIPC": 0x08000000, "CLONE_NEWUSER": 0x10000000, "CLONE_NEWPID": 0x20000000,
     "CLONE_NEWNET": 0x40000000,
 }  # fmt: skip
 
@@ -353,6 +353,37 @@ def test_a_32_bit_system_call_kills_the_process(lab: Lab) -> None:
     assert control.returncode == 0, control.returncode  # without the filter the call is made
 
 
+ASAN_C = "int main(void){ return 0; }\n"
+
+
+def test_a_clean_asan_binary_exits_1_under_the_filter_unless_leak_detection_is_off(
+    lab: Lab,
+) -> None:
+    """LeakSanitizer needs ``ptrace``, which the filter denies (D-47 residual risk): even a clean
+    AddressSanitizer program exits 1 with the LSan message, and 0 with ``detect_leaks=0``."""
+    gcc = shutil.which("gcc")
+    if gcc is None or seccomp.arch_of() is None:
+        pytest.skip("needs gcc")
+    src = lab.outside / "asan.c"
+    src.write_text(ASAN_C)
+    exe = lab.work / "asan"
+    built = subprocess.run(  # noqa: S603
+        [gcc, "-fsanitize=address", "-o", str(exe), str(src)],
+        capture_output=True, text=True, check=False, timeout=120, cwd=str(lab.outside),
+        env={"PATH": "/usr/bin:/bin", "HOME": str(lab.outside), "XDG_CONFIG_HOME": str(lab.outside)},
+    )  # fmt: skip
+    if built.returncode != 0:
+        pytest.skip("this gcc cannot build with -fsanitize=address")
+    control = raw_run(lab, [str(exe)], None)
+    if control.returncode != 0:
+        pytest.skip(f"the ASan binary does not run even without the filter: {control.stderr[:200]}")
+    result = lab.run([str(exe)])
+    assert result.doc["exit_code"] == 1, (result.doc, result.out)
+    assert "LeakSanitizer has encountered a fatal error" in result.out + result.text
+    quiet = lab.run(["env", "ASAN_OPTIONS=detect_leaks=0", str(exe)])
+    assert quiet.doc["exit_code"] == 0, (quiet.doc, quiet.out)
+
+
 # -- ordinary workloads still run ----------------------------------------------------------------------
 
 WORKLOAD = r"""
@@ -459,38 +490,39 @@ def test_make_and_gcc_build_and_run_a_threaded_program(lab: Lab) -> None:
 
 
 def _pytest_packages() -> list[Path] | None:
-    """The host's pure-Python pytest stack for the sandbox's python3, copied into the throwaway
-    (the sandbox cannot see the user's site-packages; what lives under /usr it sees itself)."""
-    code = (
-        "import importlib, sys\n"
-        "for n in ('pytest','_pytest','pluggy','iniconfig','packaging','exceptiongroup','tomli','typing_extensions','py'):\n"
-        "    try: print(importlib.import_module(n).__file__)\n"
-        "    except Exception: pass\n"
-    )
-    probe = subprocess.run(  # noqa: S603
-        [PY, "-c", code],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-        cwd="/",
-        env={"PATH": "/usr/bin:/bin", "HOME": pwd.getpwuid(os.getuid()).pw_dir},  # the user site
-    )
-    files = [Path(line) for line in probe.stdout.split() if line]
-    if probe.returncode != 0 or not any(f.parent.name == "pytest" for f in files):
-        return None
+    """This test process's own pure-Python pytest stack, to copy into the throwaway (the sandbox
+    cannot see a user site or a virtual environment). Found from the running process (``find_spec``
+    over ``sys.path``), so no home directory is read; what lives under /usr the sandbox sees itself."""
+    names = ("pytest", "_pytest", "pluggy", "iniconfig", "packaging", "exceptiongroup", "tomli",
+             "typing_extensions", "py")  # fmt: skip
     out: list[Path] = []
-    for f in files:
+    for name in names:
+        try:
+            spec = importlib.util.find_spec(name)
+        except (ImportError, ValueError):
+            continue
+        if spec is None or spec.origin is None or not spec.origin.endswith(".py"):
+            continue
+        f = Path(spec.origin)
         if str(f).startswith("/usr/"):
             continue
         out.append(f.parent if f.name == "__init__.py" else f)
-    return out
+    return out if any(p.name == "pytest" for p in out) else None
 
 
 def test_a_pytest_run_of_a_small_project_passes(lab: Lab) -> None:
     pkgs = _pytest_packages()
     if pkgs is None:
-        pytest.skip("this host's /usr/bin/python3 has no pytest to copy")
+        pytest.skip("this test process has no pure-Python pytest stack to copy")
+    sandbox_python = subprocess.run(  # noqa: S603
+        [PY, "-I", "-c", "import sys; print(sys.version_info[0], sys.version_info[1])"],
+        capture_output=True, text=True, check=False, timeout=30, cwd="/",
+    ).stdout.split()  # fmt: skip
+    if sandbox_python != [str(sys.version_info[0]), str(sys.version_info[1])]:
+        pytest.skip(
+            f"the test process runs Python {sys.version_info[0]}.{sys.version_info[1]} and "
+            f"{PY} is {'.'.join(sandbox_python)}: the copied pytest stack would not match"
+        )
     vendor = lab.work / "vendor"
     vendor.mkdir()
     for p in pkgs:
@@ -554,9 +586,34 @@ def test_bwrap_refuses_a_malformed_filter_and_the_command_does_not_run(lab: Lab,
     assert not marker.exists(), "the command ran although its filter could not be loaded"
 
 
-def test_the_trial_run_of_the_probe_loads_the_real_filter(lab: Lab) -> None:
+def test_the_trial_run_of_the_probe_gets_the_real_filter_and_passes(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[list[str], str | None]] = []
+    real = sandbox.gateway.run
+
+    def spy(argv: object, **kwargs: object) -> object:
+        seen.append((list(argv), kwargs.get("stdin")))  # type: ignore[call-overload]
+        return real(argv, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(sandbox.gateway, "run", spy)
     assert sandbox.probe().state == "ok"
+    argv, stdin = seen[-1]  # the trial is the last call
+    assert argv[argv.index("--seccomp") :][:2] == ["--seccomp", "0"]
+    assert stdin is not None and stdin.encode("utf-8", "surrogateescape") == seccomp.build()
     assert sandbox.probe(machine="riscv64").state == "unsupported"
+
+
+def test_bwrap_refuses_the_real_filter_cut_to_a_multiple_of_eight(lab: Lab) -> None:
+    """A whole number of 8-byte instructions that is not the whole program: the program is cut
+    mid-way (its jumps run off the end), which the kernel refuses; the command must not run."""
+    marker = lab.work / "ran"
+    program = seccomp.build()
+    cut = program[:1048]
+    assert len(cut) % 8 == 0 and len(cut) < len(program)
+    done = raw_run(lab, ["/bin/sh", "-c", f"echo ran > {marker}"], cut)
+    assert done.returncode != 0
+    assert not marker.exists(), "the command ran although its filter was refused"
 
 
 def test_this_host_reports_its_architecture(lab: Lab) -> None:

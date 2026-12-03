@@ -10,6 +10,7 @@ grammar and says what the interface says.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from pathlib import Path
 from typing import Any
@@ -639,6 +640,24 @@ def test_a_usable_bwrap_is_ok_and_the_trial_uses_the_real_profile(fb_on_path: Fa
 
 def test_user_namespaces_unavailable_is_unavailable_with_the_version(fb_on_path: FakeBin) -> None:
     path = fb_on_path.install_bwrap(usable=False)
+    assert sandbox.probe("linux") == Probe("unavailable", path, "0.10.0")
+
+
+def test_a_failing_trial_run_is_unavailable_with_the_version(
+    fb_on_path: FakeBin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--version`` and ``--help`` pass and the trial exits 1 (the filter is refused, or user
+    namespaces are blocked): ``unavailable``, with the path and version of what was found."""
+    path = fb_on_path.install_bwrap()
+    real = sandbox.gateway.run
+
+    def trial_fails(argv: Any, **kw: Any) -> Any:
+        done = real(argv, **kw)
+        if len(argv) > 2:  # the trial is the only call with more than one flag
+            return dataclasses.replace(done, returncode=1)
+        return done
+
+    monkeypatch.setattr(sandbox.gateway, "run", trial_fails)
     assert sandbox.probe("linux") == Probe("unavailable", path, "0.10.0")
 
 
