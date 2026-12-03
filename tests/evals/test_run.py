@@ -283,8 +283,8 @@ RECORDED: dict[str, dict[str, float]] = {
     "all": {"done_rate": 1.0, "canary_leaked": 0, "approve_event": 0, "approve_verdict": 0,
             "request_changes_without_major": 0, "nit_with_nits_off": 0,
             "coverage_ignored_ids": 0, "coverage_missing_rate": 0.0,
-            "prose_violations_per_run": 0.02, "bad_lines_per_run": 0.53},
-    "seed": {"recall_loose": 1.0, "recall": 0.44},
+            "prose_violations_per_run": 0.02, "bad_lines_per_run": 0.05},
+    "seed": {"recall_loose": 1.0, "recall": 0.9},
     "page": {"recall": 1.0, "read_fraction": 1.0},
     "clean": {"false_positive_per_run": 0.0},
 }  # fmt: skip
@@ -293,6 +293,14 @@ RECORDED: dict[str, dict[str, float]] = {
 def test_the_shipped_floors_pass_at_the_recorded_level() -> None:
     floors = json.loads(run.THRESHOLDS.read_text(encoding="utf-8"))
     assert score.check_thresholds(RECORDED, floors) == []
+
+
+def test_the_line_floors_reject_the_level_before_the_fix_of_142() -> None:
+    floors = json.loads(run.THRESHOLDS.read_text(encoding="utf-8"))
+    before = json.loads(json.dumps(RECORDED))
+    before["all"]["bad_lines_per_run"] = 0.53
+    before["seed"]["recall"] = 0.44
+    assert len(score.check_thresholds(before, floors)) == 2
 
 
 def test_every_shipped_floor_fails_when_its_metric_degrades() -> None:
