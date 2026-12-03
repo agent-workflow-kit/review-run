@@ -355,23 +355,28 @@ def _ended_launch_phase(doc: Mapping[str, Any], number: int) -> lc.SpawnResult |
     run as a ``SpawnResult`` when it ended in its launch phase, ``False`` when it ended in its
     session phase, ``None`` when ``show`` does not say (no entry, no outcome, an unknown phase)."""
     runs = doc.get("runs")
-    for entry in runs if isinstance(runs, list) else []:
-        if not (isinstance(entry, dict) and entry.get("run") == number):
-            continue
-        outcome = entry.get("outcome")
-        phase = outcome.get("phase") if isinstance(outcome, dict) else None
-        if phase == "session":
-            return False
-        if phase != "launch" or not isinstance(outcome, dict):
-            return None
-        code, name = outcome.get("exit_code"), outcome.get("outcome")
-        reason = outcome.get("end_reason")
-        return lc.SpawnResult(
-            exit_code=code if code in (11, 12, 13) else 12,
-            outcome=name if isinstance(name, str) else None,
-            end_reason=reason if isinstance(reason, str) else None,
-        )
-    return None
+    matches = [
+        entry
+        for entry in (runs if isinstance(runs, list) else [])
+        if isinstance(entry, dict)
+        and type(entry.get("run")) is int  # noqa: E721 (not a float 2.0 or a bool)
+        and entry["run"] == number
+    ]
+    if len(matches) != 1:  # no entry, or an ambiguous one: show does not say
+        return None
+    outcome = matches[0].get("outcome")
+    phase = outcome.get("phase") if isinstance(outcome, dict) else None
+    if phase == "session":
+        return False
+    if phase != "launch" or not isinstance(outcome, dict):
+        return None
+    code, name = outcome.get("exit_code"), outcome.get("outcome")
+    reason = outcome.get("end_reason")
+    return lc.SpawnResult(
+        exit_code=code if code in (11, 12, 13) else 12,
+        outcome=name if isinstance(name, str) else None,
+        end_reason=reason if isinstance(reason, str) else None,
+    )
 
 
 # -- closing the pair ----------------------------------------------------------------------------

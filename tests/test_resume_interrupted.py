@@ -277,6 +277,7 @@ def test_a_look_alike_agent_after_an_interrupted_resume_is_never_touched(setup: 
     setup.world.router.on_run = then_look_alike
     run = setup.resume()
     assert (run.state, run.reason) == ("failed", "agent_gone")
+    assert "agent_mismatch" in run.warnings
     setup.untouched()
 
 
@@ -293,6 +294,7 @@ def test_a_torn_down_agent_after_an_interrupted_resume_ends_agent_gone(setup: Se
     setup.world.router.on_run = then_torn_down
     run = setup.resume()
     assert (run.state, run.reason) == ("failed", "agent_gone")
+    assert "agent_mismatch" not in run.warnings
 
 
 # -- an envelope that is not an interruption is unchanged -----------------------------------------
@@ -490,6 +492,7 @@ def test_a_look_alike_agent_gets_no_wait_and_no_stored_hooks_or_actor(setup: Set
     after_resume(setup, look_alike)
     run = setup.resume()
     assert (run.state, run.reason) == ("failed", "agent_gone")
+    assert "agent_mismatch" in run.warnings
     assert setup.waited() == 0
     assert (run.hooks, run.actor) == (before.hooks, before.actor)
     assert hook_lines(setup.resume_out) == []
@@ -524,6 +527,45 @@ def test_an_ended_awaited_run_whose_phase_show_cannot_tell_is_left_running(setup
         setup.world.fb.script("agent-spawn", "show", {"stdout_raw": json.dumps({"agent": doc})})
 
     after_resume(setup, without_runs)
+    with pytest.raises(ReviewRunError) as err:
+        setup.resume()
+    assert err.value.reason == "lower_failed"
+    row = setup.row()
+    assert (row.state, row.awaited_run, row.escalated_run) == ("running", 2, 1)
+    setup.untouched()
+
+
+def _launch_entry(run: Any) -> dict[str, Any]:
+    return {"run": run, "outcome": {"phase": "launch", "exit_code": 11, "outcome": "vetoed"}}
+
+
+def _session_entry(run: Any) -> dict[str, Any]:
+    return {"run": run, "outcome": {"phase": "session"}}
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [
+        [_launch_entry(2.0)],
+        [_launch_entry(True)],
+        [_session_entry(2), _launch_entry(2)],
+        [_launch_entry(2), _session_entry(2)],
+    ],
+    ids=["float", "bool", "session-then-launch", "launch-then-session"],
+)
+def test_an_ambiguous_or_non_integer_runs_entry_leaves_the_ended_run_running(
+    setup: Setup, runs: list[dict[str, Any]]
+) -> None:
+    interrupt_resume(setup.world, setup.agent, "ended")
+
+    def with_runs(argv: Sequence[str]) -> None:
+        from tests.fakebin import _sessions as sess
+
+        doc = sess.agent_doc(setup.world.fb.state()["agents"][setup.agent])
+        shown = {"agent": doc, "runs": runs}
+        setup.world.fb.script("agent-spawn", "show", {"stdout_raw": json.dumps(shown)})
+
+    after_resume(setup, with_runs)
     with pytest.raises(ReviewRunError) as err:
         setup.resume()
     assert err.value.reason == "lower_failed"
