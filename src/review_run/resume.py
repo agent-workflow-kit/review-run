@@ -22,8 +22,10 @@ The order of one invocation (the step numbers are the interface's):
    then the cancellation check, the blocking wait and the finalize of ``run`` (``--no-wait``
    returns here). Anything else is reverted with ``store.resume_revert`` and exits with the lower
    tool's code as an envelope (the run is unchanged).
-   An envelope with ``details.cause: interrupted`` is settled from ``show`` first (#140, D-45):
-   adopted when the awaited run exists, reverted only when the agent is parked on the older run.
+   An envelope with ``details.cause: interrupted``, or no usable answer at all (a killed
+   launcher), is settled from ``show`` first (#140, D-45): adopted when the awaited run exists
+   (live, or ended in its session phase; one that ended in its launch phase is reverted as below),
+   reverted only when the agent is parked on the older run.
 
 Seams, each with its owner:
 
@@ -323,16 +325,16 @@ class _Stale(ReviewRunError):
 # -- the agent -----------------------------------------------------------------------------------
 
 
-def _show_agent(run: Run, agent_id: str) -> tuple[str, int]:
+def _show_agent(run: Run, agent_id: str) -> tuple[str, int, Mapping[str, Any]]:
     """``agent-spawn show`` and the ownership check (Labels): the verdict (``owned``, ``gone``,
-    ``mismatch``, ``live``) and the agent's last run number. ``lower_failed`` when ``show`` fails
-    or its answer has no run number."""
+    ``mismatch``, ``live``), the agent's last run number and the document. ``lower_failed`` when
+    ``show`` fails or its answer has no run number."""
     try:
         shown = gateway.run(["agent-spawn", "show", agent_id, "--json"], timeout=lc.SHOW_TIMEOUT)
     except gateway.GatewayError as exc:
         raise _lower_failed(exc.lower_code) from None
     if shown.returncode == 10:
-        return "gone", 0
+        return "gone", 0, {}
     doc = lc.parse_document(shown.stdout)
     if shown.returncode != 0 or doc is None:
         raise _lower_failed("failed")
@@ -340,12 +342,36 @@ def _show_agent(run: Run, agent_id: str) -> tuple[str, int]:
         doc, run_id=run.run_id, pr=run.pr, repo=run.repo, csession_id=run.csession_id
     )
     if verdict == "gone":
-        return "gone", 0
+        return "gone", 0, doc
     agent = doc.get("agent")
     number = agent.get("run") if isinstance(agent, dict) else None
     if type(number) is not int or number < 1:  # noqa: E721
         raise _lower_failed("invalid_output")
-    return verdict, number
+    return verdict, number, doc
+
+
+def _ended_launch_phase(doc: Mapping[str, Any], number: int) -> lc.SpawnResult | bool | None:
+    """What ``show`` says of the ended run ``number`` (its ``runs[]`` entry's outcome object): the
+    run as a ``SpawnResult`` when it ended in its launch phase, ``False`` when it ended in its
+    session phase, ``None`` when ``show`` does not say (no entry, no outcome, an unknown phase)."""
+    runs = doc.get("runs")
+    for entry in runs if isinstance(runs, list) else []:
+        if not (isinstance(entry, dict) and entry.get("run") == number):
+            continue
+        outcome = entry.get("outcome")
+        phase = outcome.get("phase") if isinstance(outcome, dict) else None
+        if phase == "session":
+            return False
+        if phase != "launch" or not isinstance(outcome, dict):
+            return None
+        code, name = outcome.get("exit_code"), outcome.get("outcome")
+        reason = outcome.get("end_reason")
+        return lc.SpawnResult(
+            exit_code=code if code in (11, 12, 13) else 12,
+            outcome=name if isinstance(name, str) else None,
+            end_reason=reason if isinstance(reason, str) else None,
+        )
+    return None
 
 
 # -- closing the pair ----------------------------------------------------------------------------
@@ -490,7 +516,7 @@ def _unsettled(flow: ResumeFlow, row: Run, agent_id: str, exc: gateway.GatewayEr
     finalizer or ``reconcile`` settles it) and ``lower_failed`` is raised."""
     err = _lower_failed(exc.lower_code)
     try:
-        verdict, last = _show_agent(row, agent_id)
+        verdict, last, _ = _show_agent(row, agent_id)
     except ReviewRunError:
         raise err from None
     if verdict == "owned" and last < flow.awaited:
@@ -498,19 +524,19 @@ def _unsettled(flow: ResumeFlow, row: Run, agent_id: str, exc: gateway.GatewayEr
     raise err
 
 
-def _settle_interrupted(
-    flow: ResumeFlow, row: Run, agent_id: str, err: ReviewRunError
-) -> Run | int:
-    """The launcher was ended by a SIGTERM review-run did not forward (``details.cause:
-    interrupted``): the new run may have started, so the run is not reverted blindly (D-45).
-    ``agent-spawn show`` of the run's own stored agent decides (the envelope's ``agent_id`` is
-    untrusted and never used): a torn-down or look-alike agent ends the run ``agent_gone``; an
-    agent parked on an older run than ``awaited`` started nothing, the revert is exact; an agent
-    whose last run is the awaited one (live or ended) is adopted, the resume goes on as started;
-    anything else (``show`` unconfirmable, a live agent on another run) leaves the run
-    ``running`` for ``reconcile``: never reverted, stopped or torn down."""
+def _settle(flow: ResumeFlow, row: Run, agent_id: str, err: ReviewRunError) -> Run | int:
+    """The launcher left no answer that says whether a run started (it was ended by a SIGTERM
+    review-run did not forward, ``details.cause: interrupted``, or left no usable answer at all):
+    the new run may have started, so the run is not reverted blindly (D-45). ``agent-spawn show`` of
+    the run's own stored agent (the envelope's ``agent_id`` is untrusted and never used) decides:
+    a torn-down or look-alike agent ends the run ``agent_gone``; an agent parked on an older run
+    than ``awaited`` started nothing, the revert is exact; an agent whose last run is the awaited
+    one is adopted when it is live or ended in its session phase (the resume goes on as started),
+    reverted like the normal path when that run ended in its launch phase; anything else (``show``
+    unconfirmable, a live agent on another run, an ended run whose phase ``show`` does not say)
+    leaves the run ``running`` for ``reconcile``: never reverted, stopped or torn down."""
     try:
-        verdict, last = _show_agent(row, agent_id)
+        verdict, last, doc = _show_agent(row, agent_id)
     except ReviewRunError:
         raise err from None
     if verdict in ("gone", "mismatch"):
@@ -519,9 +545,16 @@ def _settle_interrupted(
         if verdict == "owned":
             return _revert(flow, err)
         raise err
-    if last == flow.awaited:
+    if last > flow.awaited:
+        raise err
+    if verdict == "live":
         return last
-    raise err
+    ended = _ended_launch_phase(doc, last)
+    if ended is None:
+        raise err
+    if isinstance(ended, bool):
+        return last
+    return _revert(flow, _result_error(ended.exit_code, ended), escalated_run=last)
 
 
 def _classify(
@@ -532,14 +565,14 @@ def _classify(
     found: lc.SpawnResult | None,
 ) -> Run | int:
     """What agent-spawn's answer means (Resume step 7 and the failures table)."""
-    if found is None:
-        return _revert(flow, _lower_failed("invalid_output"))
+    if found is None:  # no usable answer: a run may have started (the launcher was killed)
+        return _settle(flow, row, agent_id, _lower_failed("invalid_output"))
     if found.envelope is not None:
         if code == 10:
             return _gone(flow, "gone")
         err = _envelope_error(code, found.envelope)
         if found.envelope.cause == "interrupted":
-            return _settle_interrupted(flow, row, agent_id, err)
+            return _settle(flow, row, agent_id, err)
         return _revert(flow, err)
     if found.agent_id != agent_id or found.csession_id != row.csession_id:
         return _revert(flow, _lower_failed("invalid_output"))  # not this run's session
@@ -562,7 +595,7 @@ def _steps(flow: ResumeFlow, row: Run, files: PromptFiles, entries: Sequence[str
     agent_id = valid_agent_id(row.agent_id)
     if agent_id is None or row.csession_id is None:
         raise ReviewRunError("internal", "the run has no stored agent")
-    verdict, last = _show_agent(row, agent_id)
+    verdict, last, _ = _show_agent(row, agent_id)
     if verdict in ("gone", "mismatch"):
         return _gone(flow, verdict)  # step 2: the run ends, exit 12 with the run object
     if verdict == "live":
