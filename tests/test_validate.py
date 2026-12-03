@@ -163,6 +163,7 @@ def test_a_code_run_without_wtctl_warns(cli, world: World, monkeypatch: pytest.M
         ("unavailable", "required", ["sandbox_unavailable"]),
         ("unsupported", "required", ["sandbox_unsupported"]),
         ("unavailable", "preferred", ["sandbox_lowered"]),
+        ("unsupported", "preferred", ["sandbox_lowered"]),  # not Linux: no bwrap
         ("ok", "required", []),
     ],
 )
@@ -177,6 +178,22 @@ def test_sandbox_warnings(  # type: ignore[no-untyped-def]
     validate_against("cli/validate.json", doc)
     assert doc["warnings"] == expected
     assert doc["sandbox_probe"] == state
+
+
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [("unsupported", "sandbox_unsupported"), ("unavailable", "sandbox_unavailable")],
+)
+@pytest.mark.parametrize("mode", ["preferred", "required"])
+def test_a_missing_filter_warns_with_the_skip_reason_never_lowered(  # type: ignore[no-untyped-def]
+    cli, monkeypatch: pytest.MonkeyPatch, state: str, reason: str, mode: str
+) -> None:
+    found = Probe(state, "/usr/bin/bwrap", "0.10.0", filter_missing=True)
+    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: found)
+    res = cli("--json", "validate", config=f"{CODE}      sandbox: {mode}\n")
+    doc = res.envelope()
+    validate_against("cli/validate.json", doc)
+    assert doc["warnings"] == [reason]
 
 
 def test_nothing_is_probed_without_a_code_run_or_with_sandbox_off(cli) -> None:  # type: ignore[no-untyped-def]

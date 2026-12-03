@@ -108,7 +108,7 @@ def code_run_plan(
         return _not_configured(), []
     found, sandbox_skip = _sandbox_facts(config, host_env)
     tools: list[dict[str, Any]] = []
-    if found is not None and found.state != "unsupported":
+    if found is not None and (found.state != "unsupported" or found.path is not None):
         tools.append({"name": "bwrap", "path": found.path, "version": found.version})
     return {
         "configured": True,

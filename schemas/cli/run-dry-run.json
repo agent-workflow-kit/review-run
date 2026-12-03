@@ -189,7 +189,7 @@
             "unknown",
             "not_applicable"
           ],
-          "description": "The bubblewrap probe result (the read-only probe a real run makes: bwrap --version, --help and a trial of the profile around true): ok, unavailable, or unsupported (not Linux). not_applicable when no code run is configured and when sandbox is off (a real run does not probe then). unknown only when the facts could not be gathered (would_fail then lists internal)."
+          "description": "The bubblewrap probe result (the read-only probe a real run makes: bwrap --version, --help and a trial of the profile around true): ok, unavailable, or unsupported (not Linux, or a Linux host where bwrap is usable but no seccomp filter exists for the architecture). not_applicable when no code run is configured and when sandbox is off (a real run does not probe then). unknown only when the facts could not be gathered (would_fail then lists internal)."
         },
         "would_skip": {
           "enum": [

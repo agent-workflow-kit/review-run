@@ -15,8 +15,10 @@ Checks, in order; the first failure ends the command with its error envelope:
    ``lower_failed`` (exit 12).
 
 What is not a failure is a closed warning code: ``wtctl_missing`` (the code run would be skipped),
-``sandbox_unavailable`` and ``sandbox_unsupported`` (a ``required`` code run would be skipped),
-``sandbox_lowered`` (a ``preferred`` code run would run unsandboxed), ``tool_version_unknown``.
+``sandbox_unavailable`` and ``sandbox_unsupported`` (a ``required`` code run would be skipped, and
+a ``preferred`` one too when bwrap works but the seccomp filter cannot be made or loaded),
+``sandbox_lowered`` (a ``preferred`` code run would run unsandboxed: no usable bwrap),
+``tool_version_unknown``.
 
 The only processes are the ``--version`` calls and, when a code run is configured with a sandbox
 other than ``off``, the sandbox availability probe, all through the gateway. The output carries
@@ -171,14 +173,17 @@ def validate(
         warnings.add("wtctl_missing")
     probe_state = "not_applicable"
     if any(mode != "off" for mode in modes):
-        probe_state = sandbox.probe().state
+        found = sandbox.probe()
+        probe_state = found.state
         if probe_state != "ok":
+            skip_reason = (
+                "sandbox_unsupported" if probe_state == "unsupported" else "sandbox_unavailable"
+            )
+            filter_missing = found.filter_missing
             if "required" in modes:
-                warnings.add(
-                    "sandbox_unsupported" if probe_state == "unsupported" else "sandbox_unavailable"
-                )
+                warnings.add(skip_reason)
             if "preferred" in modes:
-                warnings.add("sandbox_lowered")
+                warnings.add(skip_reason if filter_missing else "sandbox_lowered")
     tools = tuple(
         (name, _dotted(versions[name]), _dotted(preflight.MIN_VERSIONS.get(name)))
         for name in sorted(versions)

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from review_run import codeexec
+from review_run import codeexec, sandbox
 from tests.live.harness import (
     Lab,
     attack,
@@ -256,11 +256,36 @@ def test_a_nested_user_namespace_fails(lab: Lab) -> None:
     )
     rcs = [line for line in result.out.splitlines() if line.startswith("rc=")]
     assert len(rcs) == 4 and "rc=0" not in rcs, result.out
-    # the three user-namespace attempts hit the --disable-userns limit (ENOSPC), the plain mount
-    # namespace is refused (EPERM: no capabilities), and the raw call returns -1 with errno 28
-    assert result.out.count("No space left on device") == 2, result.out
-    assert "unshare: unshare failed: Operation not permitted" in result.out, result.out
-    assert "unshare -1 28" in result.out, result.out
+    # With the seccomp filter (#46) the three user-namespace attempts and the raw call are refused
+    # by the filter first (EPERM, also for the plain mount namespace: no capabilities); the
+    # --disable-userns limit (ENOSPC) behind it is proven on its own by the next test.
+    assert result.out.count("unshare: unshare failed: Operation not permitted") == 3, result.out
+    assert "No space left on device" not in result.out, result.out
+    assert "unshare -1 1" in result.out, result.out
+
+
+def test_a_nested_user_namespace_is_also_refused_without_the_filter(lab: Lab) -> None:
+    """Defense in depth: the product's argv minus its seccomp flag (the control, run directly)
+    still ends in ENOSPC, the ``--disable-userns`` limit, for the user-namespace attempts."""
+    cfg = {
+        "command": [
+            "/bin/sh",
+            "-c",
+            "unshare -Urm id -u 2>&1; unshare -U true 2>&1; "
+            f'{PY} -c "import ctypes; l=ctypes.CDLL(None,use_errno=True); '
+            "print('unshare', l.unshare(0x10000000), ctypes.get_errno())\"",
+        ]
+    }
+    with sandbox.prepare(cfg, str(lab.work), host_env=dict(os.environ)) as plan:
+        assert plan.argv is not None
+        argv = list(plan.argv)
+        i = argv.index("--seccomp")
+        del argv[i : i + 2]
+        done = subprocess.run(  # noqa: S603
+            argv, capture_output=True, text=True, timeout=30, env=plan.env, check=False
+        )
+    assert done.stdout.count("No space left on device") == 2, done.stdout + done.stderr
+    assert "unshare -1 28" in done.stdout, done.stdout
 
 
 @attack("a 2 GB write into the workspace")

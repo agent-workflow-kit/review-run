@@ -327,6 +327,16 @@ def sandboxed_argv(
     split = len(argv) - len(cmd) - 1
     if split < 1 or argv[split] != "--" or argv[split + 1 :] != cmd:
         raise ValueError("unexpected sandbox argv")
+    # Never start the sandbox without its seccomp filter (issue #46): exactly one ``--seccomp``
+    # inside the profile, naming a descriptor that is passed to the child.
+    flags = argv[1:split]
+    if (
+        flags.count("--seccomp") != 1
+        or flags.index("--seccomp") + 1 >= len(flags)
+        or not flags[flags.index("--seccomp") + 1].isdecimal()
+        or int(flags[flags.index("--seccomp") + 1]) not in plan.pass_fds
+    ):
+        raise ValueError("the sandbox argv has no seccomp filter")
     return [argv[0], "--json-status-fd", str(status_fd), *argv[1:split], "--", *wrapper, *cmd]
 
 

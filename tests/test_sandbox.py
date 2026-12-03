@@ -10,19 +10,21 @@ grammar and says what the interface says.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from review_run import sandbox
+from review_run import sandbox, seccomp
 from review_run.sandbox import Probe, RoBindRefused, SandboxSkip
 from tests.fakebin import _bwrap
 from tests.fakes import FakeBin
 
 WORKDIR = "/srv/wt/wt-aaaaaaaa"
 BWRAP = "/usr/bin/bwrap"
+FD = 12  # the seccomp descriptor of an argv under test
 OK = Probe("ok", BWRAP, "0.10.0")
 SIZE = ["--size", "67108864"]
 ROOT_RO = ["--remount-ro", "/"]
@@ -63,23 +65,24 @@ def plain_layout(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_argv_is_exactly_the_documented_profile() -> None:
-    argv = sandbox.build_argv(BWRAP, WORKDIR, ["make", "test"], [(7, "/opt/rt")])
+    argv = sandbox.build_argv(BWRAP, WORKDIR, ["make", "test"], [(7, "/opt/rt")], seccomp_fd=FD)
     assert argv == [
         BWRAP, *system_part(), "--ro-bind-fd", "7", "/opt/rt",
-        "--bind", WORKDIR, WORKDIR, *ROOT_RO, "--chdir", WORKDIR, "--", "make", "test",
+        "--bind", WORKDIR, WORKDIR, *ROOT_RO, "--chdir", WORKDIR,
+        "--seccomp", str(FD), "--", "make", "test",
     ]  # fmt: skip
 
 
 def test_the_wsl_driver_store_is_hidden_only_when_asked() -> None:
-    plain = sandbox.build_argv(BWRAP, WORKDIR, ["x"])
-    wsl = sandbox.build_argv(BWRAP, WORKDIR, ["x"], wsl_dir=True)
+    plain = sandbox.build_argv(BWRAP, WORKDIR, ["x"], seccomp_fd=FD)
+    wsl = sandbox.build_argv(BWRAP, WORKDIR, ["x"], wsl_dir=True, seccomp_fd=FD)
     assert "/usr/lib/wsl" not in plain
     i = wsl.index("/usr/lib/wsl")
     assert wsl[i - 3 : i] == [*SIZE, "--tmpfs"] and wsl.index("/etc/group") < i  # after /usr/lib
 
 
 def test_every_tmpfs_is_sized_and_the_root_is_remounted_read_only_last() -> None:
-    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], [(7, "/opt/rt")], wsl_dir=True)
+    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], [(7, "/opt/rt")], wsl_dir=True, seccomp_fd=FD)
     tmpfs = [i for i, a in enumerate(argv) if a == "--tmpfs"]
     assert [argv[i + 1] for i in tmpfs] == ["/dev/shm", "/usr/lib/wsl", "/home/sandbox", "/tmp"]
     for i in tmpfs:
@@ -114,7 +117,9 @@ def merged_usr(path: str) -> str:
 
 
 def test_a_merged_usr_layout_recreates_the_links_instead_of_binding_them_again() -> None:
-    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], wsl_dir=True, readlink=merged_usr)
+    argv = sandbox.build_argv(
+        BWRAP, WORKDIR, ["x"], wsl_dir=True, readlink=merged_usr, seccomp_fd=FD
+    )
     for path, target in MERGED.items():
         i = argv.index(path)
         assert argv[i - 2 : i + 1] == ["--symlink", target, path]
@@ -127,7 +132,9 @@ def test_a_merged_usr_layout_recreates_the_links_instead_of_binding_them_again()
 
 
 def test_every_symlink_target_in_usr_is_covered_by_an_earlier_bind() -> None:
-    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], wsl_dir=False, readlink=merged_usr)
+    argv = sandbox.build_argv(
+        BWRAP, WORKDIR, ["x"], wsl_dir=False, readlink=merged_usr, seccomp_fd=FD
+    )
     bound: list[str] = []
     for i, a in enumerate(argv):
         if a == "--ro-bind-try":
@@ -146,7 +153,7 @@ def test_a_link_leading_outside_usr_or_a_plain_directory_is_still_bound() -> Non
             return "../usr/lib64"  # relative, resolves to /usr/lib64
         raise OSError(22, "not a link", path)
 
-    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], readlink=outside)
+    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], readlink=outside, seccomp_fd=FD)
 
     def entry(path: str) -> list[str]:
         i = next(
@@ -162,7 +169,7 @@ def test_a_link_leading_outside_usr_or_a_plain_directory_is_still_bound() -> Non
 
 
 def test_the_profile_never_shares_the_network_or_the_host() -> None:
-    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], [(5, "/opt/a")])
+    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], [(5, "/opt/a")], seccomp_fd=FD)
     for forbidden in (
         "--share-net",
         "--unshare-all",
@@ -182,17 +189,22 @@ def test_the_profile_never_shares_the_network_or_the_host() -> None:
 
 def test_the_argv_is_accepted_by_the_fake_grammar_with_open_descriptors(tmp_path: Path) -> None:
     fd = os.open(tmp_path, os.O_PATH | os.O_DIRECTORY)
+    sfd = seccomp.open_fd()
     try:
-        argv = sandbox.build_argv(BWRAP, WORKDIR, ["make", "-j2"], [(fd, str(tmp_path))])
+        argv = sandbox.build_argv(
+            BWRAP, WORKDIR, ["make", "-j2"], [(fd, str(tmp_path))], seccomp_fd=sfd
+        )
         parsed = _bwrap.parse(argv[1:], check_fds=True)
     finally:
         os.close(fd)
+        os.close(sfd)
     assert parsed.command == ["make", "-j2"]
     assert parsed.args_of("--ro-bind-fd") == [(str(fd), str(tmp_path))]
+    assert parsed.args_of("--seccomp") == [(str(sfd),)]
 
 
 def test_a_command_starting_with_a_dash_stays_after_the_separator() -> None:
-    argv = sandbox.build_argv(BWRAP, WORKDIR, ["--bind", "/", "/x"])
+    argv = sandbox.build_argv(BWRAP, WORKDIR, ["--bind", "/", "/x"], seccomp_fd=FD)
     assert _bwrap.parse(argv[1:]).command == ["--bind", "/", "/x"]
     assert _bwrap.parse(argv[1:]).args_of("--bind") == [(WORKDIR, WORKDIR)]
 
@@ -237,7 +249,7 @@ def test_a_relative_destination_is_refused_by_the_fake_only() -> None:
     """Stricter than real bwrap; the profile's own guarantee is ``build_argv``'s absolute paths."""
     with pytest.raises(_bwrap.BwrapUsage):
         _bwrap.parse(["--ro-bind-try", "usr", "/usr", "--", "x"])
-    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], [(5, "/opt/a")])
+    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], [(5, "/opt/a")], seccomp_fd=FD)
     for flag in (
         "--bind",
         "--ro-bind-try",
@@ -290,7 +302,7 @@ def test_the_fake_grammar_rejects_what_the_real_program_rejects() -> None:
 )  # fmt: skip
 def test_a_hostile_throwaway_path_is_refused(path: str) -> None:
     with pytest.raises(ValueError):
-        sandbox.build_argv(BWRAP, path, ["x"])
+        sandbox.build_argv(BWRAP, path, ["x"], seccomp_fd=FD)
 
 
 @pytest.mark.parametrize(
@@ -307,7 +319,7 @@ def test_a_child_of_a_top_level_directory_is_fine_except_lib(path: str) -> None:
 @pytest.mark.parametrize("command", [[], ["a\x00b"], "make test", [1]])
 def test_a_bad_command_is_refused(command: Any) -> None:
     with pytest.raises(ValueError):
-        sandbox.build_argv(BWRAP, WORKDIR, command)
+        sandbox.build_argv(BWRAP, WORKDIR, command, seccomp_fd=FD)
 
 
 @pytest.mark.parametrize(
@@ -315,17 +327,17 @@ def test_a_bad_command_is_refused(command: Any) -> None:
 )
 def test_a_bad_bind_descriptor_or_destination_is_refused(fd: Any, dest: str) -> None:
     with pytest.raises(ValueError):
-        sandbox.build_argv(BWRAP, WORKDIR, ["x"], [(fd, dest)])
+        sandbox.build_argv(BWRAP, WORKDIR, ["x"], [(fd, dest)], seccomp_fd=FD)
 
 
 def test_bwrap_must_be_an_absolute_path() -> None:
     with pytest.raises(ValueError):
-        sandbox.build_argv("bwrap", WORKDIR, ["x"])
+        sandbox.build_argv("bwrap", WORKDIR, ["x"], seccomp_fd=FD)
 
 
 def test_untrusted_looking_command_words_are_single_argv_items() -> None:
     word = "x; rm -rf ~ $(id) `id` ‮"
-    argv = sandbox.build_argv(BWRAP, WORKDIR, ["sh", "-c", word])
+    argv = sandbox.build_argv(BWRAP, WORKDIR, ["sh", "-c", word], seccomp_fd=FD)
     assert argv[-1] == word and argv.count(word) == 1
 
 
@@ -622,12 +634,30 @@ def test_a_usable_bwrap_is_ok_and_the_trial_uses_the_real_profile(fb_on_path: Fa
     calls = [c.argv for c in fb_on_path.all_calls() if c.tool == "bwrap"]
     assert calls[0] == ["--version"] and calls[1] == ["--help"]
     wsl = os.path.isdir(sandbox.WSL_DIR)
-    assert calls[2] == [*system_part(wsl), *ROOT_RO, "--", "true"]
+    assert calls[2] == [*system_part(wsl), *ROOT_RO, "--seccomp", "0", "--", "true"]
     assert all(c.exit == 0 for c in fb_on_path.all_calls())
 
 
 def test_user_namespaces_unavailable_is_unavailable_with_the_version(fb_on_path: FakeBin) -> None:
     path = fb_on_path.install_bwrap(usable=False)
+    assert sandbox.probe("linux") == Probe("unavailable", path, "0.10.0")
+
+
+def test_a_failing_trial_run_is_unavailable_with_the_version(
+    fb_on_path: FakeBin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--version`` and ``--help`` pass and the trial exits 1 (the filter is refused, or user
+    namespaces are blocked): ``unavailable``, with the path and version of what was found."""
+    path = fb_on_path.install_bwrap()
+    real = sandbox.gateway.run
+
+    def trial_fails(argv: Any, **kw: Any) -> Any:
+        done = real(argv, **kw)
+        if len(argv) > 2:  # the trial is the only call with more than one flag
+            return dataclasses.replace(done, returncode=1)
+        return done
+
+    monkeypatch.setattr(sandbox.gateway, "run", trial_fails)
     assert sandbox.probe("linux") == Probe("unavailable", path, "0.10.0")
 
 
@@ -704,7 +734,7 @@ def bad(state: str) -> Probe:
         ("required", "unsupported", "sandbox_unsupported"),
         ("preferred", "ok", ("preferred", True, False)),
         ("preferred", "unavailable", ("preferred", False, True)),
-        ("preferred", "unsupported", ("preferred", False, True)),
+        ("preferred", "unsupported", ("preferred", False, True)),  # not Linux: no bwrap at all
         ("off", "ok", ("off", False, False)),
         ("off", "unavailable", ("off", False, False)),
         ("off", "unsupported", ("off", False, False)),
@@ -730,6 +760,21 @@ def test_off_never_probes_and_a_probe_that_is_not_ok_without_a_path_is_not_usabl
     assert sandbox.decide("off", explode).sandboxed is False
     with pytest.raises(SandboxSkip):
         sandbox.decide("required", lambda: Probe("ok", None))
+
+
+def test_the_decision_matrix_with_a_missing_filter() -> None:
+    for state, reason in (
+        ("unsupported", "sandbox_unsupported"),
+        ("unavailable", "sandbox_unavailable"),
+    ):
+        found = Probe(state, BWRAP, "0.10.0", filter_missing=True)
+        for mode in ("required", "preferred"):
+            assert sandbox.would_skip(mode, found) == reason
+            with pytest.raises(SandboxSkip) as info:
+                sandbox.decide(mode, lambda f=found: f)
+            assert info.value.reason == reason
+        assert sandbox.would_skip("off", found) is None
+        assert sandbox.decide("off", lambda f=found: f).sandboxed is False
 
 
 def test_would_skip_mirrors_the_decision() -> None:
@@ -775,10 +820,12 @@ def test_prepare_builds_the_plan_and_closes_descriptors(
         cfg(ro_binds=[str(rt)]), str(work), probe_fn=lambda: OK, host_env=host
     ) as plan:
         assert plan.argv is not None and plan.argv[0] == BWRAP
-        (fd,) = plan.pass_fds
+        fd, filter_fd = plan.pass_fds
         assert ["--ro-bind-fd", str(fd), str(rt)] == plan.argv[plan.argv.index("--ro-bind-fd") :][
             :3
         ]
+        assert plan.argv[plan.argv.index("--seccomp") :][:2] == ["--seccomp", str(filter_fd)]
+        assert os.read(filter_fd, 65536) == seccomp.build()  # the filter is in the descriptor
         assert plan.env["HOME"] == "/home/sandbox"
         assert plan.command == ("make", "test")
     assert open_fds() == before
@@ -855,3 +902,229 @@ def test_prepare_env_comes_only_from_the_given_host_environment(
     with sandbox.prepare(cfg(), str(work), probe_fn=lambda: OK, host_env=host) as plan:
         assert "canary-1234567890" not in "".join(plan.env.values())
         assert plan.argv is not None and "canary-1234567890" not in "".join(plan.argv)
+
+
+# -- the seccomp filter (issue #46, D-47) ------------------------------------------------------------
+
+
+def test_build_argv_cannot_be_called_without_the_filter_descriptor() -> None:
+    with pytest.raises(TypeError):
+        sandbox.build_argv(BWRAP, WORKDIR, ["x"])  # pyright: ignore[reportCallIssue]
+
+
+@pytest.mark.parametrize("bad", [-1, 0, 1, 2, True, False, "5", None, 3.0])
+def test_a_bad_filter_descriptor_is_refused(bad: Any) -> None:
+    with pytest.raises(ValueError):
+        sandbox.build_argv(BWRAP, WORKDIR, ["x"], seccomp_fd=bad)
+
+
+def test_the_filter_descriptor_cannot_also_be_a_bind() -> None:
+    with pytest.raises(ValueError):
+        sandbox.build_argv(BWRAP, WORKDIR, ["x"], [(FD, "/opt/a")], seccomp_fd=FD)
+
+
+def test_the_argv_has_exactly_one_seccomp_flag_before_the_separator() -> None:
+    argv = sandbox.build_argv(BWRAP, WORKDIR, ["--seccomp", "9"], seccomp_fd=FD)
+    sep = argv.index("--")
+    assert argv[:sep].count("--seccomp") == 1
+    assert argv[sep + 1 :] == ["--seccomp", "9"]  # the command's own words stay data
+
+
+def test_the_probe_requires_the_seccomp_flag(fb_on_path: FakeBin) -> None:
+    fb_on_path.install_bwrap(hide_flags=["--seccomp"])
+    assert sandbox.probe("linux").state == "unavailable"
+    assert "--seccomp" in sandbox.REQUIRED_HELP_FLAGS
+
+
+@pytest.mark.parametrize("machine", ["i686", "armv7l", "riscv64", "s390x", "ppc64le", ""])
+def test_a_machine_without_a_filter_is_unsupported_and_only_the_bare_profile_is_run(
+    fb_on_path: FakeBin, machine: str
+) -> None:
+    """bwrap is usable (the profile passes without the filter): ``filter_missing``; the only
+    trial run is the one without ``--seccomp``."""
+    path = fb_on_path.install_bwrap()
+    assert sandbox.probe("linux", machine=machine) == Probe(
+        "unsupported", path, "0.10.0", filter_missing=True
+    )
+    calls = [c.argv for c in fb_on_path.all_calls() if c.tool == "bwrap"]
+    assert len(calls) == 3 and all("--seccomp" not in c[:-2] for c in calls[2:])
+    assert calls[2][-2:] == ["--", "true"]
+
+
+def test_a_machine_without_a_filter_and_without_a_usable_bwrap_is_plain_unavailable(
+    fb_on_path: FakeBin,
+) -> None:
+    path = fb_on_path.install_bwrap(usable=False)
+    assert sandbox.probe("linux", machine="riscv64") == Probe("unavailable", path, "0.10.0")
+
+
+@pytest.mark.parametrize("machine", ["x86_64", "aarch64", "arm64", "amd64"])
+def test_a_machine_with_a_filter_is_probed(fb_on_path: FakeBin, machine: str) -> None:
+    fb_on_path.install_bwrap()
+    assert sandbox.probe("linux", machine=machine).state == "ok"
+
+
+def test_the_trial_run_gets_the_filter_on_stdin_bit_for_bit(
+    fb_on_path: FakeBin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gateway encodes ``stdin`` as UTF-8 with surrogateescape; bwrap reads the program from
+    it to EOF (``--seccomp 0``), so the bytes must survive the round trip."""
+    fb_on_path.install_bwrap()
+    seen: list[tuple[list[str], str | None]] = []
+    real = sandbox.gateway.run
+
+    def spy(argv: Any, **kwargs: Any) -> Any:
+        seen.append((list(argv), kwargs.get("stdin")))
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(sandbox.gateway, "run", spy)
+    assert sandbox.probe("linux", machine="x86_64").state == "ok"
+    argv, stdin = seen[-1]
+    assert argv[argv.index("--seccomp") :][:2] == ["--seccomp", "0"]
+    assert stdin is not None
+    assert stdin.encode("utf-8", "surrogateescape") == seccomp.build("x86_64")
+    program = seccomp.build("x86_64")
+    assert b"\0" in program and any(b >= 0x80 for b in program)  # the awkward bytes are there
+
+
+@pytest.fixture
+def unsandboxed_spy(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Every gateway call that is not bubblewrap itself (an unsandboxed command would be one)."""
+    others: list[list[str]] = []
+    real_run, real_start = sandbox.gateway.run, sandbox.gateway.start_command
+
+    def run(argv: Any, **kw: Any) -> Any:
+        if os.path.basename(argv[0]) != "bwrap":
+            others.append(list(argv))
+        return real_run(argv, **kw)
+
+    def start(argv: Any, *a: Any, **kw: Any) -> Any:
+        others.append(list(argv))
+        return real_start(argv, *a, **kw)
+
+    monkeypatch.setattr(sandbox.gateway, "run", run)
+    monkeypatch.setattr(sandbox.gateway, "start_command", start)
+    return others
+
+
+def _filter_failure(case: str, fb: FakeBin, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The probe of a host where bwrap works but the filter cannot be made or loaded."""
+    fb.install_bwrap()
+    if case == "no_bwrap":
+        return lambda: sandbox.probe("linux")
+    if case == "unsupported_arch":
+        return lambda: sandbox.probe("linux", machine="riscv64")
+    if case == "build_failure":
+
+        def boom(machine: str | None = None) -> bytes:
+            raise RuntimeError("cannot build")
+
+        monkeypatch.setattr(seccomp, "build", boom)
+        return lambda: sandbox.probe("linux")
+    real = sandbox.gateway.run
+
+    def load_fails(argv: Any, **kw: Any) -> Any:  # only the trial with the filter fails
+        done = real(argv, **kw)
+        return dataclasses.replace(done, returncode=1) if kw.get("stdin") else done
+
+    monkeypatch.setattr(sandbox.gateway, "run", load_fails)
+    return lambda: sandbox.probe("linux")
+
+
+@pytest.mark.parametrize("mode", ["preferred", "required"])
+@pytest.mark.parametrize(
+    ("case", "state", "reason"),
+    [
+        ("unsupported_arch", "unsupported", "sandbox_unsupported"),
+        ("build_failure", "unavailable", "sandbox_unavailable"),
+        ("load_failure", "unavailable", "sandbox_unavailable"),
+    ],
+)
+def test_a_missing_filter_skips_in_both_modes_and_never_runs_unsandboxed(
+    fb_on_path: FakeBin,
+    monkeypatch: pytest.MonkeyPatch,
+    unsandboxed_spy: list[list[str]],
+    mode: str,
+    case: str,
+    state: str,
+    reason: str,
+    tmp_path: Path,
+    host: dict[str, str],
+) -> None:
+    probe_fn = _filter_failure(case, fb_on_path, monkeypatch)
+    found = probe_fn()
+    assert found.state == state and found.filter_missing and found.path is not None
+    assert sandbox.would_skip(mode, found) == reason
+    with pytest.raises(SandboxSkip) as info:
+        sandbox.decide(mode, probe_fn)
+    assert (info.value.reason, info.value.filter_missing) == (reason, True)
+    work = tmp_path / "wt"
+    work.mkdir()
+    with pytest.raises(SandboxSkip) as info:
+        with sandbox.prepare(cfg(sandbox=mode), str(work), probe_fn=probe_fn, host_env=host):
+            raise AssertionError("no plan, sandboxed or not, may exist without the filter")
+    assert info.value.reason == reason
+    assert unsandboxed_spy == []
+
+
+@pytest.mark.parametrize("mode", ["preferred", "required"])
+def test_without_a_usable_bwrap_preferred_lowers_and_required_skips(
+    fb_on_path: FakeBin, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    probe_fn = _filter_failure("no_bwrap", fb_on_path, monkeypatch)
+    os.unlink(fb_on_path.bin / "bwrap")
+    found = probe_fn()
+    assert found == Probe("unavailable") and not found.filter_missing
+    if mode == "preferred":
+        assert sandbox.would_skip(mode, found) is None
+        lowered = sandbox.decide(mode, probe_fn)
+        assert lowered.sandboxed is False and lowered.lowered is True
+    else:
+        with pytest.raises(SandboxSkip) as info:
+            sandbox.decide(mode, probe_fn)
+        assert (info.value.reason, info.value.filter_missing) == ("sandbox_unavailable", False)
+
+
+def test_a_filter_that_loads_costs_one_trial_run(fb_on_path: FakeBin) -> None:
+    fb_on_path.install_bwrap()
+    assert sandbox.probe("linux", machine="x86_64").state == "ok"
+    assert len([c for c in fb_on_path.all_calls() if c.tool == "bwrap"]) == 3
+
+
+@pytest.mark.parametrize("mode", ["preferred", "required"])
+def test_prepare_runs_nothing_when_the_filter_cannot_be_made(
+    tmp_path: Path, host: dict[str, str], monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    work = tmp_path / "wt"
+    work.mkdir()
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    for failure, reason in (
+        (seccomp.UnsupportedArch("x"), "sandbox_unsupported"),
+        (OSError(24, "Too many open files"), "sandbox_unavailable"),
+    ):
+
+        def broken(machine: str | None = None, failure: Exception = failure) -> int:
+            raise failure
+
+        monkeypatch.setattr(seccomp, "open_fd", broken)
+        before = open_fds()
+        with pytest.raises(SandboxSkip) as info:
+            with sandbox.prepare(
+                cfg(ro_binds=[str(rt)], sandbox=mode), str(work), probe_fn=lambda: OK, host_env=host
+            ):
+                raise AssertionError("a plan without the filter must never exist")
+        assert info.value.reason == reason
+        assert info.value.filter_missing is True
+        assert open_fds() == before  # the opened bind was closed
+
+
+def test_prepare_never_yields_an_argv_without_the_filter(
+    tmp_path: Path, host: dict[str, str]
+) -> None:
+    work = tmp_path / "wt"
+    work.mkdir()
+    with sandbox.prepare(cfg(), str(work), probe_fn=lambda: OK, host_env=host) as plan:
+        assert plan.argv is not None
+        assert plan.argv.count("--seccomp") == 1
+        assert int(plan.argv[plan.argv.index("--seccomp") + 1]) in plan.pass_fds

@@ -47,7 +47,7 @@ Exit codes: 0 done, 1 internal error, 2 usage error, 10 not found, 11 vetoed, 12
 - `agent-spawn` (launches the headless review session through claude-session); binding A.
 - `claude-session` (`status`, for the skill check); binding A.
 - `wtctl` (throwaway checkout, only when a repo configures `run_pr_code`); binding A.
-- `bwrap` and `socat` on Linux and WSL2 (the code-run sandbox and Claude Code's session sandbox); install with your distribution's package manager (for example `apt install bubblewrap socat`). macOS has no code-run sandbox in v1.
+- `bwrap` and `socat` on Linux and WSL2 (the code-run sandbox and Claude Code's session sandbox); install with your distribution's package manager (for example `apt install bubblewrap socat`). The code-run sandbox loads a seccomp filter that has tables for x86_64 and aarch64 only (the aarch64 table is not verified on aarch64 hardware); a Linux host of another architecture gets `sandbox_unsupported` (the code run is skipped under `required` and `preferred` alike, never run unsandboxed). macOS has no code-run sandbox in v1.
 - `claude` (Claude Code), used by claude-session.
 
 A missing sibling tool exits 12 (`tool_missing`) and names its install command.
