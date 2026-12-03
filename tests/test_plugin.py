@@ -123,9 +123,10 @@ HEADER_NEEDLES = (
     "at-signs and reads `-a,b +c,d` between them",
     "on the right side the first line under it is line c, on the left side line a",
     "A `-` line takes no right-side number, a `+` line takes no left-side number",
-    "under a hunk header whose numbers are `-10,3 +12,4`, the lines ` keep`, `-old`, `+new`",
+    "under a hunk header whose numbers are `-10,3 +12,4`, a context line with the text keep, "
+    "the line `-old` and the line `+new` are",
     "so `+new` is `line: 13`",
-    "For a finding on one line leave `start_line` out",  # measured: start_line equal to line is invalid
+    "For a finding on one line leave `start_line` out",  # equal to line is invalid
 )
 
 
