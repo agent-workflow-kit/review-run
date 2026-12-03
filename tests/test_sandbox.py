@@ -116,7 +116,9 @@ def merged_usr(path: str) -> str:
 
 
 def test_a_merged_usr_layout_recreates_the_links_instead_of_binding_them_again() -> None:
-    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], wsl_dir=True, readlink=merged_usr, seccomp_fd=FD)
+    argv = sandbox.build_argv(
+        BWRAP, WORKDIR, ["x"], wsl_dir=True, readlink=merged_usr, seccomp_fd=FD
+    )
     for path, target in MERGED.items():
         i = argv.index(path)
         assert argv[i - 2 : i + 1] == ["--symlink", target, path]
@@ -129,7 +131,9 @@ def test_a_merged_usr_layout_recreates_the_links_instead_of_binding_them_again()
 
 
 def test_every_symlink_target_in_usr_is_covered_by_an_earlier_bind() -> None:
-    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], wsl_dir=False, readlink=merged_usr, seccomp_fd=FD)
+    argv = sandbox.build_argv(
+        BWRAP, WORKDIR, ["x"], wsl_dir=False, readlink=merged_usr, seccomp_fd=FD
+    )
     bound: list[str] = []
     for i, a in enumerate(argv):
         if a == "--ro-bind-try":

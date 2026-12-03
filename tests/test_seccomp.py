@@ -97,7 +97,9 @@ def test_the_architecture_check_comes_first_and_a_mismatch_kills(arch: str) -> N
 
 
 @pytest.mark.parametrize("arch", ARCHES)
-@pytest.mark.parametrize("other", [0, 0x40000003, 0x40000028, 0xC000003E ^ 1, 0xC00000B7 ^ 1, 0xFFFFFFFF])
+@pytest.mark.parametrize(
+    "other", [0, 0x40000003, 0x40000028, 0xC000003E ^ 1, 0xC00000B7 ^ 1, 0xFFFFFFFF]
+)
 def test_a_foreign_architecture_is_killed_for_any_call(arch: str, other: int) -> None:
     program = seccomp.build(arch)
     for nr in (0, 1, 60, 231, 435):
@@ -136,12 +138,16 @@ def test_every_denied_call_is_present_and_returns_eperm(arch: str) -> None:
 def test_the_x86_only_calls_are_denied_on_x86_64() -> None:
     table = nums("x86_64")
     for name in ("iopl", "ioperm", "modify_ldt", "_sysctl", "uselib", "create_module"):
-        assert run_filter(seccomp.build("x86_64"), table[name], ARCH_FIELD["x86_64"]) == errno_ret(EPERM)
+        assert run_filter(seccomp.build("x86_64"), table[name], ARCH_FIELD["x86_64"]) == errno_ret(
+            EPERM
+        )
 
 
 @pytest.mark.parametrize("arch", ARCHES)
 def test_clone3_is_enosys_so_runtimes_fall_back_to_clone(arch: str) -> None:
-    assert run_filter(seccomp.build(arch), nums(arch)["clone3"], ARCH_FIELD[arch]) == errno_ret(ENOSYS)
+    assert run_filter(seccomp.build(arch), nums(arch)["clone3"], ARCH_FIELD[arch]) == errno_ret(
+        ENOSYS
+    )
 
 
 @pytest.mark.parametrize("arch", ARCHES)
@@ -153,12 +159,16 @@ def test_ordinary_calls_are_allowed(arch: str) -> None:
         if nr in denied or nr in special:
             continue
         assert run_filter(program, nr, ARCH_FIELD[arch]) == ALLOW, nr
-    assert run_filter(program, 0x3FFFFFFF, ARCH_FIELD[arch]) == ALLOW  # unknown: the kernel says ENOSYS
+    assert (
+        run_filter(program, 0x3FFFFFFF, ARCH_FIELD[arch]) == ALLOW
+    )  # unknown: the kernel says ENOSYS
 
 
 @pytest.mark.parametrize("arch", ARCHES)
 @pytest.mark.parametrize("call", ["clone", "unshare"])
-def test_namespace_flags_are_denied_and_thread_and_fork_flags_are_allowed(arch: str, call: str) -> None:
+def test_namespace_flags_are_denied_and_thread_and_fork_flags_are_allowed(
+    arch: str, call: str
+) -> None:
     program = seccomp.build(arch)
     nr = nums(arch)[call]
     for bit in CLONE_NEW_BITS:
@@ -168,7 +178,9 @@ def test_namespace_flags_are_denied_and_thread_and_fork_flags_are_allowed(arch: 
     assert run_filter(program, nr, ARCH_FIELD[arch], (0x7E020000,)) == errno_ret(EPERM)
     thread = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000 | 0x80000 | 0x200000 | 0x400000
     assert run_filter(program, nr, ARCH_FIELD[arch], (thread,)) == ALLOW  # pthread_create
-    assert run_filter(program, nr, ARCH_FIELD[arch], (0x01200011,)) == ALLOW  # fork: SIGCHLD|CHILD_SETTID|CLEARTID
+    assert (
+        run_filter(program, nr, ARCH_FIELD[arch], (0x01200011,)) == ALLOW
+    )  # fork: SIGCHLD|CHILD_SETTID|CLEARTID
     assert run_filter(program, nr, ARCH_FIELD[arch], (0x4111,)) == ALLOW  # vfork-like
     assert run_filter(program, nr, ARCH_FIELD[arch], (0,)) == ALLOW
     # the flag word is the low 32 bits only; nothing in the high half matters
@@ -227,7 +239,10 @@ def test_machines_map_to_a_table(machine: str, arch: str) -> None:
     assert seccomp.build(machine) == seccomp.build(arch)
 
 
-@pytest.mark.parametrize("machine", ["", "i686", "armv7l", "ppc64le", "s390x", "riscv64", "X86_64", "x86_64 ", "mips", "unknown"])
+@pytest.mark.parametrize(
+    "machine",
+    ["", "i686", "armv7l", "ppc64le", "s390x", "riscv64", "X86_64", "x86_64 ", "mips", "unknown"],
+)
 def test_an_unsupported_machine_has_no_filter_and_never_a_fallback(machine: str) -> None:
     assert seccomp.arch_of(machine) is None
     with pytest.raises(seccomp.UnsupportedArch):
@@ -243,7 +258,10 @@ def _header_numbers(path: str) -> dict[str, int] | None:
     p = Path(path)
     if not p.is_file():
         return None
-    return {m.group(1): int(m.group(2)) for m in re.finditer(r"#define __NR_(\w+)\s+(\d+)\s*$", p.read_text(), re.M)}
+    return {
+        m.group(1): int(m.group(2))
+        for m in re.finditer(r"#define __NR_(\w+)\s+(\d+)\s*$", p.read_text(), re.M)
+    }
 
 
 @pytest.mark.parametrize(

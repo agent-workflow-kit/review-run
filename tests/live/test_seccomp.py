@@ -167,7 +167,14 @@ def test_the_control_without_a_filter_reaches_the_kernel(lab: Lab) -> None:
     assert all(ret == -1 or ret >= 2**32 - 4096 for ret, _ in got.values()), got
     differing = sorted(n for n, (_, e) in got.items() if e != EPERM)
     # the kernel answers EINVAL, EFAULT, EBADF, ENOSYS... for these: only the filter says EPERM
-    wanted = {"io_uring_setup", "io_uring_enter", "perf_event_open", "userfaultfd", "mount", "chroot"}
+    wanted = {
+        "io_uring_setup",
+        "io_uring_enter",
+        "perf_event_open",
+        "userfaultfd",
+        "mount",
+        "chroot",
+    }
     assert wanted <= set(differing), got
     assert len(differing) >= 15, got
 
@@ -331,7 +338,9 @@ def test_a_32_bit_system_call_kills_the_process(lab: Lab) -> None:
     if seccomp.arch_of() != "x86_64" or shutil.which("gcc") is None:
         pytest.skip("needs x86_64 and gcc")
     src = lab.outside / "int80.c"
-    src.write_text('int main(void){ long r; __asm__ volatile("int $0x80":"=a"(r):"a"(20)); return 0; }\n')
+    src.write_text(
+        'int main(void){ long r; __asm__ volatile("int $0x80":"=a"(r):"a"(20)); return 0; }\n'
+    )
     exe = lab.work / "int80"
     built = subprocess.run(  # noqa: S603
         ["/usr/bin/gcc", "-O0", "-o", str(exe), str(src)], capture_output=True, text=True, check=False, timeout=60,
@@ -402,7 +411,7 @@ def test_git_runs_in_the_sandbox(lab: Lab) -> None:
     if shutil.which("git") is None or not os.path.exists("/usr/bin/git"):
         pytest.skip("no /usr/bin/git on this host")
     result = lab.sh(
-        "set -e; cd \"$HOME\"; git init -q repo; cd repo; echo hello > f; git add f; "
+        'set -e; cd "$HOME"; git init -q repo; cd repo; echo hello > f; git add f; '
         "git -c user.name=t -c user.email=t@example.invalid commit -q -m first; "
         "git log --oneline | wc -l; git status --short | wc -l; git gc -q; echo done"
     )
@@ -459,7 +468,12 @@ def _pytest_packages() -> list[Path] | None:
         "    except Exception: pass\n"
     )
     probe = subprocess.run(  # noqa: S603
-        [PY, "-c", code], capture_output=True, text=True, check=False, timeout=30, cwd="/",
+        [PY, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+        cwd="/",
         env={"PATH": "/usr/bin:/bin", "HOME": pwd.getpwuid(os.getuid()).pw_dir},  # the user site
     )
     files = [Path(line) for line in probe.stdout.split() if line]

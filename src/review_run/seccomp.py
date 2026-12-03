@@ -32,8 +32,14 @@ from typing import Final
 
 __all__ = ["DENIED", "NUMBERS", "UnsupportedArch", "arch_of", "build", "open_fd"]
 
-AUDIT_ARCH: Final = {"x86_64": 62 | 0x80000000 | 0x40000000, "aarch64": 183 | 0x80000000 | 0x40000000}
-_MACHINES: Final = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
+# EM_* | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE (linux/audit.h)
+AUDIT_ARCH: Final = {
+    "x86_64": 62 | 0x80000000 | 0x40000000,
+    "aarch64": 183 | 0x80000000 | 0x40000000,
+}
+_MACHINES: Final = {
+    "x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64",
+}  # fmt: skip
 
 # seccomp return values (linux/seccomp.h)
 RET_KILL_PROCESS: Final = 0x80000000
@@ -55,7 +61,9 @@ _OFF_ARG0: Final = 16  # low 32 bits (little endian)
 _X32_BIT: Final = 0x40000000
 
 #: CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET: the low-word namespace flags.
-NS_FLAGS: Final = 0x20000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000
+NS_FLAGS: Final = (
+    0x20000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000
+)
 #: The only ``personality`` values allowed: Linux, ``PER_LINUX32``, ``UNAME26`` (with and without
 #: it) and the ``0xffffffff`` query; they are the values container runtimes allow.
 PERSONALITY_ALLOWED: Final = (0x0, 0x8, 0x20000, 0x20008, 0xFFFFFFFF)

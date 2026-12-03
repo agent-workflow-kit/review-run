@@ -77,7 +77,11 @@ _FORBIDDEN_EXACT_WORKDIRS: Final = (
 
 #: Flags the profile uses that the probe checks ``--help`` for (the trial run covers the others).
 REQUIRED_HELP_FLAGS: Final = (
-    "--ro-bind-fd", "--disable-userns", "--size", "--cap-drop", "--seccomp",
+    "--ro-bind-fd",
+    "--disable-userns",
+    "--size",
+    "--cap-drop",
+    "--seccomp",
 )
 
 _VERSION_RE: Final = re.compile(r"bubblewrap ([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})\s*\Z")

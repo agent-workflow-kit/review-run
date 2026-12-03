@@ -31,6 +31,7 @@ The suite skips, saying why, when `bwrap` is missing, when `prlimit` is missing,
 | `tests/live/test_attacks.py` | one test per row of the spike B attack table |
 | `tests/live/test_profile.py` | flag semantics, descriptors, mounts, isolation, limits, process ends |
 | `tests/live/test_output.py` | output floods, a secret straddling the cap, the unsandboxed paths |
+| `tests/live/test_seccomp.py` | the seccomp filter (issue #46, D-47): every denied call on the real kernel, the argument rules, inheritance, foreign ABIs, ordinary workloads, fail-closed paths |
 | `tests/live/test_headless_cases.py` | more headless cases of #31 and #42 (below): needs-input then `resume`, the report-resume recovery, a second plugin's skill, partial coverage, the code run end to end, SIGKILL of the runner, deferred scheduling tools |
 | `tests/live/test_roundtrip_deny_probe.py` | how deny rules act on the tool list: `mcp__*` against the MCP resource tools, wildcard match, `ToolSearch` visibility (issue #127; billed, Claude login only) |
 | `tests/live/test_nomodel_cases.py` | cases that need no model: real wtctl throwaways, `draft check` at the size bounds, lease contention between real processes (second pass, below) |
@@ -116,6 +117,47 @@ A mutation run of 100 profile and runner mutations (one flag or check removed or
 - Caught by a live test after round 1 of the review: an output cap that never stops the command (the endless-`yes` flood), removing `--new-session` (the product-argv terminal test, with a `TIOCSTI` injection and a control run without the flag), removing `--unshare-ipc` or `--unshare-uts` (the namespace test), binding the whole `/usr` (the `/usr` listing test), and passing the host environment through (the by-name and by-reversed-value test). Each of the five was re-run on 2026-11-30 against the post-fix live suite with the single mutation and failed it (the `--new-session` removal fails the product-argv test at its check that the flag is in the argv, before the terminal run).
 - Removing `--cap-drop ALL` is equivalent in this setup: an unprivileged `bwrap` in a new user namespace already ends up with no capabilities, so the capabilities test proves the state (all sets zero, `NoNewPrivs` 1), not the flag. Removing `--disable-userns` is shadowed by the dropped capabilities for most nested attempts; the flag-order tests prove it works (a nested `unshare -U` fails with it and succeeds without it) and the attack row proves the outcome.
 - Uncaught on purpose or still to do: an exception in the monitor that leaves the command running (not tested live); `close_fds=False` on the runner's own children; the `O_APPEND` flag and mode of the output file; the `max_output_bytes` ceiling (4 MiB, unit-tested); the lexical throwaway and `ro_bind` checks (unit-tested); the WSL tmpfs gate (needs a real `/usr/lib/wsl`).
+
+## Seccomp filter (issue #46, D-47)
+
+Run 2026-12-03 on the same host as above (bubblewrap 0.13.1, Linux 5.15.0-179, x86_64; the sandbox's own `python3` is 3.10.12, `gcc`, `make` and `git` come from `/usr/bin`). `tests/live/test_seccomp.py`: 24 tests, all pass in about 8 s, and the whole `make live-bwrap` run is 89 passed, 2 skipped (the same two skips as before: the 2 GiB test and the apport `core_pattern` test), 0 failed. No model, $0. The billed headless code-run case (`test_headless_cases.py`, about $0.008) was not run for this change.
+
+**Method.** Each denied syscall gets all-ones arguments (invalid descriptors, pointers, flags and magic numbers) inside a sandbox that has no capabilities, so nothing it could do would be harmful with or without the filter. The call is made three ways: through the product (`Lab.run`: the answer must be `EPERM`), with the product's program in which every `ERRNO(EPERM)` is replaced by `ERRNO(131)` (the answer must be 131, which proves the filter and not a capability check of the kernel gave it), and with no filter at all (the control: what the kernel itself says).
+
+| Check | Result |
+|---|---|
+| all 52 denied calls of x86_64 through the product | every one returns -1 with `EPERM` |
+| the same calls with the marked filter | every one returns 131: each number is matched by its own rule |
+| the same calls without a filter | none succeeds; 35 of the 52 answer something else than `EPERM` (`EINVAL`, `EFAULT`, `EBADF`, `ESRCH`, `ENOSYS`, `EOPNOTSUPP`, and `modify_ldt`'s error as an unsigned 32-bit value), among them `io_uring_setup`, `io_uring_enter`, `perf_event_open`, `userfaultfd`, `mount` and `chroot`; the other 17 (`bpf` with unprivileged BPF disabled, `reboot`, `kexec_*`, `init_module`, `finit_module`, `delete_module`, `swapoff`, `acct`, `syslog`, `pivot_root`, `fsopen`...) are `EPERM` from the kernel's capability checks, so for them only the marked run proves the filter |
+| `unshare` and `clone` with each of the seven `CLONE_NEW*` bits | `EPERM` through the product, 131 with the marked filter; `unshare(CLONE_FILES)` still returns 0 |
+| `clone3` | `ENOSYS` (the kernel without a filter answers `EINVAL` or `EFAULT`); Python threads, `fork`, `subprocess` and a C `pthread_create` all work, the runtimes falling back to `clone` |
+| `personality` | `0` and the `0xffffffff` query work; `READ_IMPLIES_EXEC` (`0x0400000`) is `EPERM`, and the kernel alone would have accepted it |
+| inheritance | the main thread, a new thread, a forked child and an exec'd child all get `EPERM` for `io_uring_setup`; `/proc/self/status` shows `Seccomp: 2` and `NoNewPrivs: 1` |
+| the command adds its own allow-all filter with `prctl` | allowed (returns 0) and does not lift ours: `io_uring_setup` is still `EPERM` |
+| the filter descriptor in the command | not visible: only descriptors 0 to 2 (and the listing's own) exist |
+| x32 ABI (`syscall(0x40000000 | getpid)`) and `int 0x80` (i386 compat, a tiny C program built in the sandbox host) | the process is killed by `SIGSYS` (exit 159 as `bwrap` reports it); without a filter the x32 call is not a kill and the `int 0x80` call returns |
+| a Python workload: 8 threads on a contended lock, `fork`, `exec`, `posix_spawn`, `mmap`, `getrandom`, `memfd_create`, `socketpair`, loopback TCP, `epoll`, a Unix datagram socket, a signal | all work; a connection to an outside address still fails (no network beyond what `bwrap` already blocks) |
+| `git init`, `add`, `commit`, `log`, `status`, `gc` in the empty home | works |
+| `make -j2` building and running a C program with threads, `mmap`, `malloc` and `fork` with `gcc` | works |
+| `pytest` of a three-test project (threads, `subprocess`, `tmp_path`) with the host's pure-Python pytest copied into the throwaway | 3 passed (skipped where the host's `python3` has no pytest) |
+| a machine without a table (`riscv64`) | `probe` says `unsupported` without starting anything, `required` is `skipped(sandbox_unsupported)`, `preferred` lowers |
+| `bwrap` with a 0, 4, 7 or 9 byte filter instead of the 1056-byte program | `bwrap` exits non-zero and the command does not run (the product reports that as `sandbox_failed`) |
+| the probe's trial run (the filter on stdin as `--seccomp 0`) | `ok`, so the filter loads on this `bwrap` and kernel |
+
+**Existing tests.** All of the earlier suite still passes with the filter on, with two tests changed on purpose:
+
+- The nested user namespace attack row (`unshare -Urm`) used to end in `ENOSPC` from `--disable-userns`; the filter now refuses the attempts first with `EPERM`. The row's test pins the new answer and a new test runs the product's argv without its `--seccomp` pair and still finds the three `ENOSPC` answers, so `--disable-userns` stays proven on its own.
+- Two product-argv tests that start `bwrap` through a helper process (the terminal one and the die-with-parent one) now pass the descriptors through (`pass_fds`), and the terminal one gives its control run a fresh filter: the filter descriptor is a pipe that one `bwrap` reads to its end, so it is single use.
+
+**Mutation checks.** Removing `bpf` from the deny list, adding the `READ_IMPLIES_EXEC` value to the allowed `personality` values and removing `CLONE_NEWUTS` from the flag mask each fail the live suite (and the unit tests): the first at the product-through test, the second at the `personality` test, the third at both namespace tests. A `MUST_DENY` list in the live file keeps a name dropped from `seccomp.DENIED` from silently shrinking the tests.
+
+**Not verified.**
+
+- aarch64: the table comes from `asm-generic/unistd.h` and the program is unit-tested with a BPF interpreter (every denied number, the argument rules, foreign architectures), but no aarch64 kernel or `bwrap` was available.
+- Any `bwrap` other than 0.13.1 (the minimum is 0.10.0; `--seccomp` is older than it), and any kernel other than 5.15 (a kernel before 4.14 does not know `SECCOMP_RET_KILL_PROCESS` and treats it as a thread kill; a kernel without `Seccomp_filters` in `/proc/self/status` is tolerated by the test).
+- WSL2, macOS (no code-run sandbox), Ubuntu 24.04 AppArmor.
+- Tools that do use a denied call and were not run: `strace`, `gdb`, LeakSanitizer's leak check (`ptrace`), `perf`; Node's `libuv` `io_uring` path (it falls back on an error; Node is not visible in the sandbox of this host).
+- The billed headless code-run case with the filter on.
 
 ## Round trip (issue #25)
 

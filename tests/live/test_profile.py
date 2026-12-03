@@ -561,11 +561,16 @@ def test_new_session_detaches_the_controlling_terminal(bwrap_ok: None) -> None:
 PRODUCT_PTY_HELPER = """
 import fcntl, json, os, pty, subprocess, sys, termios
 argv, env = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+keep = tuple(json.loads(sys.argv[3]))  # the seccomp and bind descriptors reach bwrap
+program, sfd = bytes.fromhex(sys.argv[4]), int(argv[argv.index("--seccomp") + 1])
 master, slave = pty.openpty()
 os.setsid()
 fcntl.ioctl(slave, termios.TIOCSCTTY, 0)  # this process now has a controlling terminal
 for name, args in (("product", argv), ("control", [a for a in argv if a != "--new-session"])):
-    done = subprocess.run(args, stdin=slave, capture_output=True, text=True, env=env)
+    r, w = os.pipe()  # the filter descriptor is read to its end by one bwrap: a fresh one each
+    os.write(w, program); os.close(w); os.dup2(r, sfd); os.set_inheritable(sfd, True)
+    if r != sfd: os.close(r)
+    done = subprocess.run(args, stdin=slave, capture_output=True, text=True, env=env, pass_fds=keep)
     print(name, done.returncode, done.stdout.strip().replace("\\n", " "))
 """
 
@@ -586,7 +591,11 @@ def test_the_product_argv_detaches_the_controlling_terminal(lab: Lab) -> None:
     with sandbox.prepare(cfg, str(lab.work), host_env=dict(os.environ)) as plan:
         assert plan.argv is not None and "--new-session" in plan.argv
         done = subprocess.run(  # noqa: S603
-            [sys.executable, "-c", PRODUCT_PTY_HELPER, json.dumps(plan.argv), json.dumps(plan.env)],
+            [
+                sys.executable, "-c", PRODUCT_PTY_HELPER, json.dumps(plan.argv),
+                json.dumps(plan.env), json.dumps(list(plan.pass_fds)),
+                seccomp.build().hex(),
+            ],
             capture_output=True, text=True, timeout=30, env=clean_env(),
             pass_fds=plan.pass_fds, check=False,
         )  # fmt: skip
@@ -771,9 +780,12 @@ def test_die_with_parent_ends_the_whole_namespace(lab: Lab) -> None:
     try:
         with sandbox.prepare(cfg, str(lab.work), host_env=dict(os.environ)) as plan:
             assert plan.argv is not None
-            helper = "import subprocess,sys,json; subprocess.Popen(json.loads(sys.argv[1])).wait()"
+            helper = (
+                "import subprocess,sys,json;"
+                "subprocess.Popen(json.loads(sys.argv[1]), pass_fds=json.loads(sys.argv[2])).wait()"
+            )
             launcher = subprocess.Popen(  # noqa: S603
-                [sys.executable, "-c", helper, json.dumps(plan.argv)],
+                [sys.executable, "-c", helper, json.dumps(plan.argv), json.dumps(list(plan.pass_fds))],
                 env=plan.env, pass_fds=plan.pass_fds, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )  # fmt: skip
             end = time.monotonic() + 10
