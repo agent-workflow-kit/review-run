@@ -60,3 +60,10 @@ def test_a_plus_plus_plus_line_inside_a_hunk_is_content() -> None:
     diff = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n x\n+++ b/evil\n"
     files = parse_diff(diff)
     assert [f.path for f in files] == ["f"] and files[0].right == {2}
+
+
+def test_context_lines_are_shown_on_both_sides_but_not_changed() -> None:
+    diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,3 +1,3 @@\n x\n-y\n+z\n w\n"
+    info = parse_diff(diff)[0]
+    assert info.right_shown == {1, 2, 3} and info.right == {2}
+    assert info.left_shown == {1, 2, 3} and info.left == {2}

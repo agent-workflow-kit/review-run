@@ -66,6 +66,9 @@ class FileInfo:
     deletions: int = 0
     right: set[int] = field(default_factory=lambda: set())  # added lines (new numbering)
     left: set[int] = field(default_factory=lambda: set())  # removed lines (old numbering)
+    #: every line a hunk shows on each side (context and changed): where a ``start_line`` may sit
+    right_shown: set[int] = field(default_factory=lambda: set())
+    left_shown: set[int] = field(default_factory=lambda: set())
     #: added new-file line -> its 1-based position among the lines of the file's section (what a
     #: reader of the per-file input file counts, with or without the fence line before it)
     position: dict[int, int] = field(default_factory=lambda: {})
@@ -100,14 +103,18 @@ def parse_diff(diff: str) -> list[FileInfo]:
             in_hunk = True
         elif in_hunk and line.startswith("+"):
             current.right.add(new)
+            current.right_shown.add(new)
             current.position[new] = pos
             current.additions += 1
             new += 1
         elif in_hunk and line.startswith("-"):
             current.left.add(old)
+            current.left_shown.add(old)
             current.deletions += 1
             old += 1
         elif in_hunk and line.startswith(" "):
+            current.left_shown.add(old)
+            current.right_shown.add(new)
             old += 1
             new += 1
     return files
