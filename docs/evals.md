@@ -267,8 +267,8 @@ the first batch, 2 of 5 `seed-sql-injection` runs were rejected by `draft check`
 of that sentence said that a suggestion of N lines replaces N lines. Review found that wrong:
 the suggestion replaces the range `start_line` through `line` whatever the number of elements
 in `lines`. The committed text says so, gives `start_line` only when the suggestion replaces
-more than one existing line, and says that `start_line` and `line` must both be lines shown in
-the patch on that side.
+more than one existing line, and says that `line` must be a changed line and `start_line`, when
+given, may be any line the patch shows on that side.
 
 **Measurement.** Same runner and fixtures as the baseline (`make evals`), model `haiku`,
 Claude Code 2.1.335 (the baseline: 2.1.333 and 2.1.334), 5 repeats per case. `Anchored` is
@@ -308,7 +308,7 @@ the 5 percent mark of #142. The remaining off-patch findings are the same mistak
 (the position of a changed line in the input file, or near it). In A the 2 runs that did not end
 `done` were both `seed-sql-injection` (the `start_line` rejection above), which is why A's
 "right file" and "done" cells are below the baseline's. Runs lost by header: first wording
-(A, B) 2 of 5 and 3 of 10; second wording (C, D) 0 of 5 and 2 of 5; committed wording (E) 1 of 10;
+(A, B) 2 of 5 and 3 of 10; second wording (C, D) 0 of 5 and 2 of 5; E (first wording of the suggestion sentence) 1 of 10;
 over the 185 runs of A, C, D and E, 5 (2.7 percent) were lost, all on `seed-sql-injection`, and
 the baseline's 115 runs had none. Only batch A's 2 lost runs and the 3 of the diagnostic batch B
 (as recorded by the implementer; the transcripts are not committed) were confirmed as
@@ -328,9 +328,10 @@ What this does and does not show:
   re-measured (no budget left). This is a limit of the record: the numbers above belong to the
   earlier texts.
 - C and D were not run again on the committed text: the measured off-patch rate belongs to the
-  header of A and C, which differs from the committed one by the two start_line sentences and a
-  reworded example. E, 10 runs of one case, is the only measurement of the committed text, and it
-  measures only the `start_line` fix.
+  header of A and C, which differs from the committed one by the `start_line` and suggestion
+  sentences, the first-line sentence, the sentence on which lines `start_line` and `line` may be
+  and a reworded example. E measured the first wording of the suggestion sentence (10 runs of
+  one case); the committed text has no measurement of its own.
 - The rate is 4 of 111 and 4 of 97 in the two full batches, under the 5 percent mark of the
   issue there, and at its edge when D is pooled in (11 off-patch findings in 185 runs), so no
   repair turn or rejecting check was built (not part of this change). The new failure, `start_line` equal to

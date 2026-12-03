@@ -134,8 +134,8 @@ HEADER_NEEDLES = (
     "the line `-old` and the line `+new` are right-side lines 12, none and 13 and left-side "
     "lines 10, 11 and none, so `+new` is `line: 13` on the right side",
     "For a finding on one line leave `start_line` out; a `start_line` equal to `line` is invalid",
-    "`start_line` and `line` must both be lines shown in the patch on that side (context or "
-    "changed), in one `diff` of that file",  # R3
+    "`line` must be a changed line; `start_line`, when given, may be any line the patch shows "
+    "on that side (context or changed), in one `diff` of that file",  # R3
     "The range `start_line` through `line` is what a suggestion replaces, whatever the number "
     "of elements in `lines`",  # R1
     "give `start_line` only when the suggestion replaces more than one existing line",  # R1
