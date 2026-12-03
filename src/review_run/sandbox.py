@@ -539,8 +539,10 @@ def prepare(
         try:
             with signals.deferred(raise_on_exit=False):  # the descriptor reaches the finally below
                 filter_fd = seccomp.open_fd()
-        except (seccomp.UnsupportedArch, OSError):
+        except seccomp.UnsupportedArch:
             # never a run without the filter, in any mode
+            raise SandboxSkip("sandbox_unsupported", filter_missing=True) from None
+        except OSError:
             raise SandboxSkip("sandbox_unavailable", filter_missing=True) from None
         argv = build_argv(
             decision.bwrap,

@@ -1091,14 +1091,18 @@ def test_a_filter_that_loads_costs_one_trial_run(fb_on_path: FakeBin) -> None:
     assert len([c for c in fb_on_path.all_calls() if c.tool == "bwrap"]) == 3
 
 
+@pytest.mark.parametrize("mode", ["preferred", "required"])
 def test_prepare_runs_nothing_when_the_filter_cannot_be_made(
-    tmp_path: Path, host: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, host: dict[str, str], monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     work = tmp_path / "wt"
     work.mkdir()
     rt = tmp_path / "rt"
     rt.mkdir()
-    for failure in (seccomp.UnsupportedArch("x"), OSError(24, "Too many open files")):
+    for failure, reason in (
+        (seccomp.UnsupportedArch("x"), "sandbox_unsupported"),
+        (OSError(24, "Too many open files"), "sandbox_unavailable"),
+    ):
 
         def broken(machine: str | None = None, failure: Exception = failure) -> int:
             raise failure
@@ -1107,10 +1111,11 @@ def test_prepare_runs_nothing_when_the_filter_cannot_be_made(
         before = open_fds()
         with pytest.raises(SandboxSkip) as info:
             with sandbox.prepare(
-                cfg(ro_binds=[str(rt)]), str(work), probe_fn=lambda: OK, host_env=host
+                cfg(ro_binds=[str(rt)], sandbox=mode), str(work), probe_fn=lambda: OK, host_env=host
             ):
                 raise AssertionError("a plan without the filter must never exist")
-        assert info.value.reason == "sandbox_unavailable"
+        assert info.value.reason == reason
+        assert info.value.filter_missing is True
         assert open_fds() == before  # the opened bind was closed
 
 

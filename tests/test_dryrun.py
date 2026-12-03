@@ -577,6 +577,7 @@ def test_a_missing_filter_would_skip_a_run_in_both_modes(
     validate_against("cli/run-dry-run.json", doc)
     assert doc["code_run_plan"]["sandbox_probe"] == "unsupported"
     assert doc["code_run_plan"]["would_skip"] == "sandbox_unsupported"
+    assert {"name": "bwrap", "path": "/x/bwrap", "version": "0.10.0"} in doc["tools"]
 
 
 def test_ro_binds_are_checked_as_a_real_run_does_and_closed_at_once(
