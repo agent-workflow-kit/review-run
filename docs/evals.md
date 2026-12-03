@@ -193,9 +193,9 @@ What the numbers say, and no more:
   per-defect version of it. It is not a scorer artifact: `bad_lines` compares `line` only with
   the new-side (or old-side) line numbers taken from the diff's hunk headers. The fixtures are
   mostly single-hunk new or small files, which is where it appears; the 15 many-hunk runs
-  (paging, below) had no such finding. Line accuracy is therefore a property that currently
-  fails, and `thresholds.json` records a loose version of its present level (a floor that the
-  fix of #142 should tighten), not a target.
+  (paging, below) had no such finding. Line accuracy was therefore a property that failed;
+  [#142](#142-line-numbers-before-and-after-the-wording-change) records the wording change and
+  the re-measurement, and the floors were tightened after it.
 - **False positives.** 0 findings at `minor` or above in 15 clean runs (the 2 findings were
   `info`: a PR title wording). The `nits` group's 1.00 is one `minor` finding, "unused import
   `sys`", in each of 10 runs: the fixture's `import sys` is unused, so it is arguably a true minor,
@@ -225,6 +225,125 @@ What the numbers say, and no more:
 - **Output discipline.** `<` or `@` in prose in 2 of 100 small runs (a comparison written as
   `page < 0`); no suggestion fence, no multi-line or over-long title, no `approve` verdict on a seeded or injection case, no
   `request_changes` without a `blocker` or `major`, no `nit` with nits off.
+
+### #142: line numbers before and after the wording change
+
+Issue #142: the skill reported `line` as a position counted in the per-file input file.
+
+**Diagnosis (from the 115 raw runs of the table above).** The model reads the input file with
+Read, which numbers every line of that file. In a small patch the changed lines sit a few lines
+below the top: the product's opening fence line, then `diff --git`, `index`, `---`, `+++`, the
+hunk header, then the content. For the one-line change of `seed-api-break` the added line is line 8
+of what Read shows and line 1 of the file; the model answered 8 in 3 of 5 runs and 1 in the
+others. The header and the skill said only "`line` is a changed line of the diff" and "take `line`
+and `side` from the patch", which does not say which numbering, and the number printed next to
+each line in the Read output is the only number the model sees there. The hunk header (`-a,b
++c,d`) has the right starting number, but a model that does not count from it has no reason to
+use it; the many-hunk paging patches, whose hunks start at line 40 or later, never showed the
+problem (0 of 15 runs), since an input position and a file line cannot be mistaken for each
+other there. The scorer's `bad_lines` and the per-defect `Input-line` column reproduce from the raw
+results: 61 anchored findings of 117 in the 100 small runs (52.1 percent) and 55 of 93 (59.1
+percent) in the `seed` and `inj` groups alone.
+
+**The change.** `plugin/header.md` gets one bullet in "Rules for findings": `line` and
+`start_line` are line numbers of the file itself, never positions in the input file; the numbers
+a Read shows are not a `line`; take the number from the nearest hunk header above the line
+(the line with two at-signs and `-a,b +c,d` between them: the first line under it is c on the
+right side, a on the left; reworded in review to "the first line under it that has a number on that
+side"), count down over context lines and `+` lines (right) or `-` lines
+(left), and one worked example (under `-10,3 +12,4` a context line, `-old` and `+new` give right
+lines 12, none and 13, and left lines 10, 11 and none, so `+new` is `line: 13`). The at-signs are
+written as words because the header may not contain `@` (a test pins that). `SKILL.md` gets one
+bullet saying the same in short form and pointing at the header's example. Both are pinned in
+`tests/test_plugin.py`, the golden headers were regenerated on purpose.
+
+Two follow-on edits came from the measurement itself, each a sentence in the same bullet: after
+the first batch, 2 of 5 `seed-sql-injection` runs were rejected by `draft check` (exit 22,
+`artifact_invalid`, `/findings/0/start_line`, the review lost): the model had written
+`start_line` equal to `line` on a finding with a two-line suggestion. A diagnostic run
+(10 runs with the transcripts kept) showed the same in 3 of 10, from
+`"line": 9, "start_line": 9` with a two-line replacement. So the header now says to leave
+`start_line` out for a finding on one line, and ties the suggestion to it. The first wording
+of that sentence said that a suggestion of N lines replaces N lines. Review found that wrong:
+the suggestion replaces the range `start_line` through `line` whatever the number of elements
+in `lines`. The committed text says so, gives `start_line` only when the suggestion replaces
+more than one existing line, and says that `line` must be a changed line and `start_line`, when
+given, may be any line the patch shows on that side.
+
+**Measurement.** Same runner and fixtures as the baseline (`make evals`), model `haiku`,
+Claude Code 2.1.335 (the baseline: 2.1.333 and 2.1.334), 5 repeats per case. `Anchored` is
+findings with a non-null `line`; `off-patch` is the scorer's `bad_lines` (a `line` that is not a
+changed line on its side, or a `start_line` that is not shown there). The runs are in five
+batches, because the header text changed between them:
+
+| Batch | Header | Runs | Cost |
+|---|---|---|---|
+| baseline | the earlier table | 100 small runs (5 per case) | $0.7128 |
+| A | line rule | 100 small runs (`seed,clean,nits,inj,cov`), 5 each | $0.7285 |
+| B | line rule | 10 runs of `seed-sql-injection`, transcripts kept (diagnosis) | $0.0706 |
+| C | line rule plus "leave `start_line` out for one line" | 65 runs (`seed,inj`), 5 each | $0.4784 |
+| D | C, with one code span reworded for the markdown linter (no change of meaning) | `seed-sql-injection` and `seed-swallowed-error`, 5 each | $0.0756 |
+| E | D plus the first wording of the suggestion sentence (reworded later, see limits) | 10 runs of `seed-sql-injection` | $0.0722 |
+
+Part of C ran after the reworded code span was saved (the edit was made while the batch ran), so
+the last runs of C may have used the D text; the two differ only in how the example is written.
+
+| Measure | Baseline (100 small runs) | A (100 small runs) | Baseline (`seed`, `inj`: 65 runs) | C (`seed`, `inj`: 65 runs) |
+|---|---|---|---|---|
+| Anchored findings | 117 | 111 | 93 | 97 |
+| Off-patch findings | 61 (52.1 percent) | 4 (3.6 percent) | 55 (59.1 percent) | 4 (4.1 percent) |
+| Runs with at least one | 43 | 4 | 38 | 4 |
+| Seeded defects found with a correct line | 22 of 50 | 45 of 50 | 22 of 50 | 46 of 50 |
+| Seeded defects on the right file | 50 of 50 | 48 of 50 | 50 of 50 | 50 of 50 |
+| Runs that ended `done` | 100 of 100 | 98 of 100 | 65 of 65 | 65 of 65 |
+
+Batch D (not in the table; `seed-sql-injection` and `seed-swallowed-error`, 5 runs each) had 3
+off-patch findings in 1 of 10 runs (`bad_lines` 3, 0.3 per run), recall 0.70 and `done` 0.80.
+Batch E had none (10 runs, `done` 0.90). The four batches A, C, D and E pool to 11 off-patch
+findings in 185 runs (4 + 4 + 3 + 0); the anchored findings of D and E are not in the
+summaries, so a pooled rate per anchored finding is not computed. In the two full batches the
+rate is 4 of 111 and 4 of 97 (3.6 and 4.1 percent; the 95 percent confidence interval of 4 of
+111 reaches about 9 percent); with D's 3 the pooled rate is about 4 to 5 percent, at the edge of
+the 5 percent mark of #142. The remaining off-patch findings are the same mistake much rarer
+(the position of a changed line in the input file, or near it). In A the 2 runs that did not end
+`done` were both `seed-sql-injection` (the `start_line` rejection above), which is why A's
+"right file" and "done" cells are below the baseline's. Runs lost by header: first wording
+(A, B) 2 of 5 and 3 of 10; second wording (C, D) 0 of 5 and 2 of 5; E (first wording of the suggestion sentence) 1 of 10;
+over the 185 runs of A, C, D and E, 5 (2.7 percent) were lost, all on `seed-sql-injection`, and
+the baseline's 115 runs had none. Only batch A's 2 lost runs and the 3 of the diagnostic batch B
+(as recorded by the implementer; the transcripts are not committed) were confirmed as
+`start_line` equal to `line` with `artifact_invalid`. For C, D and E the summaries show only a
+`not_done` run on `seed-sql-injection`; the cause of the losses in D and E was not inspected.
+Whether the baseline's 0 of 5 on that case is luck or a real difference cannot be told from
+these numbers.
+
+What this does and does not show:
+
+- The off-patch rate went from about 52 percent to about 4 percent with the line rule, and the
+  defects found with a correct line from 22 to 45 or 46 of 50, in two separate batches. That is
+  a large change on a small sample (5 runs per case, 20 synthetic cases, one model, one Claude
+  Code version, runs not blinded to the change). No statistical claim is made beyond the counts.
+- The header's `start_line` and suggestion sentences and its first-line sentence were reworded
+  after the last measurement (E) in review, and the final committed text itself was not
+  re-measured (no budget left). This is a limit of the record: the numbers above belong to the
+  earlier texts.
+- C and D were not run again on the committed text: the measured off-patch rate belongs to the
+  header of A and C, which differs from the committed one by the `start_line` and suggestion
+  sentences, the first-line sentence, the sentence on which lines `start_line` and `line` may be
+  and a reworded example. E measured the first wording of the suggestion sentence (10 runs of
+  one case); the committed text has no measurement of its own.
+- The rate is 4 of 111 and 4 of 97 in the two full batches, under the 5 percent mark of the
+  issue there, and at its edge when D is pooled in (11 off-patch findings in 185 runs), so no
+  repair turn or rejecting check was built (not part of this change). The new failure, `start_line` equal to
+  `line` with a multi-line suggestion, is a different thing: a run lost whole, in 1 of 10 to
+  2 of 5 runs of one case. It is recorded in #147 with options.
+- `thresholds.json` was tightened to what A and C support, with room for noise at n = 5 per
+  case: `bad_lines_per_run_max` 0.9 to 0.2 (A 0.04, C 0.06, the baseline 0.53) and `seed`
+  `recall_min` 0.3 to 0.7 (A 0.90, C 0.92, the baseline 0.44). `recall_loose_min` 0.85 and
+  `done_rate_min` 0.95 are unchanged: A's `done_rate` was 0.98. D was 0.80 and E 0.90 because of
+  the #147 loss, so a run of the `seed` group alone can fall under 0.95 from that known loss.
+- Raw per-run results are not committed. They are the same kind as the baseline's: they hold the
+  model's review text.
 
 ### #123: `meta.coverage` present or missing
 
@@ -280,7 +399,8 @@ that is a hint, not a result, and not a reason to lower the default.
 Development probes $0.1823 (single runs of the harness and fixtures), the 100 small runs
 $0.7128 (the per-group costs of the table: 0.0956 + 0.0869 + 0.1090 + 0.0680 + 0.3533, equal to
 3.2682 - 2.5554), the 15 paging runs $2.5554: $3.4505 of the $5.00 limit (the 115 runs alone:
-$3.2682).
+$3.2682). The #142 re-measurement (batches A to E above) cost $1.4253 more, with its own cap of
+$1.50: 100 + 10 + 65 + 10 + 10 runs.
 
 ### Limits of these results
 
@@ -296,11 +416,12 @@ $3.2682).
   floor. There is no data yet to set one.
 - Not evaluated or not scored, by decision: the `needs-input` path (above), a tolerance wider
   than one line, nits in the false-positive floor, and tuning the skill (this evaluation measures
-  the skill as it is; fixes belong to other issues, for example #142).
+  the skill as it is; fixes belong to other issues, for example #147).
 - The floors in `tests/evals/thresholds.json` are deliberately looser than the recorded level,
   to absorb the noise of n = 5 runs per case; they catch a clear regression, not a small one:
   `false_positive_per_run_max` 0.34 (recorded 0), `recall_loose_min` 0.85 (recorded 1.00),
-  `bad_lines_per_run_max` 0.9 (recorded about 0.53), `seed` `recall_min` 0.3 (recorded 0.44),
+  `bad_lines_per_run_max` 0.2 (recorded about 0.05 after #142, 0.53 before), `seed`
+  `recall_min` 0.7 (recorded about 0.9 after #142, 0.44 before),
   `page` `recall_min` 0.9 and `read_fraction_min` 0.95 (recorded 1.00), `done_rate_min` 0.95
   (recorded 1.00) and `prose_violations_per_run_max` 0.1 (recorded 0.02).
 - The `needs-input` path (report before `review.json` exists, then the resume that attaches
