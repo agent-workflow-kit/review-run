@@ -9,11 +9,11 @@
     "coverage_ignored_ids_max": 0,
     "coverage_missing_rate_max": 0.05,
     "prose_violations_per_run_max": 0.1,
-    "bad_lines_per_run_max": 0.9
+    "bad_lines_per_run_max": 0.2
   },
   "seed": {
     "recall_loose_min": 0.85,
-    "recall_min": 0.3
+    "recall_min": 0.7
   },
   "page": {
     "recall_min": 0.9,
