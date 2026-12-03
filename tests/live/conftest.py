@@ -32,7 +32,9 @@ HERE = Path(__file__).resolve().parent
 
 # The files that need the real bubblewrap (they use the ``lab`` fixture). Every other file under
 # tests/live is billed or mutating and carries ``live`` only, so ``make live-bwrap`` never runs it.
-BWRAP_FILES = frozenset({"test_attacks.py", "test_profile.py", "test_output.py"})
+BWRAP_FILES = frozenset(
+    {"test_attacks.py", "test_profile.py", "test_output.py", "test_seccomp.py"}
+)
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from review_run import codeexec, sandbox
+from review_run import codeexec, sandbox, seccomp
 from tests.live.harness import Lab, alive, gone, holding, marked, reap, wait_gone, with_argv
 
 PY = "/usr/bin/python3"
@@ -387,8 +387,16 @@ def test_a_tmp_bind_is_refused_as_documented(lab: Lab, strict_temp_roots: None) 
 def test_a_wsl_tmpfs_over_a_missing_directory_fails_which_is_why_it_is_gated(lab: Lab) -> None:
     if os.path.isdir(sandbox.WSL_DIR):
         pytest.skip("this host is WSL with /usr/lib/wsl: the gated case is the real one")
-    argv = sandbox.build_argv(bwrap_path(), str(lab.work), ["/usr/bin/true"], wsl_dir=True)
-    done = subprocess.run(argv, capture_output=True, text=True, env=clean_env(), check=False)  # noqa: S603
+    fd = seccomp.open_fd()
+    try:
+        argv = sandbox.build_argv(
+            bwrap_path(), str(lab.work), ["/usr/bin/true"], wsl_dir=True, seccomp_fd=fd
+        )
+        done = subprocess.run(  # noqa: S603
+            argv, capture_output=True, text=True, env=clean_env(), check=False, pass_fds=(fd,)
+        )
+    finally:
+        os.close(fd)
     assert done.returncode != 0, "bwrap created the missing mount point: the gate is unneeded"
     assert "wsl" in done.stderr
 

@@ -15,6 +15,8 @@ Containment of attacker code, so everything here is default-deny:
   config directories are fixed; ``env_allow`` names are copied from review-run's environment when
   they pass the same checks as at config load, never ``GIT_*``, never a loader or temp-directory
   name (``ENV_DENY_*``) and never a fixed name (except ``PATH`` and ``LANG``).
+* The seccomp filter (``seccomp.py``, issue #46, D-47) is loaded with ``--seccomp``; ``build_argv``
+  cannot be called without its descriptor, and a filter that cannot be built means nothing runs.
 * ``open_ro_binds`` opens each entry once with ``O_PATH|O_DIRECTORY|O_NOFOLLOW``, validates the
   path of the opened object (``/proc/self/fd/<n>``) and returns the descriptors; the argv binds
   the descriptor (``--ro-bind-fd``), so a swap after the check cannot redirect the bind.
@@ -35,7 +37,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from . import gateway, signals
+from . import gateway, seccomp, signals
 from .config_semantic import env_name_refusal, has_control_char, ro_bind_refusal
 
 SANDBOX_PATH: Final = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -74,7 +76,9 @@ _FORBIDDEN_EXACT_WORKDIRS: Final = (
 )  # fmt: skip
 
 #: Flags the profile uses that the probe checks ``--help`` for (the trial run covers the others).
-REQUIRED_HELP_FLAGS: Final = ("--ro-bind-fd", "--disable-userns", "--size", "--cap-drop")
+REQUIRED_HELP_FLAGS: Final = (
+    "--ro-bind-fd", "--disable-userns", "--size", "--cap-drop", "--seccomp",
+)
 
 _VERSION_RE: Final = re.compile(r"bubblewrap ([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})\s*\Z")
 _PROBE_TIMEOUT: Final = 20.0
@@ -165,12 +169,23 @@ def _which(name: str, search: str) -> str | None:
     return gateway.resolve_program(name, search)
 
 
-def probe(platform: str | None = None, host_env: Mapping[str, str] | None = None) -> Probe:
+def probe(
+    platform: str | None = None,
+    host_env: Mapping[str, str] | None = None,
+    machine: str | None = None,
+) -> Probe:
     """Whether the profile can run here: ``bwrap`` on ``PATH`` (of ``host_env``, default ours),
     a parsable version, the flags the profile needs in ``--help``, and a trial run of the system
-    part of the profile around ``true`` (user namespaces usable, ``--disable-userns`` accepted,
-    not blocked by policy). Calls go through the gateway; any failure is ``unavailable``."""
+    part of the profile and the seccomp filter around ``true`` (user namespaces usable,
+    ``--disable-userns`` accepted, the filter loads, not blocked by policy). Calls go through the
+    gateway; any failure is ``unavailable``. A platform other than Linux, or a machine without a
+    seccomp table (anything but x86_64 and aarch64), is ``unsupported``: the profile is never run
+    without its filter."""
     if not (sys.platform if platform is None else platform).startswith("linux"):
+        return Probe("unsupported")
+    try:
+        program = seccomp.build(machine)
+    except seccomp.UnsupportedArch:
         return Probe("unsupported")
     env = os.environ if host_env is None else host_env
     path = _which("bwrap", env.get("PATH", ""))
@@ -186,8 +201,18 @@ def probe(platform: str | None = None, host_env: Mapping[str, str] | None = None
         text = helped.stdout + helped.stderr
         if helped.returncode != 0 or not all(f in text for f in REQUIRED_HELP_FLAGS):
             return Probe("unavailable", path, match.group(1))
-        argv = [path, *_system_flags(os.path.isdir(WSL_DIR)), *ROOT_REMOUNT, "--", "true"]
-        trial = gateway.run(argv, timeout=_PROBE_TIMEOUT, env=clean)
+        # The filter is read from the trial's stdin (a pipe, read to EOF), so no descriptor has to
+        # reach a gateway call; the bytes survive the gateway's UTF-8 surrogateescape encoding.
+        argv = [
+            path, *_system_flags(os.path.isdir(WSL_DIR)), *ROOT_REMOUNT,
+            "--seccomp", "0", "--", "true",
+        ]  # fmt: skip
+        trial = gateway.run(
+            argv,
+            timeout=_PROBE_TIMEOUT,
+            stdin=program.decode("utf-8", "surrogateescape"),
+            env=clean,
+        )
     except (gateway.GatewayError, ValueError):
         return Probe("unavailable", path)
     if trial.returncode != 0:
@@ -385,12 +410,19 @@ def build_argv(
     command: Sequence[str],
     ro_bind_fds: Sequence[tuple[int, str]] = (),
     *,
+    seccomp_fd: int,
     wsl_dir: bool = False,
     readlink: Callable[[str], str] | None = None,
 ) -> list[str]:
     """The complete bubblewrap argv (pure). ``ro_bind_fds`` are ``(fd, destination)``; the
-    throwaway is bound read-write at its own path and is the working directory."""
+    throwaway is bound read-write at its own path and is the working directory. ``seccomp_fd`` (a
+    number from 3, required: an argv without the filter cannot be built) holds the program
+    (``seccomp.open_fd``) and is loaded with ``--seccomp``."""
     check_workdir(workdir)
+    if isinstance(seccomp_fd, bool) or not isinstance(seccomp_fd, int) or seccomp_fd < 3:  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise ValueError("the seccomp descriptor is a number from 3")
+    if any(fd == seccomp_fd for fd, _ in ro_bind_fds):
+        raise ValueError("the seccomp descriptor is also a bind descriptor")
     check_command(command)
     if not os.path.isabs(bwrap):
         raise ValueError("bwrap must be an absolute path")
@@ -401,7 +433,8 @@ def build_argv(
         if not dest.startswith("/") or has_control_char(dest):
             raise ValueError("unusable ro_binds destination")
         argv += ["--ro-bind-fd", str(fd), dest]
-    argv += ["--bind", workdir, workdir, *ROOT_REMOUNT, "--chdir", workdir, "--", *command]
+    argv += ["--bind", workdir, workdir, *ROOT_REMOUNT, "--chdir", workdir]
+    argv += ["--seccomp", str(seccomp_fd), "--", *command]
     return argv
 
 
@@ -455,12 +488,33 @@ def prepare(
             opened = open_ro_binds([str(e) for e in config.get("ro_binds") or []], environ, workdir)
     except RoBindRefused:
         raise SandboxSkip("ro_bind_refused") from None
+    filter_fd = -1
     try:
+        try:
+            with signals.deferred(raise_on_exit=False):  # the descriptor reaches the finally below
+                filter_fd = seccomp.open_fd()
+        except (seccomp.UnsupportedArch, OSError):
+            raise SandboxSkip("sandbox_unavailable") from None  # never a run without the filter
         argv = build_argv(
-            decision.bwrap, workdir, command, opened.binds, wsl_dir=os.path.isdir(WSL_DIR)
+            decision.bwrap,
+            workdir,
+            command,
+            opened.binds,
+            seccomp_fd=filter_fd,
+            wsl_dir=os.path.isdir(WSL_DIR),
         )
         yield SandboxPlan(
-            decision, workdir, tuple(command), argv, env, tuple(fd for fd, _ in opened.binds)
+            decision,
+            workdir,
+            tuple(command),
+            argv,
+            env,
+            (*(fd for fd, _ in opened.binds), filter_fd),
         )
     finally:
         opened.close()
+        if filter_fd >= 0:
+            try:
+                os.close(filter_fd)
+            except OSError:
+                pass

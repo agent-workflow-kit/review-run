@@ -603,6 +603,51 @@ def test_the_sandboxed_argv_is_refused_when_it_does_not_end_with_the_command(env
     assert run(env, plan) == CodeRunInput.skipped("sandbox_failed")
 
 
+@pytest.mark.parametrize(
+    ("flags", "pass_fds"),
+    [
+        ([], ()),  # no filter at all
+        (["--seccomp", "7"], ()),  # a descriptor that is not passed to the child
+        (["--seccomp", "7"], (8,)),
+        (["--seccomp", "7", "--seccomp", "8"], (7, 8)),  # not exactly one
+        (["--seccomp"], (7,)),  # no value
+        (["--seccomp", "x7"], (7,)),
+        (["--seccomp", "-7"], (7,)),
+        (["--add-seccomp-fd", "7"], (7,)),  # another flag is not the profile's filter
+    ],
+)
+def test_the_sandboxed_argv_is_refused_without_a_passed_seccomp_filter(
+    env: Env, flags: list[str], pass_fds: tuple[int, ...]
+) -> None:
+    plan = sandbox.SandboxPlan(
+        sandbox.Decision("required", True, bwrap="/usr/bin/bwrap"),
+        str(env.work),
+        ("true",),
+        ["/usr/bin/bwrap", "--unshare-net", *flags, "--", "true"],
+        {},
+        pass_fds,
+    )
+    with pytest.raises(ValueError, match="seccomp"):
+        codeexec.sandboxed_argv(plan, 9, ("/usr/bin/prlimit", "--"))
+    assert run(env, plan) == CodeRunInput.skipped("sandbox_failed")
+
+
+def test_the_sandboxed_argv_with_a_passed_filter_keeps_it_in_the_profile(env: Env) -> None:
+    plan = sandbox.SandboxPlan(
+        sandbox.Decision("required", True, bwrap="/usr/bin/bwrap"),
+        str(env.work),
+        ("true", "--seccomp", "9"),
+        ["/usr/bin/bwrap", "--unshare-net", "--seccomp", "7", "--", "true", "--seccomp", "9"],
+        {},
+        (7,),
+    )
+    argv = codeexec.sandboxed_argv(plan, 9, ("/usr/bin/prlimit", "--"))
+    assert argv == [
+        "/usr/bin/bwrap", "--json-status-fd", "9", "--unshare-net", "--seccomp", "7", "--",
+        "/usr/bin/prlimit", "--", "true", "--seccomp", "9",
+    ]  # fmt: skip
+
+
 def test_the_wrapper_passes_the_argv_verbatim_after_the_double_dash(
     env: Env, fakebin: FakeBin
 ) -> None:

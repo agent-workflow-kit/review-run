@@ -1,0 +1,550 @@
+"""The seccomp filter of the code-run sandbox against the real ``bwrap`` and the real kernel
+(issue #46, D-47). Every program here is tiny and inert and runs only inside the sandbox; the
+denied calls get arguments that fail harmlessly even without the filter (all-ones: invalid
+descriptors, pointers, flags and magic numbers), in a sandbox that has no capabilities.
+
+Three runs are compared for the denied calls:
+
+* the product's run (``Lab.run``): every denied call must return ``EPERM``;
+* the same program with the product's filter whose ``EPERM`` is replaced by an unmistakable errno
+  (``MARK``): the result proves the filter, not a capability check of the kernel, answered;
+* the control without any filter: the kernel's own answer, to show the filter changes it.
+"""
+
+# ruff: noqa: E501
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import pwd
+import shutil
+import struct
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from review_run import sandbox, seccomp
+from tests.live.harness import Lab
+
+PY = "/usr/bin/python3"
+EPERM, ENOSYS = 1, 38
+MARK = 131  # ENOTRECOVERABLE: nothing else in these runs returns it
+ALL_ONES = (1 << 64) - 1
+
+# Runs inside the sandbox: call each syscall number with all-ones arguments, print name -> [ret, errno].
+CALLS = r"""
+import ctypes, json, sys
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+M = (1 << 64) - 1
+out = {}
+for name, nr in json.loads(sys.argv[1]).items():
+    ctypes.set_errno(0)
+    r = libc.syscall(ctypes.c_long(nr), *[ctypes.c_ulong(M)] * 6)
+    out[name] = [r, ctypes.get_errno()]
+print(json.dumps(out))
+"""
+
+# Runs inside the sandbox: one call with given arguments, prints [ret, errno].
+ONE = r"""
+import ctypes, json, sys
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+nr, *args = [int(a, 0) for a in sys.argv[1:]]
+ctypes.set_errno(0)
+r = libc.syscall(ctypes.c_long(nr), *[ctypes.c_ulong(a) for a in args])
+print(json.dumps([r, ctypes.get_errno()]))
+"""
+
+
+def marked_program(machine: str | None = None) -> bytes:
+    """The product's program with ``ERRNO(EPERM)`` replaced by ``ERRNO(MARK)``."""
+    program = seccomp.build(machine)
+    out = bytearray()
+    for code, jt, jf, k in struct.iter_unpack("<HBBI", program):
+        if code == 0x06 and k == 0x00050000 | EPERM:
+            k = 0x00050000 | MARK
+        out += struct.pack("<HBBI", code, jt, jf, k)
+    return bytes(out)
+
+
+def raw_run(
+    lab: Lab, command: list[str], program: bytes | None, timeout: float = 60.0
+) -> subprocess.CompletedProcess[str]:
+    """The product's sandbox argv run directly, with ``program`` (or no filter at all) as the
+    seccomp program. A probe of the kernel's answer, never a product path."""
+    found = sandbox.probe()
+    assert found.path is not None
+    read_fd = -1
+    if program is not None:
+        r, w = os.pipe()
+        os.write(w, program)
+        os.close(w)
+        read_fd = r
+    argv = sandbox.build_argv(
+        found.path, str(lab.work), command, seccomp_fd=read_fd if read_fd >= 3 else 99,
+        wsl_dir=os.path.isdir(sandbox.WSL_DIR),
+    )  # fmt: skip
+    if program is None:
+        i = argv.index("--seccomp")
+        del argv[i : i + 2]
+    env = sandbox.build_env({}, [])
+    try:
+        return subprocess.run(  # noqa: S603
+            argv, capture_output=True, text=True, timeout=timeout, env=env,
+            pass_fds=(read_fd,) if read_fd >= 0 else (), check=False, cwd="/",
+        )  # fmt: skip
+    finally:
+        if read_fd >= 0:
+            os.close(read_fd)
+
+
+def script(lab: Lab, name: str, text: str) -> str:
+    path = lab.work / name
+    path.write_text(textwrap.dedent(text))
+    return str(path)
+
+
+def numbers() -> dict[str, int]:
+    arch = seccomp.arch_of()
+    assert arch is not None
+    return seccomp.NUMBERS[arch]
+
+
+#: What the design (D-47) promises, written out here so that dropping a name from
+#: ``seccomp.DENIED`` fails this suite instead of silently shrinking what it tests.
+MUST_DENY = frozenset(
+    "io_uring_setup io_uring_enter io_uring_register bpf userfaultfd perf_event_open init_module "
+    "finit_module delete_module kexec_load kexec_file_load reboot swapon swapoff acct quotactl "
+    "syslog mount umount2 pivot_root chroot open_tree move_mount fsopen fsconfig fsmount fspick "
+    "mount_setattr ptrace process_vm_readv process_vm_writev pidfd_getfd process_madvise kcmp "
+    "name_to_handle_at open_by_handle_at keyctl add_key request_key setns fanotify_init".split()
+)
+
+
+def denied_numbers() -> dict[str, int]:
+    assert MUST_DENY <= set(seccomp.DENIED)
+    return {n: nr for n, nr in numbers().items() if n in seccomp.DENIED}
+
+
+def calls_of(result_text: str) -> dict[str, list[int]]:
+    return json.loads(result_text.strip().splitlines()[-1])
+
+
+# -- the denied calls --------------------------------------------------------------------------------
+
+
+def test_every_denied_call_returns_eperm_through_the_product(lab: Lab) -> None:
+    path = script(lab, "calls.py", CALLS)
+    result = lab.run([PY, path, json.dumps(denied_numbers())])
+    assert result.doc["status"] == "ok", result.text
+    got = calls_of(result.out)
+    assert set(got) == set(denied_numbers())
+    assert {n: v for n, v in got.items() if v != [-1, EPERM]} == {}
+
+
+def test_every_denied_call_is_answered_by_the_filter_not_by_the_kernel(lab: Lab) -> None:
+    path = script(lab, "calls.py", CALLS)
+    done = raw_run(lab, [PY, path, json.dumps(denied_numbers())], marked_program())
+    assert done.returncode == 0, done.stderr
+    got = calls_of(done.stdout)
+    assert {n: v for n, v in got.items() if v != [-1, MARK]} == {}
+
+
+def test_the_control_without_a_filter_reaches_the_kernel(lab: Lab) -> None:
+    """The filter changes the answer: without it many of these calls fail differently (so the
+    EPERM above is the filter's) and none of them can succeed in this sandbox (no capabilities)."""
+    path = script(lab, "calls.py", CALLS)
+    done = raw_run(lab, [PY, path, json.dumps(denied_numbers())], None)
+    assert done.returncode == 0, done.stderr
+    got = calls_of(done.stdout)
+    # nothing succeeded, filter or not (modify_ldt returns its error as an unsigned 32-bit value)
+    assert all(ret == -1 or ret >= 2**32 - 4096 for ret, _ in got.values()), got
+    differing = sorted(n for n, (_, e) in got.items() if e != EPERM)
+    # the kernel answers EINVAL, EFAULT, EBADF, ENOSYS... for these: only the filter says EPERM
+    wanted = {"io_uring_setup", "io_uring_enter", "perf_event_open", "userfaultfd", "mount", "chroot"}
+    assert wanted <= set(differing), got
+    assert len(differing) >= 15, got
+
+
+def test_clone3_returns_enosys_which_the_kernel_does_not(lab: Lab) -> None:
+    nr = str(numbers()["clone3"])
+    path = script(lab, "one.py", ONE)
+    filtered = lab.run([PY, path, nr, "0", "0"])
+    assert json.loads(filtered.out) == [-1, ENOSYS]
+    control = raw_run(lab, [PY, path, nr, "0", "0"], None)
+    assert json.loads(control.stdout)[1] != ENOSYS, control.stdout  # EINVAL or EFAULT
+
+
+# -- arguments ---------------------------------------------------------------------------------------
+
+CLONE_NEW = {
+    "CLONE_NEWNS": 0x00020000, "CLONE_NEWCGROUP": 0x02000000, "CLONE_NEWUTS": 0x04000000,
+    "CLONE_NEWIPC": 0x08000000, "CLONE_NEWUSER": 0x10000000, "CLONE_NEWPID": 0x20000000,
+    "CLONE_NEWNET": 0x40000000,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("call", ["unshare", "clone"])
+def test_namespace_flags_are_denied_by_the_filter(lab: Lab, call: str) -> None:
+    nr = str(numbers()[call])
+    path = script(lab, "one.py", ONE)
+    for name, flag in CLONE_NEW.items():
+        args = [nr, hex(flag), "0", "0", "0", "0"]
+        got = json.loads(lab.run([PY, path, *args]).out)
+        assert got == [-1, EPERM], (name, got)
+        marked = json.loads(raw_run(lab, [PY, path, *args], marked_program()).stdout)
+        assert marked == [-1, MARK], (name, marked)  # the filter answered, not the kernel
+
+
+def test_unshare_without_namespace_flags_still_works(lab: Lab) -> None:
+    path = script(lab, "one.py", ONE)
+    got = json.loads(lab.run([PY, path, str(numbers()["unshare"]), "0x400"]).out)  # CLONE_FILES
+    assert got == [0, 0]
+
+
+def test_personality_allows_the_safe_values_only(lab: Lab) -> None:
+    nr = str(numbers()["personality"])
+    path = script(lab, "one.py", ONE)
+    assert json.loads(lab.run([PY, path, nr, "0xffffffff"]).out)[1] == 0  # the query
+    assert json.loads(lab.run([PY, path, nr, "0"]).out)[1] == 0
+    assert json.loads(lab.run([PY, path, nr, "0x0400000"]).out) == [-1, EPERM]  # READ_IMPLIES_EXEC
+    control = json.loads(raw_run(lab, [PY, path, nr, "0x0400000"], None).stdout)
+    assert control[1] == 0, control  # the kernel would have allowed it: the filter denied
+
+
+# -- inheritance and the state of the process ----------------------------------------------------------
+
+STATE = r"""
+import ctypes, json, os, subprocess, sys, threading
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+NR = int(sys.argv[1])
+
+def uring():
+    ctypes.set_errno(0)
+    r = libc.syscall(ctypes.c_long(NR), ctypes.c_ulong(8), ctypes.c_ulong(0))
+    return [r, ctypes.get_errno()]
+
+def status():
+    keys = ("NoNewPrivs", "Seccomp", "Seccomp_filters")
+    got = {}
+    for line in open("/proc/self/status"):
+        k, _, v = line.partition(":")
+        if k in keys:
+            got[k] = v.strip()
+    return got
+
+out = {"main": uring(), "status": status()}
+box = []
+t = threading.Thread(target=lambda: box.append(uring()))
+t.start(); t.join()
+out["thread"] = box[0]
+pid = os.fork()
+if pid == 0:
+    r = uring()
+    os.write(1, (json.dumps(["fork", r]) + "\n").encode())
+    os._exit(0)
+os.waitpid(pid, 0)
+child = subprocess.run([sys.executable, "-c", "import sys,json;sys.path.insert(0,%r);" % os.path.dirname(os.path.abspath(__file__)) + "import ctypes;libc=ctypes.CDLL(None,use_errno=True);libc.syscall.restype=ctypes.c_long;r=libc.syscall(ctypes.c_long(%d),ctypes.c_ulong(8),ctypes.c_ulong(0));print(json.dumps(['exec',[r,ctypes.get_errno()]]))" % NR], capture_output=True, text=True)
+out["exec"] = child.stdout.strip()
+print(json.dumps(out))
+"""
+
+
+def test_the_filter_is_in_force_and_inherited_by_threads_forks_and_execs(lab: Lab) -> None:
+    path = script(lab, "state.py", STATE)
+    result = lab.run([PY, path, str(numbers()["io_uring_setup"])])
+    assert result.doc["status"] == "ok", result.text
+    lines = result.out.strip().splitlines()
+    assert json.loads(lines[0]) == ["fork", [-1, EPERM]]
+    doc = json.loads(lines[-1])
+    assert doc["main"] == [-1, EPERM] and doc["thread"] == [-1, EPERM]
+    assert json.loads(doc["exec"]) == ["exec", [-1, EPERM]]
+    assert doc["status"]["Seccomp"] == "2"  # filter mode
+    assert doc["status"]["NoNewPrivs"] == "1"  # so no setuid program can drop the filter
+    assert int(doc["status"].get("Seccomp_filters", "1")) >= 1
+
+
+ADD_FILTER = r"""
+import ctypes, json, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+libc.prctl.restype = ctypes.c_int
+NR = int(sys.argv[1])
+allow_all = struct.pack("<HBBI", 0x06, 0, 0, 0x7FFF0000)  # BPF_RET | ALLOW
+buf = ctypes.create_string_buffer(allow_all)
+class Prog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+prog = Prog(1, ctypes.addressof(buf))
+set_ok = libc.prctl(22, 2, ctypes.byref(prog), 0, 0)  # PR_SET_SECCOMP, SECCOMP_MODE_FILTER
+set_errno = ctypes.get_errno()
+ctypes.set_errno(0)
+r = libc.syscall(ctypes.c_long(NR), ctypes.c_ulong(8), ctypes.c_ulong(0))
+print(json.dumps({"added": set_ok, "added_errno": set_errno, "after": [r, ctypes.get_errno()]}))
+"""
+
+
+def test_the_command_can_add_a_filter_but_cannot_remove_ours(lab: Lab) -> None:
+    path = script(lab, "add.py", ADD_FILTER)
+    result = lab.run([PY, path, str(numbers()["io_uring_setup"])])
+    doc = json.loads(result.out.strip().splitlines()[-1])
+    assert doc["added"] == 0, doc  # allowed: filters only stack
+    assert doc["after"] == [-1, EPERM], doc  # the allow-all filter did not lift ours
+
+
+def test_the_filter_descriptor_does_not_reach_the_command(lab: Lab) -> None:
+    result = lab.run([PY, "-c", "import os; print(sorted(set(os.listdir('/proc/self/fd'))))"])
+    shown = eval(result.out.strip())  # noqa: S307 - our own list of digit strings
+    assert set(shown) <= {"0", "1", "2", "3"}, shown  # 3 is the listing's own descriptor
+
+
+# -- the foreign ABIs ---------------------------------------------------------------------------------
+
+
+def test_the_x32_abi_and_i386_compat_kill_the_process(lab: Lab, tmp_path: Path) -> None:
+    if seccomp.arch_of() != "x86_64":
+        pytest.skip("x86_64 only")
+    x32 = script(
+        lab,
+        "x32.py",
+        """
+        import ctypes, subprocess, sys
+        code = ("import ctypes;l=ctypes.CDLL(None,use_errno=True);l.syscall.restype=ctypes.c_long;"
+                "print('survived',l.syscall(ctypes.c_long(0x40000000|39)),ctypes.get_errno())")
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        print("returncode", done.returncode, repr(done.stdout.strip()))
+        """,
+    )
+    result = lab.run([PY, x32])
+    assert "returncode -31" in result.out and "survived" not in result.out, result.out  # SIGSYS
+    control = raw_run(lab, [PY, x32], None)
+    assert "returncode -31" not in control.stdout, control.stdout  # the kernel alone does not kill
+
+
+def test_a_32_bit_system_call_kills_the_process(lab: Lab) -> None:
+    if seccomp.arch_of() != "x86_64" or shutil.which("gcc") is None:
+        pytest.skip("needs x86_64 and gcc")
+    src = lab.outside / "int80.c"
+    src.write_text('int main(void){ long r; __asm__ volatile("int $0x80":"=a"(r):"a"(20)); return 0; }\n')
+    exe = lab.work / "int80"
+    built = subprocess.run(  # noqa: S603
+        ["/usr/bin/gcc", "-O0", "-o", str(exe), str(src)], capture_output=True, text=True, check=False, timeout=60,
+    )  # fmt: skip
+    if built.returncode != 0:
+        pytest.skip("gcc could not build the probe")
+    result = lab.run([str(exe)])
+    assert result.doc["exit_code"] == 128 + 31, (result.doc, result.out)  # SIGSYS
+    control = raw_run(lab, [str(exe)], None)
+    assert control.returncode == 0, control.returncode  # without the filter the call is made
+
+
+# -- ordinary workloads still run ----------------------------------------------------------------------
+
+WORKLOAD = r"""
+import json, mmap, os, select, socket, subprocess, sys, threading, time
+ok = {}
+# threads and a lock contended through futexes
+total = [0]; lock = threading.Lock()
+def work():
+    for _ in range(2000):
+        with lock:
+            total[0] += 1
+ts = [threading.Thread(target=work) for _ in range(8)]
+[t.start() for t in ts]; [t.join() for t in ts]
+ok["threads"] = total[0] == 16000
+# fork and exec
+pid = os.fork()
+if pid == 0:
+    os._exit(7)
+ok["fork"] = os.waitpid(pid, 0)[1] >> 8 == 7
+ok["exec"] = subprocess.run(["/bin/echo", "hi"], capture_output=True, text=True).stdout == "hi\n"
+ok["posix_spawn"] = os.waitpid(os.posix_spawn("/bin/true", ["true"], {}), 0)[1] == 0
+# memory
+m = mmap.mmap(-1, 1 << 20); m[0:4] = b"abcd"; ok["mmap"] = m[0:4] == b"abcd"; m.close()
+ok["getrandom"] = len(os.urandom(64)) == 64 and len(os.getrandom(16)) == 16
+ok["memfd"] = os.memfd_create("x") > 2
+# sockets inside the (loopback only) network namespace
+a, b = socket.socketpair(); a.send(b"x"); ok["socketpair"] = b.recv(1) == b"x"
+srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
+cli = socket.create_connection(srv.getsockname(), timeout=5); conn, _ = srv.accept()
+cli.send(b"ping"); ok["tcp_loopback"] = conn.recv(4) == b"ping"
+ep = select.epoll(); ep.register(conn.fileno(), select.EPOLLIN); cli.send(b"z")
+ok["epoll"] = bool(ep.poll(2))
+u = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); ok["af_unix"] = u is not None
+try:
+    socket.create_connection(("192.0.2.1", 9), timeout=2); ok["no_outside_network"] = False
+except OSError:
+    ok["no_outside_network"] = True
+# signals and timers
+import signal
+got = []
+signal.signal(signal.SIGUSR1, lambda *a: got.append(1)); os.kill(os.getpid(), signal.SIGUSR1)
+ok["signal"] = got == [1]
+print(json.dumps(ok))
+"""
+
+
+def test_a_python_workload_with_threads_forks_sockets_and_mmap_runs(lab: Lab) -> None:
+    path = script(lab, "workload.py", WORKLOAD)
+    result = lab.run([PY, path])
+    assert result.doc["status"] == "ok", (result.text, result.out)
+    ok = json.loads(result.out.strip().splitlines()[-1])
+    assert ok and all(ok.values()), ok
+
+
+def test_git_runs_in_the_sandbox(lab: Lab) -> None:
+    if shutil.which("git") is None or not os.path.exists("/usr/bin/git"):
+        pytest.skip("no /usr/bin/git on this host")
+    result = lab.sh(
+        "set -e; cd \"$HOME\"; git init -q repo; cd repo; echo hello > f; git add f; "
+        "git -c user.name=t -c user.email=t@example.invalid commit -q -m first; "
+        "git log --oneline | wc -l; git status --short | wc -l; git gc -q; echo done"
+    )
+    assert result.doc["status"] == "ok", (result.text, result.out)
+    assert result.out.split() == ["1", "0", "done"], result.out
+
+
+MAKEFILE = """
+all: prog
+\t./prog
+
+prog: prog.c
+\tgcc -O1 -pthread -o prog prog.c
+"""
+
+PROG_C = r"""
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static void *run(void *p) { *(int *)p = 41; return NULL; }
+int main(void) {
+    int v = 0; pthread_t t;
+    pthread_create(&t, NULL, run, &v); pthread_join(t, NULL);
+    char *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    m[0] = 1; void *big = malloc(1 << 24); free(big);
+    pid_t pid = fork(); if (pid == 0) _exit(3);
+    int st; waitpid(pid, &st, 0);
+    printf("c-ok %d %d %d\n", v + m[0], WEXITSTATUS(st), getpid() > 0);
+    return 0;
+}
+"""
+
+
+def test_make_and_gcc_build_and_run_a_threaded_program(lab: Lab) -> None:
+    if not (os.path.exists("/usr/bin/make") and os.path.exists("/usr/bin/gcc")):
+        pytest.skip("needs /usr/bin/make and /usr/bin/gcc")
+    (lab.work / "Makefile").write_text(MAKEFILE)
+    (lab.work / "prog.c").write_text(PROG_C)
+    result = lab.run(["/usr/bin/make", "-j2"])
+    assert result.doc["status"] == "ok", (result.text, result.out)
+    assert "c-ok 42 3 1" in result.out, result.out
+
+
+def _pytest_packages() -> list[Path] | None:
+    """The host's pure-Python pytest stack for the sandbox's python3, copied into the throwaway
+    (the sandbox cannot see the user's site-packages; what lives under /usr it sees itself)."""
+    code = (
+        "import importlib, sys\n"
+        "for n in ('pytest','_pytest','pluggy','iniconfig','packaging','exceptiongroup','tomli','typing_extensions','py'):\n"
+        "    try: print(importlib.import_module(n).__file__)\n"
+        "    except Exception: pass\n"
+    )
+    probe = subprocess.run(  # noqa: S603
+        [PY, "-c", code], capture_output=True, text=True, check=False, timeout=30, cwd="/",
+        env={"PATH": "/usr/bin:/bin", "HOME": pwd.getpwuid(os.getuid()).pw_dir},  # the user site
+    )
+    files = [Path(line) for line in probe.stdout.split() if line]
+    if probe.returncode != 0 or not any(f.parent.name == "pytest" for f in files):
+        return None
+    out: list[Path] = []
+    for f in files:
+        if str(f).startswith("/usr/"):
+            continue
+        out.append(f.parent if f.name == "__init__.py" else f)
+    return out
+
+
+def test_a_pytest_run_of_a_small_project_passes(lab: Lab) -> None:
+    pkgs = _pytest_packages()
+    if pkgs is None:
+        pytest.skip("this host's /usr/bin/python3 has no pytest to copy")
+    vendor = lab.work / "vendor"
+    vendor.mkdir()
+    for p in pkgs:
+        if p.is_dir():
+            shutil.copytree(p, vendor / p.name, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(p, vendor / p.name)
+    (lab.work / "test_small.py").write_text(
+        textwrap.dedent(
+            """
+            import os, subprocess, threading
+
+            def test_add():
+                assert 1 + 1 == 2
+
+            def test_threads_and_subprocess(tmp_path):
+                box = []
+                t = threading.Thread(target=lambda: box.append(1)); t.start(); t.join()
+                assert box == [1]
+                out = subprocess.run(["/bin/echo", "x"], capture_output=True, text=True).stdout
+                assert out == "x\\n"
+                (tmp_path / "f").write_text("data")
+                assert (tmp_path / "f").read_text() == "data"
+
+            def test_environment():
+                assert os.environ["HOME"] == "/home/sandbox"
+            """
+        )
+    )
+    code = (
+        "import sys; sys.path.insert(0, 'vendor'); import pytest; "
+        "sys.exit(pytest.main(['-q', '-p', 'no:cacheprovider', 'test_small.py']))"
+    )
+    result = lab.run([PY, "-c", code])
+    assert result.doc["exit_code"] == 0, (result.out, result.text)
+    assert "3 passed" in result.out, result.out
+
+
+# -- fail closed -------------------------------------------------------------------------------------
+
+
+def test_an_unsupported_machine_never_starts_a_sandbox(lab: Lab) -> None:
+    from review_run.sandbox import SandboxSkip
+
+    cfg = {"command": ["/usr/bin/true"], "sandbox": "required"}
+    with pytest.raises(SandboxSkip) as info:
+        with sandbox.prepare(
+            cfg, str(lab.work), probe_fn=lambda: sandbox.probe(machine="riscv64"), host_env={}
+        ):
+            raise AssertionError("a plan for a machine without a filter must not exist")
+    assert info.value.reason == "sandbox_unsupported"
+    lowered = sandbox.decide("preferred", lambda: sandbox.probe(machine="riscv64"))
+    assert lowered.sandboxed is False and lowered.lowered is True
+
+
+@pytest.mark.parametrize("size", [0, 4, 7, 9])
+def test_bwrap_refuses_a_malformed_filter_and_the_command_does_not_run(lab: Lab, size: int) -> None:
+    marker = lab.work / "ran"
+    done = raw_run(lab, ["/bin/sh", "-c", f"echo ran > {marker}"], seccomp.build()[:size])
+    assert done.returncode != 0
+    assert not marker.exists(), "the command ran although its filter could not be loaded"
+
+
+def test_the_trial_run_of_the_probe_loads_the_real_filter(lab: Lab) -> None:
+    assert sandbox.probe().state == "ok"
+    assert sandbox.probe(machine="riscv64").state == "unsupported"
+
+
+def test_this_host_reports_its_architecture(lab: Lab) -> None:
+    assert seccomp.arch_of() is not None, f"no seccomp table for {os.uname().machine}"
+    assert sys.platform.startswith("linux") and ctypes.sizeof(ctypes.c_long) == 8
