@@ -24,12 +24,25 @@ from tests.run_helpers import routed, world  # noqa: F401  (fixtures)
 # The real sandbox lookup, before the autouse fixture below filters it (for the lookup's tests).
 REAL_WHICH = sandbox._which  # pyright: ignore[reportPrivateUsage]
 
+
+def _short_temp_root() -> None:
+    """macOS's per-user temp directory (/var/folders/xx/.../T, 100+ characters once resolved) makes
+    every test path long enough to cross limits that Linux's /tmp never reaches: the 200-character
+    human error line (the fix command names the plugin path only if it fits) and the 104-byte
+    AF_UNIX path. Linux tests live in /tmp; give macOS a short root too. A BSD directory hands
+    its group to what is created in it, and /tmp's group is not the user's, so the root gets the
+    user's own group (the config tests rely on a file's group being the effective one)."""
+    root = Path(f"/tmp/rrt-{os.getuid()}")  # noqa: S108
+    try:
+        root.mkdir(mode=0o700, exist_ok=True)
+        os.chown(root, -1, os.getegid())
+        os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", str(root))
+    except OSError:
+        pass  # keep the default temp directory
+
+
 if sys.platform == "darwin":
-    # macOS's per-user temp directory (/var/folders/xx/.../T, 100+ characters once resolved) makes
-    # every test path long enough to cross limits that Linux's /tmp never reaches: the 200-character
-    # human error line (the fix command names the plugin path only if it fits) and the 104-byte
-    # AF_UNIX path. Linux tests live in /tmp; give macOS the same short root.
-    os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", "/tmp")  # noqa: S108
+    _short_temp_root()
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
 

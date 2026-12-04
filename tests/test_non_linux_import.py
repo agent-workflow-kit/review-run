@@ -16,7 +16,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import pytest
 
@@ -261,23 +261,32 @@ def locked(tmp_path: Path) -> Iterator[tuple[int, Path, os.stat_result]]:
         os.close(fd)
 
 
-def test_prune_chmods_through_fchmod_on_macos(
+def _by_name_chmod(
+    monkeypatch: pytest.MonkeyPatch, calls: list[tuple[str, int | None, bool]]
+) -> None:
+    """Linux cannot ``chmod`` with ``follow_symlinks=False``: record the call, then chmod by name
+    below the descriptor (the real macOS call is in ``..._on_a_real_mac``)."""
+    real_chmod = os.chmod
+
+    def standin(
+        path: str, mode: int, *, dir_fd: int | None = None, follow_symlinks: bool = True
+    ) -> None:
+        calls.append((path, dir_fd, follow_symlinks))
+        real_chmod(path, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(prune.os, "chmod", standin)
+
+
+def test_prune_chmods_by_name_below_the_descriptor_on_macos(
     monkeypatch: pytest.MonkeyPatch, locked: tuple[int, Path, os.stat_result]
 ) -> None:
     fd, victim, info = locked
     on_platform(monkeypatch, prune, "darwin")
-    monkeypatch.setattr(prune, "_DARWIN_O_EVTONLY", os.O_RDONLY)  # the flag does not exist here
-    real_chmod = os.chmod
-    paths: list[object] = []
-
-    def spy(path: object, mode: int, **kw: Any) -> None:
-        paths.append(path)
-        real_chmod(path, mode, **kw)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(prune.os, "chmod", spy)
+    calls: list[tuple[str, int | None, bool]] = []
+    _by_name_chmod(monkeypatch, calls)
     prune._chmod_directory(fd, "victim", info)  # noqa: SLF001
     assert victim.stat().st_mode & 0o777 == 0o700
-    assert paths == []  # never a path-based chmod, never /proc
+    assert calls == [("victim", fd, False)]  # relative to the descriptor, never following a link
 
 
 def test_prune_on_macos_refuses_an_entry_that_is_not_the_one_seen(
@@ -285,12 +294,14 @@ def test_prune_on_macos_refuses_an_entry_that_is_not_the_one_seen(
 ) -> None:
     fd, victim, info = locked
     on_platform(monkeypatch, prune, "darwin")
-    monkeypatch.setattr(prune, "_DARWIN_O_EVTONLY", os.O_RDONLY)
+    calls: list[tuple[str, int | None, bool]] = []
+    _by_name_chmod(monkeypatch, calls)
     stale = SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino + 1)
     with pytest.raises(prune.RemoveError) as err:
         prune._chmod_directory(fd, "victim", stale)  # type: ignore[arg-type]  # noqa: SLF001
     assert err.value.code == "unsafe_path"
     assert victim.stat().st_mode & 0o777 == 0o500
+    assert calls == []  # refused before any chmod
 
 
 def test_prune_on_macos_never_follows_a_link(
@@ -303,11 +314,14 @@ def test_prune_on_macos_never_follows_a_link(
     elsewhere.mkdir(mode=0o500)
     victim.symlink_to(elsewhere, target_is_directory=True)
     on_platform(monkeypatch, prune, "darwin")
-    monkeypatch.setattr(prune, "_DARWIN_O_EVTONLY", os.O_RDONLY)
+    calls: list[tuple[str, int | None, bool]] = []
+    _by_name_chmod(monkeypatch, calls)
     try:
-        with pytest.raises(OSError):
+        with pytest.raises(prune.RemoveError) as err:
             prune._chmod_directory(fd, "victim", info)  # noqa: SLF001
+        assert err.value.code == "unsafe_path"
         assert elsewhere.stat().st_mode & 0o777 == 0o500
+        assert calls == []
     finally:
         elsewhere.chmod(0o700)
 
@@ -331,43 +345,36 @@ def test_open_ro_binds_refuses_cleanly_off_linux(
         sandbox.open_ro_binds([str(tmp_path)])
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="the stand-ins are Linux's O_PATH and /proc")
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores modes")
 def test_prune_removes_a_mode_000_run_dir_through_the_macos_branch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """End to end through ``remove_run_dir`` on a simulated Mac. The stand-ins are Linux
-    equivalents of the two macOS calls: ``O_PATH`` for ``O_EVTONLY`` (both open a directory the
-    user cannot read) and ``chmod`` through ``/proc/self/fd`` for ``fchmod`` (same inode, same
-    mode). The real ``O_EVTONLY`` open and ``fchmod`` stay unverified until a Mac runs them."""
+    """End to end through ``remove_run_dir`` on a simulated Mac. The stand-in is the by-name
+    ``chmod`` (Linux cannot do ``follow_symlinks=False``); the real call stays in
+    ``test_prune_removes_a_mode_000_run_dir_on_a_real_mac``."""
     runs = tmp_path / "state" / "runs"
     run = runs / "rr-abcdefgh"
     (run / "inputs").mkdir(parents=True, mode=0o700)
     (run / "inputs" / "f").write_text("x")
     run.chmod(0o000)
     on_platform(monkeypatch, prune, "darwin")
-    monkeypatch.setattr(prune, "_DARWIN_O_EVTONLY", os.O_PATH)
-
-    calls: list[int] = []
-
-    def fchmod_standin(fd: int, mode: int) -> None:
-        calls.append(fd)
-        os.chmod(f"/proc/self/fd/{fd}", mode)
-
-    monkeypatch.setattr(prune.os, "fchmod", fchmod_standin, raising=False)
+    calls: list[tuple[str, int | None, bool]] = []
+    _by_name_chmod(monkeypatch, calls)
     try:
         assert prune.remove_run_dir(tmp_path / "state", "rr-abcdefgh") is True
     finally:
         if run.exists():
             run.chmod(0o700)
     assert not run.exists()
-    assert len(calls) == 1  # the macOS branch ran
+    assert [c[0] for c in calls] == ["rr-abcdefgh"]  # the macOS branch ran
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="uses the real macOS O_EVTONLY and fchmod")
+@pytest.mark.skipif(
+    sys.platform != "darwin", reason="uses the real macOS chmod of a mode-000 directory"
+)
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores modes")
 def test_prune_removes_a_mode_000_run_dir_on_a_real_mac(tmp_path: Path) -> None:
-    """The unsimulated macOS branch (issue #44): the real ``O_EVTONLY`` open and ``fchmod`` of a
+    """The unsimulated macOS branch (issue #44): the real by-name ``chmod`` of a
     run directory with mode 000 and a file inside."""
     runs = tmp_path / "state" / "runs"
     run = runs / "rr-abcdefgh"

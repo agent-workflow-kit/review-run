@@ -21,6 +21,9 @@ _SUPERVISOR = "issue #156: the macOS supervisor neither ends nor reports leftove
 MACOS_SUPERVISOR_156: Final = (
     "tests/test_codeexec.py::test_a_timeout_ends_a_sigterm_ignoring_setsid_grandchild",
     "tests/test_codeexec.py::test_descendants_that_cannot_be_ended_are_reported_not_hidden",
+    "tests/test_codeexec.py::test_a_process_left_behind_by_a_normal_exit_is_ended",
+    "tests/test_codeexec.py::test_a_killed_supervisor_takes_the_command_with_it_and_is_reported_lost",
+    "tests/test_codeexec.py::test_a_killed_runner_takes_the_supervisor_and_the_command_with_it",
 )
 
 NEEDS_THE_BWRAP_SANDBOX: Final = (
