@@ -96,7 +96,14 @@ def test_other_boot_session_means_dead(mac: FakeGateway) -> None:
 
 @pytest.mark.parametrize(
     "garbage",
-    ["", "\n", "not a date\n", "Thu Dec 32 10:11:12 2026\n", "Thu Dec  3 25:11:12 2026\n", "x" * 500],
+    [
+        "",
+        "\n",
+        "not a date\n",
+        "Thu Dec 32 10:11:12 2026\n",
+        "Thu Dec  3 25:11:12 2026\n",
+        "x" * 500,
+    ],
 )
 def test_unparseable_ps_output_is_inconclusive_not_dead(mac: FakeGateway, garbage: str) -> None:
     mac.script(PS, _done(garbage))
