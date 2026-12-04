@@ -75,6 +75,9 @@ def old(days: int = 30) -> str:
 def sleeper() -> tuple[subprocess.Popen[bytes], procid.ProcIdentity]:
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     ident = procid.identity_of(proc.pid)
+    if ident is None:  # a failing assert must not leak the child
+        proc.kill()
+        proc.wait()
     assert ident is not None
     return proc, ident
 
