@@ -92,8 +92,31 @@ def violations(source: str) -> list[str]:
     return sorted(set(found))
 
 
+#: Programs the gateway starts as scripts (never imported by the tool): like the supervisor program
+#: embedded in ``gateway.py``, they are part of the gateway and may spawn.
+GATEWAY_PROGRAMS = {"supervisor_darwin.py"}
+
+
 def modules() -> list[Path]:
-    return sorted(p for p in SRC.rglob("*.py") if p.name != "gateway.py" or p.parent != SRC)
+    return sorted(
+        p
+        for p in SRC.rglob("*.py")
+        if (p.name != "gateway.py" or p.parent != SRC)
+        and (p.name not in GATEWAY_PROGRAMS or p.parent != SRC)
+    )
+
+
+def test_a_gateway_program_is_never_imported_by_the_tool() -> None:
+    importers = [
+        p.name
+        for p in SRC.rglob("*.py")
+        if p.name not in GATEWAY_PROGRAMS
+        and any(
+            name.removesuffix(".py") in p.read_text(encoding="utf-8") for name in GATEWAY_PROGRAMS
+        )
+        and "import supervisor_darwin" in p.read_text(encoding="utf-8")
+    ]
+    assert importers == []
 
 
 def test_the_scan_sees_the_source_tree() -> None:
