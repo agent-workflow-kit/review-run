@@ -86,6 +86,8 @@ jobs:
           exit "$fail"
 
       - name: Model-free subset (process identity, paths, file modes, store, cron, CLI)
+        # Runs even when the smoke step failed, so one run gives all the evidence.
+        if: ${{ !cancelled() }}
         run: |
           set -uo pipefail
           uv run pytest -p no:cacheprovider -q --junitxml="$RUNNER_TEMP/subset.xml" \
@@ -95,6 +97,7 @@ jobs:
 
       - name: Full unit suite (informational)
         # Everything model-free, to learn what else breaks on macOS; does not gate the job.
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: uv run pytest -p no:cacheprovider -q --junitxml="$RUNNER_TEMP/full.xml"
 

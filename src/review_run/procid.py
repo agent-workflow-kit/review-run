@@ -18,7 +18,6 @@ import calendar
 import os
 import re
 import sys
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,9 +29,17 @@ _PLATFORM = sys.platform
 _PS = "/bin/ps"
 _SYSCTL = "/usr/sbin/sysctl"
 _MAC_ENV = {"PATH": "/bin:/usr/bin:/usr/sbin", "TZ": "UTC", "LC_ALL": "C"}
-_MAC_TIMEOUT = 5.0
+# Two calls (sysctl, ps) can run inside a store write transaction: keep the worst case under
+# store.BUSY_TIMEOUT_MS (5000 ms).
+_MAC_TIMEOUT = 2.0
 _BOOT_SESSION = re.compile(r"[0-9A-Za-z-]{8,64}")
-_LSTART_FORMAT = "%a %b %d %H:%M:%S %Y"
+_LSTART = re.compile(
+    r"(?P<wd>[A-Z][a-z]{2}) (?P<mon>[A-Z][a-z]{2}) (?P<day>[0-9]{1,2}) "
+    r"(?P<h>[0-9]{2}):(?P<mi>[0-9]{2}):(?P<s>[0-9]{2}) (?P<y>[0-9]{4})"
+)
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_PLACEHOLDER_START = "unknown:0"
 _START_FIELD = 19  # field 22 of /proc/<pid>/stat, counted from the field after the command name
 
 
@@ -91,12 +98,21 @@ def _mac_boot_id() -> str | None:
 
 
 def parse_lstart(text: str) -> str | None:
-    """UTC epoch seconds (digits) of a ``ps -o lstart=`` line read under ``TZ=UTC``."""
-    try:
-        parsed = time.strptime(" ".join(text.split()), _LSTART_FORMAT)
-    except ValueError:
+    """UTC epoch seconds (digits) of a ``ps -o lstart=`` line read under ``TZ=UTC``.
+
+    Parsed with fixed English tables, never ``strptime``: ``%a``/``%b`` follow the process
+    ``LC_TIME``, which the TUI sets from the environment."""
+    m = _LSTART.fullmatch(" ".join(text.split()))
+    if m is None or m["wd"] not in _WEEKDAYS or m["mon"] not in _MONTHS:
         return None
-    return str(calendar.timegm(parsed))
+    year, day, hour, minute, sec = (int(m[k]) for k in ("y", "day", "h", "mi", "s"))
+    month = _MONTHS.index(m["mon"]) + 1
+    if not (
+        1 <= day <= calendar.monthrange(year, month)[1] and hour < 24 and minute < 60 and sec < 61
+    ):
+        return None
+    epoch = calendar.timegm((year, month, day, hour, minute, sec))
+    return str(epoch) if epoch >= 0 else None
 
 
 _GONE = "gone"
@@ -139,13 +155,16 @@ def identity_of(pid: int) -> ProcIdentity | None:
 def current() -> ProcIdentity:
     """This process's identity. Without a source it is a never-matching placeholder start."""
     ident = identity_of(os.getpid())
-    return ident if ident is not None else ProcIdentity(os.getpid(), "unknown:0")
+    return ident if ident is not None else ProcIdentity(os.getpid(), _PLACEHOLDER_START)
 
 
 def check(ident: ProcIdentity) -> bool | None:
     """True: that exact process is alive. False: it is gone (or the PID was reused, or a reboot
     happened). None: cannot tell (no /proc and no working ps), so callers must not treat it as
-    dead."""
+    dead. A placeholder identity (``current()`` without a source) is also None: it never matched
+    anything, so it says nothing about the holder."""
+    if ident.start == _PLACEHOLDER_START:
+        return None
     if _use_ps():
         boot = _mac_boot_id()
         if boot is None:

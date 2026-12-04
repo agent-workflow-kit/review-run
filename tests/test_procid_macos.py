@@ -17,7 +17,8 @@ import pytest
 from review_run import procid
 from review_run.gateway import CallTimeout, CompletedRun, ToolMissing
 from review_run.procid import ProcIdentity, check, current, identity_of
-from tests.fake_gateway import FakeGateway
+from review_run.store import BUSY_TIMEOUT_MS
+from tests.fake_gateway import Call, FakeGateway
 
 BOOT = "5A3E1C0E-1111-4222-8333-444455556666"
 # 2026-12-03 10:11:12 UTC
@@ -64,10 +65,41 @@ def test_ps_and_sysctl_are_absolute_with_a_fixed_environment(mac: FakeGateway) -
 def test_lstart_is_read_as_utc_whatever_the_process_timezone(
     mac: FakeGateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    """The fake ps prints the same instant in the TZ of the call env, as the real ps does: the
+    result is the UTC epoch only if the call pins ``TZ=UTC`` (and the parse adds no offset)."""
+    monkeypatch.setenv("TZ", "America/Los_Angeles")  # the process zone must not leak in
+    offsets = {"UTC": 0, "America/Los_Angeles": -8 * 3600}
+
+    def ps(call: Call) -> CompletedRun:
+        assert call.env is not None
+        shifted = int(EPOCH) + offsets[call.env["TZ"]]
+        text = time.strftime("%a %b %e %H:%M:%S %Y", time.gmtime(shifted))
+        return _done(text + "\n")
+
+    mac.script(PS, ps)
+    ident = identity_of(7)
+    assert ident is not None and ident.start.endswith(f":{EPOCH}")
+    ps_calls = [c for c in mac.calls if c.argv[0] == PS]
+    assert ps_calls and all(c.env is not None and c.env["TZ"] == "UTC" for c in ps_calls)
+
+
+def test_lstart_parsing_does_not_depend_on_the_process_locale(
+    mac: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: object, **_k: object) -> None:
+        raise ValueError("locale dependent strptime used")
+
+    monkeypatch.setattr(time, "strptime", boom)
     mac.script(PS, _done(LSTART + "\n"))
     ident = identity_of(7)
     assert ident is not None and ident.start.endswith(f":{EPOCH}")
+
+
+def test_the_macos_subprocess_timeouts_fit_inside_the_store_busy_timeout(mac: FakeGateway) -> None:
+    mac.script(PS, _done(LSTART + "\n"))
+    check(ProcIdentity(5, f"{BOOT}:{EPOCH}"))
+    assert len(mac.calls) == 2
+    assert sum(c.timeout for c in mac.calls) < BUSY_TIMEOUT_MS / 1000
 
 
 def test_single_digit_day_and_padding_are_normalized(mac: FakeGateway) -> None:
@@ -161,6 +193,22 @@ def test_current_without_any_source_is_a_never_matching_placeholder(
     assert me.start == "unknown:0"
     assert check(me) is None
     assert fake_gateway.calls == []
+
+
+def test_a_placeholder_identity_is_inconclusive_once_ps_works_again(mac: FakeGateway) -> None:
+    mac.script(PS, _done("", code=2, stderr="ps: transient failure"), _done(LSTART + "\n"))
+    placeholder = current()
+    assert placeholder.start == "unknown:0"
+    # ps works now: the real identity differs from the placeholder, which must not mean dead
+    assert check(placeholder) is None
+
+
+def test_a_placeholder_identity_is_inconclusive_on_linux_style_proc(
+    fake_gateway: FakeGateway,
+) -> None:
+    if not procid._BOOT_ID.exists():  # pyright: ignore[reportPrivateUsage]
+        pytest.skip("needs /proc")
+    assert check(ProcIdentity(os.getpid(), "unknown:0")) is None
 
 
 def test_linux_never_uses_the_gateway(fake_gateway: FakeGateway) -> None:
