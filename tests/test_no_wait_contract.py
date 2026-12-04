@@ -12,7 +12,7 @@ import re
 
 import pytest
 
-from review_run.store import Store, default_state_root
+from review_run.store import Run, Store, default_state_root
 from tests.conftest import validate_against
 from tests.helpers import Result, run_cli
 from tests.run_helpers import PR_URL, World
@@ -32,9 +32,11 @@ def cli(world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFix
     return call
 
 
-def stored(run_id: str):  # type: ignore[no-untyped-def]
+def stored(run_id: str) -> Run:
     with Store.open(default_state_root()) as store:
-        return store.get_run(run_id)
+        run = store.get_run(run_id)
+    assert run is not None
+    return run
 
 
 def run_rows() -> int:
@@ -43,7 +45,7 @@ def run_rows() -> int:
     return len(ids)
 
 
-# -- what is printed ---------------------------------------------------------------------------------
+# -- what is printed --------------------------------------------------------------------------
 
 
 def test_stdout_is_the_run_id_alone_and_exit_0(world: World, cli) -> None:  # type: ignore[no-untyped-def]
@@ -71,7 +73,7 @@ def test_json_stdout_is_the_run_object_of_a_started_session(world: World, cli) -
     )  # stored in the same transaction as the id the caller got
 
 
-# -- the run continues detached; the process finalizes nothing -----------------------------------------
+# -- the run continues detached; the process finalizes nothing --------------------------------
 
 
 def test_the_runner_does_not_wait_or_finalize_and_a_refreshing_show_does(  # type: ignore[no-untyped-def]
@@ -80,7 +82,7 @@ def test_the_runner_does_not_wait_or_finalize_and_a_refreshing_show_does(  # typ
     run_id = cli("--json", "run", PR_URL, "--no-wait").envelope()["run_id"]
     assert world.fb.calls("agent-spawn", "wait") == []  # review-run never waited
     assert world.fb.calls("agent-spawn", "teardown") == []
-    agent = stored(run_id).agent_id
+    agent = stored(run_id).agent_id or ""
     assert world.fb.run("agent-spawn", "wait", agent, "--json").returncode == 0  # the session ends
     assert cli("--json", "show", "--no-refresh", run_id).envelope()["state"] == "running"
     waited = cli("--json", "wait", run_id, "--timeout", "30s")
@@ -90,12 +92,12 @@ def test_the_runner_does_not_wait_or_finalize_and_a_refreshing_show_does(  # typ
 def test_wait_exits_with_the_outcome_of_the_run(world: World, cli) -> None:  # type: ignore[no-untyped-def]
     world.fb.use("agent-spawn", "outcome", outcome="needs-input")
     run_id = cli("--json", "run", PR_URL, "--no-wait").envelope()["run_id"]
-    world.fb.run("agent-spawn", "wait", stored(run_id).agent_id, "--json")
+    world.fb.run("agent-spawn", "wait", stored(run_id).agent_id or "", "--json")
     res = cli("--json", "wait", run_id, "--timeout", "30s")
     assert res.code == 13 and res.envelope()["state"] == "escalated"
 
 
-# -- exit 0 is not the only exit ------------------------------------------------------------------------
+# -- exit 0 is not the only exit --------------------------------------------------------------
 
 
 def test_a_launch_that_fails_is_exit_12_with_the_run_object_not_the_id(world: World, cli) -> None:  # type: ignore[no-untyped-def]
@@ -131,7 +133,7 @@ def test_a_pre_run_veto_and_escalation_are_envelopes_with_no_run(  # type: ignor
     assert "run_id" not in doc and run_rows() == 0
 
 
-# -- finding the run, and duplicates ---------------------------------------------------------------------
+# -- finding the run, and duplicates ----------------------------------------------------------
 
 
 def test_the_run_is_found_by_the_callers_label(world: World, cli) -> None:  # type: ignore[no-untyped-def]
