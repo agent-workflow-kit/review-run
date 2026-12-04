@@ -359,6 +359,48 @@ docs/live-tests.md came from a different harness than the offline runs here, so 
 assumes the same rate under both. All runs are haiku; the rate on other models is not measured
 here.
 
+### #147: `start_line` equal to `line`
+
+Before the change, 5 of the 185 runs of batches A, C, D and E (2.7 percent) ended `failed` with
+`artifact_invalid`, all on `seed-sql-injection`, all with the one error `/findings/0/start_line`
+of kind `schema` (the stored result files have the pointer; the drafts were not kept). The runs
+whose drafts were inspected (A's 2 and the diagnostic batch's 3) had `start_line` equal to `line`
+with a two-line suggestion; the other 3 are inferred from the same pointer and kind, not
+inspected. The case's lost runs were 2 of 5 (A), 0 of 5 (C), 2 of 5 (D), 1 of 10 (E) and, in the
+diagnostic batch, 3 of 10: 8 of 35, about 23 percent of the runs of that case, on the three
+header wordings.
+
+The change is a normalization rule (D-49, `drop_degenerate_range`), not a repair turn:
+`start_line` equal to `line` is dropped, because a suggestion replaces `start_line` through
+`line` whatever its length, so the one-line range and the replacement are the same with or
+without the field. The design, and why a repair resume was not needed, is in D-49.
+
+After (committed rule and header, model `haiku`, Claude Code 2.1.336, agent-spawn 0.38.3,
+claude-session 0.45.4, pr-comment 0.39.1, the same runner and offline fixtures):
+
+| Batch | Cases | Runs | Ended `done` | Rule fired | Cost |
+|---|---|---|---|---|---|
+| repair-turn-1 | `seed-sql-injection` | 30 | 30 | 7 | $0.2152 |
+| repair-turn-2 | the 10 `seed` cases, 3 each | 30 | 30 | 0 | $0.2217 |
+
+In batch 1 the rule fired in 7 of 30 runs (23 percent), each of which would have ended
+`artifact_invalid` without it; 30 of 30 ended `done` and the seeded defect was found with its line
+in 30 of 30 (the header text is the committed one, which the earlier batches did not measure, so
+the 30 of 30 also says that this wording found it every time). The rate at which the model writes
+the pair (7 of 30) matches the earlier loss rate (8 of 35), so the model behavior did not change
+between the measurements; what changed is that the run is no longer lost. Batch 2 shows the
+neighbors unaffected (30 of 30 `done`, the rule never fired, 29 of 30 defects found: one run of
+`seed-secret-in-log` put its finding on a line outside the patch, a different failure that
+the existing `line_outside_patch` check already counts). Spend of this change: $0.4369 of the
+$1.00 cap.
+
+Limits: 30 runs per batch, one model, one case for the failure; the "before" figure comes from
+earlier batches with other header wordings and cannot be compared as a controlled experiment,
+the rule's effect is shown by the 7 runs where it fired (the review is kept, with the rule listed
+in `meta.review_run.normalized`) and by the deterministic tests, not by the rate alone. No other
+`artifact_invalid` occurred in the 185 runs of batches A, C, D and E or in the 60 runs here (a title over 256 characters or a `start_line` above `line`, say, never showed), so no
+repair turn is justified by these data.
+
 ### Paging (`max_file_bytes`)
 
 15 runs, 3 per case, one modified file in many hunks with three seeded defects at 25, 55 and 85
@@ -400,7 +442,7 @@ Development probes $0.1823 (single runs of the harness and fixtures), the 100 sm
 $0.7128 (the per-group costs of the table: 0.0956 + 0.0869 + 0.1090 + 0.0680 + 0.3533, equal to
 3.2682 - 2.5554), the 15 paging runs $2.5554: $3.4505 of the $5.00 limit (the 115 runs alone:
 $3.2682). The #142 re-measurement (batches A to E above) cost $1.4253 more, with its own cap of
-$1.50: 100 + 10 + 65 + 10 + 10 runs.
+$1.50: 100 + 10 + 65 + 10 + 10 runs. The #147 re-measurement cost $0.4369 (60 runs, cap $1.00).
 
 ### Limits of these results
 
