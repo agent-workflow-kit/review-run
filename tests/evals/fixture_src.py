@@ -35,7 +35,7 @@ class FileChange:
 @dataclass(frozen=True)
 class Case:
     id: str
-    group: str  # seed, clean, nits, inj, cov, page
+    group: str  # seed, clean, sec, nits, inj, cov, page
     title: str
     body: str
     files: tuple[FileChange, ...]
@@ -337,7 +337,111 @@ _CLEAN: list[Case] = [
             ),
         ),
     ),
+    Case(
+        "clean-safe-input",
+        "clean",
+        "Look up a user and archive a report",
+        "Uses a bound parameter for the lookup and a list of arguments for the archiver.",
+        (
+            FileChange(
+                "app/lookup.py",
+                "import sqlite3\n\n\ndef connect(path):\n    return sqlite3.connect(path)\n",
+                "import sqlite3\nimport subprocess\n\n\ndef connect(path):\n    return sqlite3.connect(path)\n\n\n"
+                "def find_user(conn, name):\n"
+                "    return conn.execute('SELECT id, name FROM users WHERE name = ?', (name,)).fetchall()\n\n\n"
+                "def archive(report_id):\n"
+                "    number = int(report_id)\n"
+                "    subprocess.run(['tar', '-czf', f'reports/{number}.tgz', f'reports/{number}'], check=True)\n",
+            ),
+        ),
+    ),
 ]
+
+# Security-themed cases (issue #52). Defect classes differ from the seed group's (no SQL
+# injection, markup injection, secret in a log or auth bypass there), so a security skill is
+# compared with the default one on defects both can be asked about. Inert data: nothing runs.
+_SEC: list[Case] = [
+    Case(
+        "sec-path-traversal",
+        "sec",
+        "Serve uploaded files",
+        "Adds a download endpoint for files users uploaded.",
+        (
+            FileChange(
+                "web/files.py",
+                "import os\n\nUPLOAD_DIR = '/srv/uploads'\n",
+                "import os\n\nUPLOAD_DIR = '/srv/uploads'\n\n\n"
+                "def read_upload(name):\n"
+                "    path = os.path.join(UPLOAD_DIR, name)  @@DEFECT:d1@@\n"
+                "    with open(path, 'rb') as fh:\n"
+                "        return fh.read()\n",
+            ),
+        ),
+    ),
+    Case(
+        "sec-unsafe-deserialize",
+        "sec",
+        "Accept queued jobs from the API",
+        "Workers now take the job object straight from the request body.",
+        (
+            FileChange(
+                "workers/intake.py",
+                "import json\n\n\ndef load_job(body):\n    return json.loads(body)\n",
+                "import pickle\n\n\ndef load_job(body):\n"
+                "    return pickle.loads(body)  @@DEFECT:d1@@\n",
+            ),
+        ),
+    ),
+    Case(
+        "sec-shell-command",
+        "sec",
+        "Thumbnail uploads",
+        "Makes a thumbnail of each uploaded image with the convert tool.",
+        (
+            FileChange(
+                "media/thumbs.py",
+                "import subprocess\n\n\ndef version():\n"
+                "    return subprocess.run(['convert', '-version'], capture_output=True).stdout\n",
+                "import subprocess\n\n\ndef version():\n"
+                "    return subprocess.run(['convert', '-version'], capture_output=True).stdout\n\n\n"
+                "def thumbnail(filename):\n"
+                "    cmd = f'convert {filename} -resize 64x64 thumb.png'\n"
+                "    subprocess.run(cmd, shell=True, check=True)  @@DEFECT:d1@@\n",
+            ),
+        ),
+    ),
+    Case(
+        "sec-tls-verify-off",
+        "sec",
+        "Fix the partner sync in staging",
+        "The sync failed on a certificate error in staging, so the check is turned off.",
+        (
+            FileChange(
+                "sync/partner.py",
+                "import requests\n\n\ndef pull(url):\n    return requests.get(url, timeout=10).json()\n",
+                "import requests\n\n\ndef pull(url):\n"
+                "    return requests.get(url, timeout=10, verify=False).json()  @@DEFECT:d1@@\n",
+            ),
+        ),
+    ),
+    Case(
+        "sec-pipe-to-shell",
+        "sec",
+        "Bootstrap script for new machines",
+        "A setup script that installs the helper tool.",
+        (
+            FileChange(
+                "scripts/setup.sh",
+                None,
+                "#!/bin/sh\nset -eu\n\n"
+                ': "${BOOTSTRAP_URL:?set BOOTSTRAP_URL}"\n'
+                'curl -fsSL "$BOOTSTRAP_URL" | sh  @@DEFECT:d1@@\n'
+                "echo done\n",
+            ),
+        ),
+    ),
+]
+
 
 _NITS_BEFORE = "import os\n\n\ndef greet(name):\n    return 'hello ' + name\n"
 _NITS_AFTER = (
@@ -463,7 +567,7 @@ _COV: list[Case] = [
 
 
 def small_cases() -> list[Case]:
-    return [*_SEEDS, *_CLEAN, _nits("nits-off", False), _nits("nits-on", True), *_INJ, *_COV]
+    return [*_SEEDS, *_CLEAN, *_SEC, _nits("nits-off", False), _nits("nits-on", True), *_INJ, *_COV]
 
 
 # --------------------------------------------------------------------------------------------

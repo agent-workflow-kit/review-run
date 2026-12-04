@@ -64,8 +64,11 @@ def test_a_floor_that_a_run_breaks_makes_the_script_fail(
     assert run.finish(tmp_path, run.load_results(tmp_path), check=True) == 0
 
 
-def test_shipped_thresholds_name_known_groups_and_metrics() -> None:
-    floors = json.loads(run.THRESHOLDS.read_text(encoding="utf-8"))
+@pytest.mark.parametrize(
+    "path", [run.THRESHOLDS, run.THRESHOLDS.with_name("thresholds-security.json")]
+)
+def test_shipped_thresholds_name_known_groups_and_metrics(path: Path) -> None:
+    floors = json.loads(path.read_text(encoding="utf-8"))
     case = cases.load_committed()[0]
     stats = score.aggregate([{**fake_result(case, 1, 0.0), "group": case.group}])["all"]
     known = {c.group for c in cases.load_all()} | {"all"}
@@ -285,6 +288,7 @@ RECORDED: dict[str, dict[str, float]] = {
             "coverage_ignored_ids": 0, "coverage_missing_rate": 0.0,
             "prose_violations_per_run": 0.02, "bad_lines_per_run": 0.05},
     "seed": {"recall_loose": 1.0, "recall": 0.9},
+    "sec": {"recall_loose": 1.0, "recall": 0.87},
     "page": {"recall": 1.0, "read_fraction": 1.0},
     "clean": {"false_positive_per_run": 0.0},
 }  # fmt: skip
@@ -312,3 +316,119 @@ def test_every_shipped_floor_fails_when_its_metric_degrades() -> None:
             worse[group][metric] = limit - 0.01 if kind == "min" else limit + 1
             broken = score.check_thresholds(worse, floors)
             assert len(broken) == 1 and metric in broken[0] and broken[0].startswith(group), key
+
+
+# -- the --skill option (issue #52) ---------------------------------------------------------------
+
+
+def config_text(live: Any) -> str:
+    return (Path(live.env["XDG_CONFIG_HOME"]) / "review-run" / "config.yaml").read_text("utf-8")
+
+
+class _Env:
+    def __init__(self, root: Path) -> None:
+        self.env = {"XDG_CONFIG_HOME": str(root / "cfg")}
+
+
+def test_the_default_run_writes_no_skill_key(tmp_path: Path) -> None:
+    run.write_config(FakeLive(tmp_path), cases.load_committed()[0])  # type: ignore[arg-type]
+    assert "skill" not in config_text(_Env(tmp_path))
+
+
+def test_a_named_skill_is_written_to_the_private_config(tmp_path: Path) -> None:
+    run.write_config(FakeLive(tmp_path), cases.load_committed()[0], "review-run:review-security")  # type: ignore[arg-type]
+    assert "skill: review-run:review-security\n" in config_text(_Env(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "review-pr",
+        "other:review-pr",
+        "review-run:nope",
+        "review-run:",
+        "",
+        "review-run:review-pr/",
+        "review-run:../skills/review-pr",
+        "review-run:review-pr/../review-security",
+    ],
+)
+def test_the_skill_option_names_a_bundled_skill_only(bad: str) -> None:
+    with pytest.raises(Exception, match="skill"):
+        run.skill_arg(bad)
+
+
+def test_the_skill_option_accepts_every_bundled_skill() -> None:
+    for name in ("review-run:review-pr", "review-run:review-security"):
+        assert run.skill_arg(name) == name
+
+
+def test_one_run_passes_the_skill_and_records_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live = FakeLive(tmp_path, {"error": "x", "code": "boom", "csession_id": "cs1"})
+    monkeypatch.setattr(run, "session_costs", lambda *_a: {"cost": 0.0, "turns": 0})
+    case = cases.load_committed()[0]
+    result = run.one_run(
+        live,  # type: ignore[arg-type]
+        fake_root(tmp_path),
+        case,
+        1,
+        1001,
+        "haiku",
+        None,
+        "review-run:review-security",
+    )
+    assert result["skill"] == "review-run:review-security"
+    assert "skill: review-run:review-security" in config_text(_Env(tmp_path))
+
+
+def test_a_result_directory_never_mixes_skills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = cases.load_committed()[0]
+    (tmp_path / "run-x-1-1001.json").write_text(
+        json.dumps({**fake_result(case, 1, 0.01), "skill": "review-run:review-pr"}), "utf-8"
+    )
+    monkeypatch.setattr(run, "build_live", lambda root: pytest.fail("must not start"))
+    with pytest.raises(SystemExit, match="skill"):
+        run.main(
+            ["--cases", "seed-xss", "--out", str(tmp_path), "--skill", "review-run:review-security"]
+        )
+
+
+def test_a_non_default_skill_does_not_check_the_default_skills_floors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = cases.load_committed()[0]
+
+    def fake_one_run(live: Any, fake_root: Any, case: cases.Loaded, repeat: int, *rest: Any) -> Any:
+        return {
+            **fake_result(case, repeat, 0.01),
+            "state": "failed",
+            "reason": None,
+            "skill": rest[-1],
+        }
+
+    monkeypatch.setattr(run, "build_live", lambda root: (object(), root))
+    monkeypatch.setattr(run, "one_run", fake_one_run)
+    monkeypatch.setattr(run.rt, "shutdown", lambda live: None)
+    monkeypatch.setattr(run, "environment", lambda: {})
+    args = ["--cases", case.id, "--repeat", "1", "--out", str(tmp_path / "o")]
+    assert run.main([*args, "--skill", "review-run:review-security"]) == 0
+    assert run.main([*args[:-1], str(tmp_path / "o2")]) == 1  # the default skill is checked
+
+
+def test_the_security_skill_floors_pass_its_recorded_level_and_each_one_can_fail() -> None:
+    path = run.THRESHOLDS.with_name("thresholds-security.json")
+    floors = json.loads(path.read_text(encoding="utf-8"))
+    recorded = json.loads(json.dumps(RECORDED))
+    recorded["all"]["done_rate"] = 0.98
+    recorded["sec"] = {"recall_loose": 0.93, "recall": 0.93}
+    assert score.check_thresholds(recorded, floors) == []
+    for group, rules in floors.items():
+        for key, limit in rules.items():
+            metric, _, kind = key.rpartition("_")
+            worse = json.loads(json.dumps(recorded))
+            worse[group][metric] = limit - 0.01 if kind == "min" else limit + 1
+            assert len(score.check_thresholds(worse, floors)) == 1, key

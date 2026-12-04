@@ -511,12 +511,13 @@ def test_a_code_run_file_with_run_pr_code_configured_is_used(world: World) -> No
 # R3, R8, R14: skill_version
 
 
-def test_skill_version_is_for_the_default_skill_only() -> None:
+def test_skill_version_is_for_the_bundled_skills_only() -> None:
     version = json.loads(
         (bundled_plugin_dir() / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
     )["version"]
     assert version != "0.0.0"
     assert meta.skill_version("review-run:review-pr") == version
+    assert meta.skill_version("review-run:review-security") == version  # issue #52
     for other in ("review-run:other", "review-run:", "review-run", "other:review-pr", ""):
         assert meta.skill_version(other) is None
 

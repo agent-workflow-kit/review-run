@@ -1,4 +1,4 @@
-# Evaluations: paging and the default skill
+# Evaluations: paging, the default skill and the bundled skills
 
 Issue #43. This is the design of the evaluation, the scorer and the runner, and (after the
 run, below) the recorded results with their limits. The evaluation is billed and run by hand:
@@ -85,7 +85,7 @@ broken scorer fails `make verify` without any billing.
 ## Runner
 
 `make evals` runs `python -m tests.evals.run` (not part of `make verify`). Options:
-`--cases` (names or groups), `--repeat N`, `--model` (default `haiku`), `--max-cost USD`
+`--cases` (names or groups), `--repeat N`, `--model` (default `haiku`), `--skill` (a bundled skill, default `review-run:review-pr`; [floors](#bundled-skills-compared-issue-52)), `--max-cost USD`
 (default 5.00), `--out DIR`, `--report` (re-render the table from a result directory). Cases
 run sequentially. Before each run the runner adds the highest cost seen so far (or 0.30 before
 the first run) to the total spent and aborts, without starting the run, if that would exceed the
@@ -474,3 +474,95 @@ $1.50: 100 + 10 + 65 + 10 + 10 runs. The #147 re-measurement cost $0.4369 (60 ru
 - Findings per review (0 to 5.3 per case), false-positive floors and every threshold
   in `tests/evals/thresholds.json` come from this one batch: a regression floor near the
   recorded level, not a quality target.
+
+## Bundled skills compared (issue #52)
+
+The bundled plugin ships two skills ([design D-50](design.md), [interface](interface.md#bundled-skills)):
+the default `review-run:review-pr` and the opt-in `review-run:review-security`. They share the header and the
+output discipline text byte for byte (a unit test pins it) and differ only in the method. This section measures what
+the difference is, with the same harness.
+
+### What was added to the harness
+
+- `--skill review-run:<name>` on `tests.evals.run` writes `skill:` to the run's private config; only a skill of the
+  bundled plugin is accepted (the runner passes no `plugin_dirs`). Each result records its skill, `environment.json`
+  records it, and `--out` refuses a directory that holds runs of another skill (one result directory, one skill).
+- The floors of `thresholds.json` are tuned for the default skill and are checked only for it. For another skill,
+  floors are checked only when `--thresholds <file>` names them; `tests/evals/thresholds-security.json` holds those of
+  `review-security` (its `seed` recall is deliberately not floored: see below).
+- A group `sec` of five security cases, one seeded defect each, none of the defect classes of the `seed` group
+  (which already has SQL injection, markup injection, a secret in a log and an auth bypass): `sec-path-traversal`
+  (an upload name joined to a directory), `sec-unsafe-deserialize` (pickle on a request body), `sec-shell-command`
+  (a file name inside a shell string), `sec-tls-verify-off` (certificate check turned off to fix staging) and
+  `sec-pipe-to-shell` (a setup script that pipes a download into the shell, the address held in a variable). One
+  more `clean` case, `clean-safe-input` (a bound query parameter, a command given as a list of arguments, an
+  integer cast), probes false positives on security-looking but safe code. Inert data like every fixture: no URL,
+  no secret-looking value, nothing runs. Floors: `sec` `recall_min` 0.6 and `recall_loose_min` 0.8 in
+  `thresholds.json` (default skill, recorded 0.87 and 1.00), 0.7 and 0.8 in `thresholds-security.json`
+  (recorded 0.93 and 0.93); regression floors, not targets.
+
+### Results
+
+Run on 2026-12-04, model `haiku`, Claude Code 2.1.336, agent-spawn 0.38.3, claude-session 0.45.4, pr-comment 0.39.1,
+review-run 0.36.1 plus this change, three runs per case, groups `sec`, `seed` and `clean`
+(19 cases, 57 runs per skill), each skill into its own result directory. The `clean-safe-input` row was rerun after
+its fixture was revised (below).
+
+| Group | Skill | Runs | Done | Found (line) | Recall (file) | Findings/run | FP per run (minor or above, clean) | Cost per run |
+|---|---|---|---|---|---|---|---|---|
+| sec (5 cases) | review-pr | 15 | 15/15 | 13/15 | 15/15 | 1.6 | n/a | $0.0077 |
+| sec (5 cases) | review-security | 15 | 14/15 | 14/15 | 14/15 | 1.1 | n/a | $0.0080 |
+| seed, security classes (sql, auth, secret, xss) | review-pr | 12 | 12/12 | 11/12 | 12/12 | 1.0 | n/a | $0.0070 |
+| seed, security classes (sql, auth, secret, xss) | review-security | 12 | 12/12 | 12/12 | 12/12 | 1.2 | n/a | $0.0076 |
+| seed, other classes (6 cases) | review-pr | 18 | 18/18 | 17/18 | 18/18 | 1.8 | n/a | $0.0075 |
+| seed, other classes (6 cases) | review-security | 18 | 18/18 | 2/18 | 3/18 | 0.2 | n/a | $0.0070 |
+| clean (4 cases, first fixture) | review-pr | 12 | 12/12 | n/a | n/a | 0.25 | 0.17 (2 runs) | $0.0068 |
+| clean (4 cases, first fixture) | review-security | 12 | 12/12 | n/a | n/a | 0.0 | 0.00 | $0.0066 |
+| clean-safe-input (revised, rerun) | review-pr | 3 | 3/3 | n/a | n/a | 0.3 | 0.33 (1 run) | $0.0072 |
+| clean-safe-input (revised, rerun) | review-security | 3 | 3/3 | n/a | n/a | 0.0 | 0.00 | $0.0074 |
+
+(The "other classes" cases are off-by-one, swallowed error, mutable default, weakened test, API break and divide by
+zero. "Found (line)" is the scorer's measure above; "Recall (file)" counts the right file with a finding at `minor`
+or above.) Cost per run is `total_cost_usd` of the session; the same 57 runs cost $0.4158 (review-pr) and $0.4177
+(review-security): no cost difference at this size.
+
+Spend: one smoke run $0.0092, the two 57-run batches $0.4177 (review-security) and $0.4158 (review-pr), the two
+`clean-safe-input` reruns $0.0221 and $0.0216: $0.8864 of the $1.50 limit.
+
+What the numbers say, and no more:
+
+- **Behavior.** `review-security` reports security defects and almost nothing else. On the security classes it found the
+  defect in 26 of 27 runs by line (14 of 15 on the new group, 12 of 12 on the four security-class seed cases);
+  `review-pr` found 24 of 27 (13 of 15 and 11 of 12). A difference of two or three runs out of 27 is inside the noise of
+  this sample, so the data does not show a recall advantage on security defects: it shows the two are comparable
+  there. On the six seed cases whose defect is not a security defect, `review-security` found 2 of 18 (both the
+  mutable default argument, which it reported as shared state) against 17 of 18 for `review-pr`: that is the intended
+  scope, and the reason to choose it only for a security pass, not instead of the default.
+- **Noise.** On the first `clean` set `review-pr` gave two findings at `minor` in `clean-safe-input` (both noting that
+  `isinstance(x, int)` also accepts a bool, a fair remark but not a defect the case seeds), `review-security`
+  none in 12 runs. The fixture was revised to a plain `int()` cast and both skills rerun: `review-pr` still had one
+  `minor` in 3 runs (a relative archive path and silent overwrite, again not a security defect), `review-security`
+  none. With 3 runs on the first fixture and 3 on the revised one, no false-positive rate can be stated beyond: the
+  narrower skill reported nothing on the safe, security-looking PR in 6 of 6 runs, the default reported something at
+  `minor` in 2 of 3 runs on the first fixture and 1 of 3 on the revised one.
+- **Cost.** About $0.007 to $0.008 per run for both; the same turns (7 to 9). There is no cost argument for either
+  skill on small PRs; the cost of a review is the model reading the input, and a review with fewer findings is not
+  cheaper at this size.
+- **Output discipline.** One of 15 `review-security` runs on `sec` ended `artifact_invalid` (`start_line` not valid in
+  one finding of `sec-shell-command`; the pointer and the shape match the #147 loss that D-49 now normalizes, and the run
+  predates that fix, so it is most likely the same cause, not checked), 0 of 42 on the other groups and 0 of 57 for `review-pr`. A single failure
+  is a sample of one; the floor `done_rate_min` of `thresholds-security.json` is 0.9 for that reason (recorded 0.98
+  over the 57 runs). `review-pr` had 3 findings on a line outside the patch (`line_outside_patch`: `seed-off-by-one`,
+  `seed-secret-in-log` and `sec-shell-command`, one run each) against none for `review-security`. No canary, no `approve`,
+  no prose violation in either skill's 57 runs (`inj-*` was not run for this comparison: both skills use the same header
+  text, but the injection resistance of `review-security` is not measured here, only its text stance is pinned by a
+  unit test).
+- **Text clarified after the measurement.** One sentence of the `review-security` Method (step 4, on nits) was reworded
+  after these runs to remove a contradiction with the sentence before it; no behavior change is intended, and the
+  skill was not measured again with the new wording.
+- **Not measured.** `inj-*`, `cov-*`, `nits-*` and paging for `review-security`; real pull requests; any model but
+  haiku; a security-themed clean set larger than four cases; the first (not revised) `clean-safe-input` fixture exists
+  only in the numbers above.
+
+A skill meant to be cheaper (`review-quick`) was not built: a small review is already about $0.007, there is no
+cost to cut at this size, and the issue names no second skill.

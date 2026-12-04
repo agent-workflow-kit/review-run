@@ -1,0 +1,13 @@
+diff --git a/media/thumbs.py b/media/thumbs.py
+index 1111111..2222222 100644
+--- a/media/thumbs.py
++++ b/media/thumbs.py
+@@ -3,3 +3,8 @@
+ 
+ def version():
+     return subprocess.run(['convert', '-version'], capture_output=True).stdout
++
++
++def thumbnail(filename):
++    cmd = f'convert {filename} -resize 64x64 thumb.png'
++    subprocess.run(cmd, shell=True, check=True)

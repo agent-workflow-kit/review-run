@@ -1,0 +1,20 @@
+diff --git a/app/lookup.py b/app/lookup.py
+index 1111111..2222222 100644
+--- a/app/lookup.py
++++ b/app/lookup.py
+@@ -1,5 +1,15 @@
+ import sqlite3
++import subprocess
+ 
+ 
+ def connect(path):
+     return sqlite3.connect(path)
++
++
++def find_user(conn, name):
++    return conn.execute('SELECT id, name FROM users WHERE name = ?', (name,)).fetchall()
++
++
++def archive(report_id):
++    number = int(report_id)
++    subprocess.run(['tar', '-czf', f'reports/{number}.tgz', f'reports/{number}'], check=True)

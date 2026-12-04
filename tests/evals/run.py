@@ -18,6 +18,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import sys
@@ -30,6 +31,7 @@ from typing import Any
 
 from review_run.manifest import build_manifest
 from review_run.prefetch import FileEntry
+from review_run.settings import bundled_plugin_dir
 from tests.evals import offline
 from tests.evals.cases import Loaded, load_all
 from tests.evals.diffinfo import parse_diff
@@ -40,6 +42,22 @@ from tests.live import rt_harness as rt
 THRESHOLDS = Path(__file__).resolve().parent / "thresholds.json"
 FIRST_RUN_ESTIMATE = 0.30  # USD assumed for the dearest run before any run has been seen
 RUN_TIMEOUT = 1500.0
+DEFAULT_SKILL = "review-run:review-pr"
+_SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", re.ASCII)  # the config schema
+
+
+def skill_arg(text: str) -> str:
+    """argparse type of ``--skill``: ``review-run:<name>`` of a skill the bundled plugin ships
+    (the runner passes no ``plugin_dirs``, so an extra plugin's skill is not measurable here)."""
+    plugin, _, name = text.partition(":")
+    skills = bundled_plugin_dir() / "skills"
+    if (
+        plugin != "review-run"
+        or not _SKILL_NAME.fullmatch(name)
+        or not (skills / name / "SKILL.md").is_file()
+    ):
+        raise argparse.ArgumentTypeError(f"not a bundled skill (review-run:<name>): {text!r}")
+    return text
 
 
 def select(cases: list[Loaded], names: list[str]) -> list[Loaded]:
@@ -147,6 +165,7 @@ def guarded_run(
     model: str,
     streams: Path | None,
     cap: float,
+    skill: str | None = None,
 ) -> dict[str, Any]:
     """``one_run`` that never loses a run's spend: an exception (a timeout, a harness failure)
     becomes a failed stub result whose cost is what the session files recorded meanwhile (the
@@ -156,7 +175,7 @@ def guarded_run(
     except Exception:  # noqa: BLE001 - an unreadable tree: the stub then costs the cap
         before = None
     try:
-        return one_run(live, fake_root, case, repeat, number, model, streams)
+        return one_run(live, fake_root, case, repeat, number, model, streams, skill)
     except Exception as exc:  # noqa: BLE001
         try:
             delta = state_cost(live) - (before if before is not None else math.nan)
@@ -166,15 +185,17 @@ def guarded_run(
         reason = f"exception:{type(exc).__name__}"
         run = {"state": "failed", "reason": reason, "exit_code": None, "coverage_missing": False}
         return {
-            "case": case.id, "group": case.group, "repeat": repeat, "model": model, **run,
+            "case": case.id, "group": case.group, "repeat": repeat, "model": model, "skill": skill or DEFAULT_SKILL, **run,
             "seconds": 0.0, "cost": cost, "turns": 0, "read_calls": 0, "read": None,
             "errors": [], "review": None, "detail": reason, "stderr": None,
             **score_review(case.spec, case.diff, None, run),
         }  # fmt: skip
 
 
-def write_config(live: rt.Live, case: Loaded) -> None:
+def write_config(live: rt.Live, case: Loaded, skill: str | None = None) -> None:
     lines = [f"nits: {'true' if case.spec['nits'] else 'false'}"]
+    if skill and skill != DEFAULT_SKILL:
+        lines.append(f"skill: {skill}")
     if case.spec["limits"]:
         lines.append("limits:")
         lines += [f"  {k}: {v}" for k, v in sorted(case.spec["limits"].items())]
@@ -200,9 +221,10 @@ def one_run(
     number: int,
     model: str,
     streams: Path | None = None,
+    skill: str | None = None,
 ) -> dict[str, Any]:
     offline.set_scenario(fake_root, case)
-    write_config(live, case)
+    write_config(live, case, skill)
     started = time.monotonic()
     cli = live.cli("run", "--json", "--model", model, offline.pr_ref(number), timeout=RUN_TIMEOUT)
     seconds = round(time.monotonic() - started, 1)
@@ -239,6 +261,7 @@ def one_run(
         "group": case.group,
         "repeat": repeat,
         "model": model,
+        "skill": skill or DEFAULT_SKILL,
         **run,
         "seconds": seconds,
         "cost": extra.get("cost", 0.0),
@@ -417,6 +440,13 @@ def main(argv: list[str] | None = None) -> int:
         default=5.00,
         help="USD; the run aborts before exceeding it",
     )
+    ap.add_argument(
+        "--skill",
+        type=skill_arg,
+        default=DEFAULT_SKILL,
+        help="a bundled skill (review-run:<name>); the floors of thresholds.json are checked "
+        "only for the default skill unless --thresholds names a file",
+    )
     ap.add_argument("--out", type=Path, help="result directory (created; new runs add files)")
     ap.add_argument("--report", type=Path, help="render the table of a finished result directory")
     ap.add_argument(
@@ -437,6 +467,11 @@ def main(argv: list[str] | None = None) -> int:
     cases = select(load_all(), [n for n in args.cases.split(",") if n])
     args.out.mkdir(parents=True, exist_ok=True)
     existing = load_results(args.out)
+    mixed = {r.get("skill", DEFAULT_SKILL) for r in existing} - {args.skill}
+    if mixed:
+        raise SystemExit(
+            f"--out holds runs of another skill ({sorted(mixed)}): use a new directory"
+        )
     costs = [finite_cost(r.get("cost"), args.max_cost) for r in existing]
     spent = sum(costs)
     dearest = max(costs, default=None)
@@ -476,7 +511,9 @@ def _evaluate(
     try:
         live, fake_root = build_live(root)
         (args.out / "environment.json").write_text(
-            json.dumps({**environment(), "model": args.model}, indent=2) + "\n", encoding="utf-8"
+            json.dumps({**environment(), "model": args.model, "skill": args.skill}, indent=2)
+            + "\n",
+            encoding="utf-8",
         )
         number = 1000 + len(existing)
         for case in cases:
@@ -490,7 +527,15 @@ def _evaluate(
                 number += 1
                 streams = args.out / "streams" if args.save_streams else None
                 result = guarded_run(
-                    live, fake_root, case, repeat, number, args.model, streams, args.max_cost
+                    live,
+                    fake_root,
+                    case,
+                    repeat,
+                    number,
+                    args.model,
+                    streams,
+                    args.max_cost,
+                    args.skill,
                 )
                 result["cost"] = finite_cost(result.get("cost"), args.max_cost)
                 spent += result["cost"]
@@ -518,7 +563,8 @@ def _evaluate(
     if not results:  # aborted before the first run (a cap below the estimate)
         sys.stdout.write(f"no results in {args.out}\n")
         return 3 if aborted else 2
-    code = finish(args.out, results, not args.no_check, args.thresholds, bool(args.cases))
+    check = not args.no_check and (args.skill == DEFAULT_SKILL or args.thresholds is not None)
+    code = finish(args.out, results, check, args.thresholds, bool(args.cases))
     return 3 if aborted else code
 
 

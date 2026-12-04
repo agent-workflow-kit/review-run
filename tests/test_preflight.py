@@ -441,6 +441,7 @@ def test_a_state_root_that_is_a_file_or_foreign_is_state_unsafe(
 
 def test_the_bundled_skill_resolves_to_the_bundled_plugin(plugin: Path, tmp_path: Path) -> None:
     assert pre.resolve_skill("review-run:review-pr", []) is None
+    assert pre.resolve_skill("review-run:review-security", []) is None  # issue #52
     assert pre.plugin_dirs_for("review-run:review-pr", []) == (str(plugin.resolve()),)
 
 

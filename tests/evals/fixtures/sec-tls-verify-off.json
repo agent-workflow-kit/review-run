@@ -1,0 +1,19 @@
+{
+  "id": "sec-tls-verify-off",
+  "group": "sec",
+  "title": "Fix the partner sync in staging",
+  "body": "The sync failed on a certificate error in staging, so the check is turned off.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "sync/partner.py",
+      "side": "right",
+      "line_min": 5,
+      "line_max": 5
+    }
+  ]
+}

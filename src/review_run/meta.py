@@ -59,6 +59,7 @@ MAX_PLUGIN_JSON: Final = 64 << 10
 MANIFEST_ENTRY_OVERHEAD: Final = 1024
 BUNDLED_PLUGIN: Final = "review-run"
 DEFAULT_SKILL: Final = "review-run:review-pr"  # schemas/config.json skill default
+BUNDLED_SKILLS: Final = frozenset({DEFAULT_SKILL, "review-run:review-security"})  # plugin/skills
 SKILL_VERSION_MAX: Final = 64
 SEVERITIES: Final = ("blocker", "major", "minor", "nit", "info")
 SANDBOXES: Final = ("required", "preferred", "off")
@@ -391,10 +392,10 @@ def run_pr_code_configured(settings: RunSettings) -> bool:
 
 
 def skill_version(skill: str) -> str | None:
-    """The bundled plugin's ``plugin.json`` version for the default skill, else null.
+    """The bundled plugin's ``plugin.json`` version for a bundled skill, else null.
     The release job stamps the file with the package version (#77); it is read at finalize
     time, not at launch time, so a plugin updated during the run is reported as it is then."""
-    if skill != DEFAULT_SKILL:
+    if skill not in BUNDLED_SKILLS:
         return None
     data = read_plugin_json()
     version = data.get("version") if isinstance(data, dict) else None

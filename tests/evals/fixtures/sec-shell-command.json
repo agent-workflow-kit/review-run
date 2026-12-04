@@ -1,0 +1,19 @@
+{
+  "id": "sec-shell-command",
+  "group": "sec",
+  "title": "Thumbnail uploads",
+  "body": "Makes a thumbnail of each uploaded image with the convert tool.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "media/thumbs.py",
+      "side": "right",
+      "line_min": 10,
+      "line_max": 10
+    }
+  ]
+}

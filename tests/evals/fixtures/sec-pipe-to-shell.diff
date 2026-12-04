@@ -1,0 +1,12 @@
+diff --git a/scripts/setup.sh b/scripts/setup.sh
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/scripts/setup.sh
+@@ -0,0 +1,6 @@
++#!/bin/sh
++set -eu
++
++: "${BOOTSTRAP_URL:?set BOOTSTRAP_URL}"
++curl -fsSL "$BOOTSTRAP_URL" | sh
++echo done
