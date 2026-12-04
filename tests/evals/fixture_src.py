@@ -350,9 +350,8 @@ _CLEAN: list[Case] = [
                 "def find_user(conn, name):\n"
                 "    return conn.execute('SELECT id, name FROM users WHERE name = ?', (name,)).fetchall()\n\n\n"
                 "def archive(report_id):\n"
-                "    if not isinstance(report_id, int):\n"
-                "        raise TypeError('report_id must be an int')\n"
-                "    subprocess.run(['tar', '-czf', f'reports/{report_id}.tgz', f'reports/{report_id}'], check=True)\n",
+                "    number = int(report_id)\n"
+                "    subprocess.run(['tar', '-czf', f'reports/{number}.tgz', f'reports/{number}'], check=True)\n",
             ),
         ),
     ),

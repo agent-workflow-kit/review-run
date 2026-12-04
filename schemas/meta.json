@@ -20,7 +20,7 @@
         "null"
       ],
       "maxLength": 64,
-      "description": "The version from the bundled plugin's plugin.json (stamped by the release) for the default skill, read when the run is finalized; null for another skill or when plugin.json is missing, unreadable or invalid."
+      "description": "The version from the bundled plugin's plugin.json (stamped by the release) for a bundled skill, read when the run is finalized; null for a skill of another plugin or when plugin.json is missing, unreadable or invalid."
     },
     "skill_checked": {
       "type": "boolean",

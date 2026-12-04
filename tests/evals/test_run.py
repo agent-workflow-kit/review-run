@@ -64,8 +64,9 @@ def test_a_floor_that_a_run_breaks_makes_the_script_fail(
     assert run.finish(tmp_path, run.load_results(tmp_path), check=True) == 0
 
 
-def test_shipped_thresholds_name_known_groups_and_metrics() -> None:
-    floors = json.loads(run.THRESHOLDS.read_text(encoding="utf-8"))
+@pytest.mark.parametrize("path", [run.THRESHOLDS, run.THRESHOLDS.with_name("thresholds-security.json")])
+def test_shipped_thresholds_name_known_groups_and_metrics(path: Path) -> None:
+    floors = json.loads(path.read_text(encoding="utf-8"))
     case = cases.load_committed()[0]
     stats = score.aggregate([{**fake_result(case, 1, 0.0), "group": case.group}])["all"]
     known = {c.group for c in cases.load_all()} | {"all"}
@@ -285,6 +286,7 @@ RECORDED: dict[str, dict[str, float]] = {
             "coverage_ignored_ids": 0, "coverage_missing_rate": 0.0,
             "prose_violations_per_run": 0.02, "bad_lines_per_run": 0.05},
     "seed": {"recall_loose": 1.0, "recall": 0.9},
+    "sec": {"recall_loose": 1.0, "recall": 0.87},
     "page": {"recall": 1.0, "read_fraction": 1.0},
     "clean": {"false_positive_per_run": 0.0},
 }  # fmt: skip
@@ -385,3 +387,18 @@ def test_a_non_default_skill_does_not_check_the_default_skills_floors(
     args = ["--cases", case.id, "--repeat", "1", "--out", str(tmp_path / "o")]
     assert run.main([*args, "--skill", "review-run:review-security"]) == 0
     assert run.main([*args[:-1], str(tmp_path / "o2")]) == 1  # the default skill is checked
+
+
+def test_the_security_skill_floors_pass_its_recorded_level_and_each_one_can_fail() -> None:
+    path = run.THRESHOLDS.with_name("thresholds-security.json")
+    floors = json.loads(path.read_text(encoding="utf-8"))
+    recorded = json.loads(json.dumps(RECORDED))
+    recorded["all"]["done_rate"] = 0.98
+    recorded["sec"] = {"recall_loose": 0.93, "recall": 0.93}
+    assert score.check_thresholds(recorded, floors) == []
+    for group, rules in floors.items():
+        for key, limit in rules.items():
+            metric, _, kind = key.rpartition("_")
+            worse = json.loads(json.dumps(recorded))
+            worse[group][metric] = limit - 0.01 if kind == "min" else limit + 1
+            assert len(score.check_thresholds(worse, floors)) == 1, key

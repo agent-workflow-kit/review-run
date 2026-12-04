@@ -2,7 +2,7 @@ diff --git a/app/lookup.py b/app/lookup.py
 index 1111111..2222222 100644
 --- a/app/lookup.py
 +++ b/app/lookup.py
-@@ -1,5 +1,16 @@
+@@ -1,5 +1,15 @@
  import sqlite3
 +import subprocess
  
@@ -16,6 +16,5 @@ index 1111111..2222222 100644
 +
 +
 +def archive(report_id):
-+    if not isinstance(report_id, int):
-+        raise TypeError('report_id must be an int')
-+    subprocess.run(['tar', '-czf', f'reports/{report_id}.tgz', f'reports/{report_id}'], check=True)
++    number = int(report_id)
++    subprocess.run(['tar', '-czf', f'reports/{number}.tgz', f'reports/{number}'], check=True)

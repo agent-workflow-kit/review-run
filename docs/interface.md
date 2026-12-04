@@ -269,7 +269,7 @@ The draft's `meta` object holds exactly one key, `review_run`, always rebuilt by
 | Field | Source |
 |---|---|
 | `version` | review-run (1) |
-| `run_id`, `skill`, `skill_version`, `mode` | review-run (`skill_version` is the bundled plugin's `plugin.json` version for the default skill (the release stamps it with the package version), read when the run is finalized, not recorded at launch, so a run finalized by `show`, `wait` or `reconcile` after an upgrade records the version then installed; `null` for a custom skill and when `plugin.json` is missing, unreadable or invalid; at most 64 characters) |
+| `run_id`, `skill`, `skill_version`, `mode` | review-run (`skill_version` is the bundled plugin's `plugin.json` version for a bundled skill (`review-run:review-pr` or `review-run:review-security`) (the release stamps it with the package version), read when the run is finalized, not recorded at launch, so a run finalized by `show`, `wait` or `reconcile` after an upgrade records the version then installed; `null` for a skill of another plugin and when `plugin.json` is missing, unreadable or invalid; at most 64 characters) |
 | `skill_checked` | review-run: `true` when the skill check ran (headless), `false` when it did not (interactive, also a headless run answered interactively) |
 | `session` | review-run: `{sandbox: required\|preferred\|off, profile: bundled\|variant\|custom, profile_sha256, tools_checked, tools_unexpected}` from `settings.json`, `permission-profile.json` and finalize step 5 (`tools_unexpected` is a count, 0 when the tools were not checked) |
 | `verdict` | the session's `approve`, `comment` or `request_changes`; stored as given, never used by review-run to act |
@@ -591,6 +591,17 @@ A lone Esc (no byte follows within a short grace, 25 ms) is back (quit in the li
 **Untrusted text.** Every string that comes from a run (labels, PR identifiers, repo names, skill names, warning words, failure codes) is passed through the [sanitizer](#sanitizer) (`sanitize_inline`) before it is laid out, so a control character, ESC, a bidirectional control or any other marked character is shown as its `<U+XXXX>` marker and no byte of it reaches the terminal; layout then measures display width (East Asian wide characters count 2, combining marks 0) and a final pass replaces any remaining control character with `?`. Escapes are never interpreted.
 
 **Exit codes.** 0: the user quit. 2: usage (an unknown or disallowed flag, a bad value, `config_invalid`, stdin or stdout not a terminal, a terminal curses cannot initialise). 23: no store to read (`store_absent`, `store_older`, `store_newer`, as for `list --read-only`; the envelope is printed on stderr in human form `review-run: unavailable: <reason>`), found before the screen is drawn. 12 for `state_unsafe` as for `list`. 1: an unexpected internal error (the terminal is restored first). 130 and 143: signals, and 130 when the terminal goes away, as above. A refresh that fails after the first page was shown never ends the view: it is reported in the footer and retried at the next refresh.
+
+## Bundled skills
+
+The bundled plugin `review-run` ships these skills. They share the header (`plugin/header.md`) and the same output discipline and reporting text, so every rule of the slot contract holds for each; they differ only in the method. Choose one with the `skill` key (global or per repo); the default is `review-run:review-pr`. No other key, tool or permission changes with the choice, and the run's `skill` field records it.
+
+| Skill | Use it for | Method |
+|---|---|---|
+| `review-run:review-pr` (default) | a general review: wrong behavior, missing error handling, security, data loss, broken tests, API breaks | few findings the reviewer is sure of; style only as nits when `nits` is on |
+| `review-run:review-security` (opt-in) | a focused security pass | only security defects the diff introduces or exposes (injection, authorization, secrets, unsafe deserialization, path handling, requests to an input-controlled address, weak crypto or disabled checks, dependency, install and workflow permission changes); each finding names the untrusted input, its dangerous use and the missing check; other defects are out of scope and at most one summary sentence |
+
+`review-security` is narrower on purpose: on a PR whose defect is not a security defect it reports nothing, and a review with no finding says what was checked and is not a statement that the code is secure. `meta.review_run.skill_version` is the bundled plugin's version for both, so it does not tell them apart; the run's `skill` does. Measured differences are in [evals.md](evals.md#bundled-skills-compared-issue-52).
 
 ## Slot contract
 
