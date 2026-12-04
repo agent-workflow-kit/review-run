@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import locale
+import math
 import os
 import signal
 import sys
@@ -28,10 +29,14 @@ DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 500
 DEFAULT_REFRESH_S = 5.0
 MIN_REFRESH_S = 1.0
-MAX_REFRESH_S = 86400.0  # one day: the largest interval; above it int(ms) overflows curses
+MAX_REFRESH_S = 86400.0  # one day: the largest interval the CLI accepts
 ESC_GRACE_MS = 25  # how long a lone Esc waits for a following byte (the ESCDELAY default)
 ESC_BURST_MAX = 1 << 16  # bytes of one Esc burst that are drained (a bound, never reached)
 SPURIOUS_MAX = 3  # consecutive early end-of-input reads before the terminal counts as gone
+# The longest single wait for a key. ncurses sees a SIGWINCH that arrives outside its read()
+# (while drawing, say) only when getch() next returns, so getch() never blocks without a bound:
+# a resize is redrawn within this time even when its signal did not interrupt the wait.
+RESIZE_POLL_MS = 500
 
 # Key tokens: the only interface between the keyboard and the state machine.
 UP, DOWN, OPEN, BACK, NEXT, PREV, TOP, BOTTOM, REFRESH, QUIT, RESIZE = (
@@ -456,21 +461,33 @@ def run_curses(
         except curses.error:
             pass
         tui.reverse, tui.bold = curses.A_REVERSE, curses.A_BOLD
-        refresh_s = min(refresh_s, MAX_REFRESH_S)
-        interval_ms = int(refresh_s * 1000) if refresh_s > 0 else -1
-        stdscr.timeout(interval_ms)
         running = True
         spurious = 0
+        draw = True
+        idle_since = monotonic()  # the last key, or the last refresh
         while running:
-            tui.render(stdscr)
+            if draw:
+                tui.render(stdscr)
+            draw = True
+            wait_ms = RESIZE_POLL_MS
+            if refresh_s > 0:
+                # round up: a sub-millisecond remainder must not become a 0 ms spin
+                due_ms = math.ceil((idle_since + refresh_s - monotonic()) * 1000)
+                wait_ms = max(min(wait_ms, due_ms), 0)
+            stdscr.timeout(wait_ms)
             started = monotonic()
             got = stdscr.getch()
             if got == -1:
-                # A real timeout: the refresh interval elapsed. Anything earlier (or any -1 with
-                # the refresh off) is end of input: the terminal is going away.
-                if refresh_s > 0 and monotonic() - started >= refresh_s / 2:
+                now = monotonic()
+                # A real timeout: the wait elapsed. A -1 well before that is end of input: the
+                # terminal is going away.
+                if now - started >= wait_ms / 2000:
                     spurious = 0
-                    tui.refresh()
+                    if refresh_s > 0 and now - idle_since >= refresh_s:
+                        tui.refresh()
+                        idle_since = now
+                    else:
+                        draw = False  # only a tick: nothing changed
                     continue
                 spurious += 1
                 if spurious >= SPURIOUS_MAX or not _stdin_is_tty():
@@ -478,8 +495,9 @@ def run_curses(
                     break
                 continue
             spurious = 0
+            idle_since = monotonic()
             if got == 27:
-                if _escape_burst(stdscr, interval_ms):
+                if _escape_burst(stdscr, wait_ms):
                     continue  # Esc followed by bytes (Alt+key, a paste, a slow arrow): ignored
             token = key_token(got, curses)
             if token is not None and token != RESIZE:

@@ -458,14 +458,31 @@ def test_driver_quits_with_q_and_restores_the_terminal() -> None:
     assert code == 0
     assert fake.log[-1] == "endwin"
     assert t.detail_id == rid(1)  # j then enter opened the second run
-    assert fake.win.timeouts == [-1]
+    assert fake.win.timeouts == [tui.RESIZE_POLL_MS] * 3  # never an unbounded wait
+
+
+def _clocked(*steps: tuple[float, int]) -> tuple[list[Any], Any]:
+    """A script whose reads advance a fake clock: (seconds the read took, the code it returns)."""
+    now = [0.0]
+
+    def after(seconds: float, code: int) -> Any:
+        def step() -> int:
+            now[0] += seconds
+            return code
+
+        return step
+
+    return [after(sec, code) for sec, code in steps], lambda: now[0]
 
 
 def test_driver_refresh_interval_and_timeout_refreshes() -> None:
-    ticks = iter(range(0, 1000, 10))
-    code, fake, t = drive([-1, -1, ord("q")], refresh_s=2.5, monotonic=lambda: next(ticks))
+    first = [(0.5, -1)] * 4 + [(0.25, -1), (0.25, -1)]  # refreshes at 2.5s
+    second = [(0.5, -1)] * 5  # and again at 5s
+    script, clock = _clocked(*first, *second)
+    code, fake, t = drive([*script, ord("q")], refresh_s=2.5, monotonic=clock)
     assert code == 0
-    assert fake.win.timeouts == [2500]
+    # ticks of at most RESIZE_POLL_MS, one shortened to end exactly at the interval
+    assert fake.win.timeouts == [500] * 5 + [250] + [500] * 6
     pages = [c for c in t.loader.calls if c[0] == "page"]  # type: ignore[attr-defined]
     assert len(pages) == 1 + 2
 
@@ -490,9 +507,33 @@ def test_a_real_timeout_after_the_interval_refreshes_and_keeps_going() -> None:
     assert len([c for c in t.loader.calls if c[0] == "page"]) == 1 + 6  # type: ignore[attr-defined]
 
 
-def test_the_refresh_interval_is_clamped_in_the_driver() -> None:
-    _, fake, _ = drive([ord("q")], refresh_s=10**12)
-    assert fake.win.timeouts == [86_400_000]
+def test_the_wait_for_a_key_is_bounded_so_a_missed_resize_is_still_seen() -> None:
+    # ncurses only notices a SIGWINCH that lands outside its read() when getch() next returns:
+    # an unbounded wait would keep the old layout on screen until a key is pressed.
+    ticks = iter(range(10_000))  # a second per call: every -1 is a real timeout, not end of input
+    script = [-1, -1, curses.KEY_RESIZE, ord("q")]
+    code, fake, t = drive(script, refresh_s=0, monotonic=lambda: next(ticks))
+    assert code == 0
+    assert fake.win.timeouts
+    assert all(0 <= ms <= tui.RESIZE_POLL_MS for ms in fake.win.timeouts)
+    assert fake.win.refreshes == 2  # the first draw and the resize; a plain tick draws nothing
+    assert len([c for c in t.loader.calls if c[0] == "page"]) == 1  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(("second_read_s", "pages"), [(4.9, 1), (5.0, 2)])
+def test_a_key_restarts_the_refresh_interval(second_read_s: float, pages: int) -> None:
+    # j at 4s restarts the interval: 4.9s later (8.9s) nothing is due yet; at 5.0s later it is
+    script, clock = _clocked((4, ord("j")), (second_read_s, -1))
+    _, _, t = drive([*script, ord("q")], refresh_s=5.0, monotonic=clock)
+    assert len([c for c in t.loader.calls if c[0] == "page"]) == pages  # type: ignore[attr-defined]
+
+
+def test_the_wait_never_rounds_down_to_zero_before_the_deadline() -> None:
+    # 0.5 ms remain at 0.9995s: the wait must be 1 ms, not a 0 ms spin
+    script, clock = _clocked((0.9995, -1), (0.001, -1))
+    _, fake, t = drive([*script, ord("q")], refresh_s=1.0, monotonic=clock)
+    assert fake.win.timeouts == [500, 1, 500]
+    assert len([c for c in t.loader.calls if c[0] == "page"]) == 2  # type: ignore[attr-defined]
 
 
 def _detail_script(*burst: Any) -> list[Any]:
@@ -516,10 +557,21 @@ def test_a_bracketed_paste_is_ignored_whole() -> None:
     assert t.scroll == 0
 
 
-def test_escape_restores_the_blocking_timeout_after_the_burst() -> None:
-    _, fake, _ = drive(_detail_script(27, ord("j"), -1), refresh_s=2.5)
-    assert fake.win.timeouts[0] == 2500
-    assert fake.win.timeouts[-1] == 2500
+def test_escape_burst_restores_the_blocking_timeout() -> None:
+    class Win:
+        def __init__(self) -> None:
+            self.timeouts: list[int] = []
+            self.keys = [ord("j"), -1]
+
+        def timeout(self, ms: int) -> None:
+            self.timeouts.append(ms)
+
+        def getch(self) -> int:
+            return self.keys.pop(0)
+
+    win = Win()
+    assert tui._escape_burst(win, 321) is True
+    assert win.timeouts == [tui.ESC_GRACE_MS, 321]
 
 
 def test_driver_ignores_unknown_keys_and_handles_resize() -> None:
