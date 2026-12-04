@@ -21,7 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-import time  # noqa: F401  (loaded before the platform changes)
+import time  # (loaded before the platform changes)
 
 import sqlite3  # noqa: F401  # isort: skip
 
@@ -36,6 +36,7 @@ LINUX_ONLY = {
     signal: ["pidfd_send_signal", "SIGPWR", "SIGSTKFLT", "SIGRTMIN", "SIGRTMAX", "SIGPOLL"],
     select: ["epoll", "EPOLLIN", "EPOLLOUT"],
     socket: ["SO_PEERCRED", "AF_NETLINK", "AF_PACKET"],
+    time: ["CLOCK_BOOTTIME"],
 }  # fmt: skip
 
 

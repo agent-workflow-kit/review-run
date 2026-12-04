@@ -124,6 +124,7 @@ def _soft_nofile_limit() -> int:
 _BASE_PIN_FLAGS: Final = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 #: macOS ``O_EVTONLY`` (``<sys/fcntl.h>``): open for notifications only, so a directory without
 #: owner access can be opened without a read permission check; not in Python's ``os``.
+# todo(#44): record a real-Mac prune of a mode-000 run directory (O_EVTONLY open + fchmod)
 _DARWIN_O_EVTONLY: Final = 0x8000
 
 
@@ -133,7 +134,8 @@ def _chmod_directory(parent_fd: int, name: str, info: os.stat_result) -> None:
     chmod the inode behind the descriptor. No fallback to a path-based chmod.
 
     Linux opens ``O_PATH`` and chmods through ``/proc/self/fd``; macOS opens ``O_EVTONLY`` and
-    calls ``fchmod``. Another platform has neither, so nothing is chmodded (``delete_failed``)."""
+    calls ``fchmod`` (unverified on a real Mac: tests simulate the platform). Another platform has
+    neither, so nothing is chmodded (``delete_failed``)."""
     if sys.platform.startswith("linux"):
         flags = os.O_PATH | _BASE_PIN_FLAGS
     elif sys.platform == "darwin":
