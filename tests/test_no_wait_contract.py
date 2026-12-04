@@ -266,7 +266,7 @@ def test_a_returned_no_wait_run_is_left_running_with_its_agent_untouched(world: 
     run_id = cli("--json", "run", PR_URL, "--no-wait").envelope()["run_id"]
     row = stored(run_id)
     assert (row.state, row.phase, row.cancel_requested_at) == ("running", "session", None)
-    assert agent_status(world, row.agent_id or "") in ("launching", "live")
+    assert agent_status(world, row.agent_id or "") == "live"
     for command in ("stop", "teardown", "wait"):
         assert world.fb.calls("agent-spawn", command) == []
 

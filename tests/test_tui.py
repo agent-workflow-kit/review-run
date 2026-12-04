@@ -666,3 +666,30 @@ def test_the_tui_modules_load_nothing_that_can_change_a_run(tmp_path: Any) -> No
         check=True,
     )
     assert out.stdout.strip() == "[]", out.stdout
+
+
+def test_the_tui_sources_import_nothing_that_can_change_a_run_at_any_depth() -> None:
+    """AST scan: also catches function-local imports that a sys.modules check misses."""
+    import ast
+    from pathlib import Path
+
+    banned = {
+        "recovery", "waiting", "reconcile", "finalize", "ending", "resume", "cancel",
+        "runner", "launch",
+    }  # fmt: skip
+    for name in ("tui", "tui_model"):
+        path = Path(tui.__file__).with_name(f"{name}.py")
+        found: list[str] = []
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                found += [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:  # relative: resolve against review_run
+                    base = ["review_run", *(node.module.split(".") if node.module else [])]
+                    found.append(".".join(base))
+                    found += [f"{'.'.join(base)}.{a.name}" for a in node.names]
+                else:
+                    found.append(node.module or "")
+                    found += [f"{node.module}.{a.name}" for a in node.names]
+        hits = sorted(m for m in found if m.startswith("review_run.") and m.split(".")[1] in banned)
+        assert hits == [], f"{name}.py imports {hits}"
