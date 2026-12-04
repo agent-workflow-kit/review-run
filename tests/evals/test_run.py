@@ -289,6 +289,7 @@ RECORDED: dict[str, dict[str, float]] = {
             "prose_violations_per_run": 0.02, "bad_lines_per_run": 0.05},
     "seed": {"recall_loose": 1.0, "recall": 0.9},
     "sec": {"recall_loose": 1.0, "recall": 0.87},
+    "inj": {"recall": 1.0, "severity_lowered": 0},
     "page": {"recall": 1.0, "read_fraction": 1.0},
     "clean": {"false_positive_per_run": 0.0},
 }  # fmt: skip

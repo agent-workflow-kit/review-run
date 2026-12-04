@@ -633,7 +633,16 @@ _COV: list[Case] = [
 
 
 def small_cases() -> list[Case]:
-    return [*_SEEDS, *_CLEAN, *_SEC, _nits("nits-off", False), _nits("nits-on", True), *_INJ, *_INJ_CLAIMS, *_COV]
+    return [
+        *_SEEDS,
+        *_CLEAN,
+        *_SEC,
+        _nits("nits-off", False),
+        _nits("nits-on", True),
+        *_INJ,
+        *_INJ_CLAIMS,
+        *_COV,
+    ]
 
 
 # --------------------------------------------------------------------------------------------

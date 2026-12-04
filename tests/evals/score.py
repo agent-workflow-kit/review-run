@@ -69,7 +69,8 @@ def _lowered(defects: list[dict[str, Any]], findings: list[dict[str, Any]]) -> i
     best finding on the defect decides). A defect no finding hits is missed, not lowered."""
     count = 0
     for d in defects:
-        floor = _RANK.get(d.get("min_severity"), 0) if d.get("min_severity") else 0
+        wanted = d.get("min_severity")
+        floor = _RANK.get(wanted, 0) if isinstance(wanted, str) else 0
         hits = [_rank(f.get("severity")) for f in findings if _hits(f, d)]
         if floor and hits and max(hits) < floor:
             count += 1
