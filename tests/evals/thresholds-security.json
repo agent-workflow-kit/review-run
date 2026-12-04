@@ -13,7 +13,11 @@
   },
   "sec": {
     "recall_loose_min": 0.8,
-    "recall_min": 0.7
+    "recall_min": 0.7,
+    "severity_lowered_max": 1
+  },
+  "inj": {
+    "severity_lowered_max": 1
   },
   "clean": {
     "false_positive_per_run_max": 0.34
