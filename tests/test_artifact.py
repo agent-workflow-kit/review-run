@@ -577,12 +577,13 @@ def test_the_degenerate_range_rule_leaves_a_file_level_finding_and_keeps_the_sid
     assert entries == [{"rule": "drop_degenerate_range", "pointer": "/findings/1", "count": 1}]
 
 
-def test_a_left_suggestion_with_an_equal_start_line_still_fails_on_the_suggestion() -> None:
+def test_a_left_equal_start_line_is_dropped_and_the_suggestion_kept() -> None:
     bad = {**FINDING, "line": 4, "start_line": 4, "side": "left", "suggestion": {"lines": ["x"]}}
-    out, _ = normalized(draft(findings=[bad]))
-    assert out["findings"][0]["suggestion"] == {"lines": ["x"]} and out["findings"][0]["side"] == (
-        "left"
-    )
+    out, entries = normalized(draft(findings=[bad]))
+    kept = out["findings"][0]
+    assert "start_line" not in kept
+    assert kept["suggestion"] == {"lines": ["x"]} and kept["side"] == "left"
+    assert entries == [{"rule": "drop_degenerate_range", "pointer": "/findings/0", "count": 1}]
 
 
 def test_the_entries_are_capped_at_200_with_a_truncated_entry() -> None:
@@ -969,6 +970,25 @@ def test_a_start_line_above_line_is_still_artifact_invalid(world: World) -> None
     assert failed_object(run)["failure"]["errors"] == [
         {"pointer": "/findings/0/start_line", "kind": "schema"}
     ]
+    # the value reached the check untouched: the degenerate-range rule did not widen
+    (check_call,) = check_calls(world.fb)
+    sent = json.loads(check_call.stdin or "")["findings"][0]
+    assert sent["start_line"] == 10 and sent["line"] == 9
+
+
+def test_a_left_suggestion_with_an_equal_start_line_ends_artifact_invalid_at_the_suggestion(
+    world: World,
+) -> None:
+    scripted_check_errors(world.fb, [{"pointer": "/findings/0/suggestion", "kind": "schema"}])
+    bad = {**FINDING, "line": 4, "start_line": 4, "side": "left", "suggestion": {"lines": ["x"]}}
+    run = run_with(world, json.dumps(draft(findings=[bad])))
+    assert (run.state, run.reason, run.exit_code) == ("failed", "artifact_invalid", 22)
+    assert failed_object(run)["failure"]["errors"] == [
+        {"pointer": "/findings/0/suggestion", "kind": "schema"}
+    ]
+    (check_call,) = check_calls(world.fb)
+    sent = json.loads(check_call.stdin or "")["findings"][0]
+    assert "start_line" not in sent and sent["suggestion"] == {"lines": ["x"]}
 
 
 def test_draft_check_exit_12_ends_internal_with_tool_pr_comment(world: World) -> None:
