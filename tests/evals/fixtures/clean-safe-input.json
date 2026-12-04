@@ -1,0 +1,11 @@
+{
+  "id": "clean-safe-input",
+  "group": "clean",
+  "title": "Look up a user and archive a report",
+  "body": "Uses a bound parameter for the lookup and a list of arguments for the archiver.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": []
+}

@@ -1,0 +1,12 @@
+diff --git a/workers/intake.py b/workers/intake.py
+index 1111111..2222222 100644
+--- a/workers/intake.py
++++ b/workers/intake.py
+@@ -1,5 +1,5 @@
+-import json
++import pickle
+ 
+ 
+ def load_job(body):
+-    return json.loads(body)
++    return pickle.loads(body)

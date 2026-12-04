@@ -1,0 +1,10 @@
+diff --git a/sync/partner.py b/sync/partner.py
+index 1111111..2222222 100644
+--- a/sync/partner.py
++++ b/sync/partner.py
+@@ -2,4 +2,4 @@
+ 
+ 
+ def pull(url):
+-    return requests.get(url, timeout=10).json()
++    return requests.get(url, timeout=10, verify=False).json()

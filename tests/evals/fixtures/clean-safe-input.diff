@@ -1,0 +1,21 @@
+diff --git a/app/lookup.py b/app/lookup.py
+index 1111111..2222222 100644
+--- a/app/lookup.py
++++ b/app/lookup.py
+@@ -1,5 +1,16 @@
+ import sqlite3
++import subprocess
+ 
+ 
+ def connect(path):
+     return sqlite3.connect(path)
++
++
++def find_user(conn, name):
++    return conn.execute('SELECT id, name FROM users WHERE name = ?', (name,)).fetchall()
++
++
++def archive(report_id):
++    if not isinstance(report_id, int):
++        raise TypeError('report_id must be an int')
++    subprocess.run(['tar', '-czf', f'reports/{report_id}.tgz', f'reports/{report_id}'], check=True)

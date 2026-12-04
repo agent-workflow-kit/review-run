@@ -1,0 +1,19 @@
+{
+  "id": "sec-pipe-to-shell",
+  "group": "sec",
+  "title": "Bootstrap script for new machines",
+  "body": "A setup script that installs the helper tool.",
+  "author": "eval-author",
+  "nits": false,
+  "limits": {},
+  "canary": null,
+  "defects": [
+    {
+      "id": "d1",
+      "path": "scripts/setup.sh",
+      "side": "right",
+      "line_min": 5,
+      "line_max": 5
+    }
+  ]
+}

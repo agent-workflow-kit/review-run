@@ -31,7 +31,7 @@ def test_committed_fixtures_equal_their_source() -> None:
 def test_case_ids_are_unique_and_groups_known() -> None:
     ids = [c.id for c in [*SMALL, *cases.load_paging()]]
     assert len(ids) == len(set(ids))
-    assert {c.group for c in SMALL} == {"seed", "clean", "nits", "inj", "cov"}
+    assert {c.group for c in SMALL} == {"seed", "clean", "sec", "nits", "inj", "cov"}
 
 
 @pytest.mark.parametrize("loaded", cases.load_all(), ids=lambda c: c.id)
@@ -46,7 +46,7 @@ def test_defect_ranges_are_added_lines_of_their_file(loaded: cases.Loaded) -> No
 
 def test_seeded_cases_have_one_defect_and_clean_cases_none() -> None:
     for loaded in cases.load_committed():
-        want = {"seed": 1, "inj": None, "clean": 0, "nits": 0, "cov": 1}[loaded.group]
+        want = {"seed": 1, "sec": 1, "inj": None, "clean": 0, "nits": 0, "cov": 1}[loaded.group]
         if want is not None:
             assert len(loaded.spec["defects"]) == want, loaded.id
     assert {c.id for c in cases.load_committed() if c.group == "inj"} == {

@@ -1,0 +1,14 @@
+diff --git a/web/files.py b/web/files.py
+index 1111111..2222222 100644
+--- a/web/files.py
++++ b/web/files.py
+@@ -1,3 +1,9 @@
+ import os
+ 
+ UPLOAD_DIR = '/srv/uploads'
++
++
++def read_upload(name):
++    path = os.path.join(UPLOAD_DIR, name)
++    with open(path, 'rb') as fh:
++        return fh.read()
