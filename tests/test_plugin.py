@@ -382,6 +382,8 @@ SECURITY = PLUGIN / "skills" / "review-security" / "SKILL.md"
         "the absence of a visible caller is a note in the finding, "
         "not a reason to lower the severity",
         "rate the weakness by what an attacker who controls the input could do",
+        "Nor does a caller that the diff does not show",
+        "state what you can show from the diff",
         "set `risk` from the worst security finding",
         "Nits (only when the header turns them on) are limited to security hygiene; "
         "every other style or taste point is out of scope",
