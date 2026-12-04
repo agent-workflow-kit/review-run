@@ -26,6 +26,8 @@ def test_diag_free_space_reading_while_idle(tmp_path: Path) -> None:
     pytest.skip(f"DIAG max drop in free bytes {worst[0]}, in free inodes {worst[1]}, base {base}")
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS diagnostic")
+@pytest.mark.real_process_table
 def test_diag_environment_scan_finds_the_marker(tmp_path: Path) -> None:
     script = tmp_path / "s.py"
     script.write_text("import time; time.sleep(8)\n")
