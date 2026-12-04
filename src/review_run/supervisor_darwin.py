@@ -1,0 +1,362 @@
+"""The supervisor of an unsandboxed code run on macOS (issue #156).
+
+It is started by the gateway as a script (``python -I supervisor_darwin.py``), never imported by
+the tool: it is the macOS counterpart of the Linux supervisor program embedded in ``gateway``,
+which needs ``PR_SET_CHILD_SUBREAPER``, pidfds, ``PR_SET_PDEATHSIG`` and ``/proc``. macOS has none
+of these, so this one uses what is portable:
+
+* **Process group.** The command runs in the supervisor's own group (the supervisor leads its own
+  session), so the runner's group kill and the guardian's reach every member that did not call
+  ``setsid`` or ``setpgid``, even after the supervisor itself was killed.
+* **Process table samples.** ``ps`` is read every ``SAMPLE`` seconds and every process below the
+  supervisor is recorded with its start time. A recorded process is still ours after it was
+  re-parented to ``launchd`` (its parent ended), as long as the same pid still has the same start
+  time; a process that is not in the table any more, or has another start time, is dropped.
+* **A marker in the command's environment** (``RR_CODE_RUN``, a random token per run). ``ps -E``
+  lists the environment of the user's own processes, so a process that was never sampled while it
+  was a descendant (a double fork and ``setsid`` between two samples) is still found by the token
+  it inherited. A command that clears its environment before it forks escapes this.
+* **A guardian process.** macOS has no parent-death signal, so the supervisor forks a guardian
+  (own session) that holds the read end of a pipe whose write end only the supervisor has. When the
+  supervisor ends without saying ``done`` (SIGKILL, out of memory) the pipe reaches end of file and
+  the guardian kills the supervisor's group and every recorded process, as the supervisor would.
+  The supervisor itself watches its parent (the runner) and ends the command when it changes.
+
+A signal goes only to a pid that was in a table read a moment before (never a guessed pid); the
+window between that read and the signal is a few milliseconds, and macOS hands out pids in
+sequence, so a reuse inside it is not a practical case. What this cannot guarantee (residual risk,
+docs/interface.md, Platform notes): a daemon that double-forks and calls ``setsid`` between two
+samples and clears its environment, or one that cannot be signaled, is not found; one that is found
+and cannot be ended is reported as ``leaked``.
+
+Arguments: status fd, SIGTERM grace, the parent's pid, ``limits`` or ``-``, then the command.
+SIGTERM: SIGTERM to the group, SIGKILL for every recorded process after the grace; SIGUSR1: SIGKILL
+at once. The status is ``{"code": n}`` or ``{"signal": n}``, plus ``"leaked": true`` when processes
+remained after the bound. No dependencies beyond the standard library.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import resource
+import secrets
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+
+PS = "/bin/ps"
+PS_ENV = {"PATH": "/bin:/usr/bin", "LC_ALL": "C", "TZ": "UTC"}
+TABLE_ARGS = ("-A", "-ww", "-o", "pid=,ppid=,pgid=,stat=,lstart=")
+# The environment of the user's own processes appended to the command column (macOS: ``-E``; the
+# BSD form is what the procps ``ps`` of Linux understands, so the script can be tested there).
+ENV_ARGS = (
+    ("-A", "-ww", "-E", "-o", "pid=,command=")
+    if sys.platform == "darwin"
+    else ("ewwx", "-o", "pid=,command=")
+)
+MARKER = "RR_CODE_RUN"
+SAMPLE = 0.1  # seconds between two reads of the process table
+MARK_EVERY = 10  # samples between two environment scans (the scan is the dearer read)
+ROUNDS = 100  # passes of the final clean-up
+PAUSE = 0.1  # seconds between two passes: the clean-up is bounded to ROUNDS * PAUSE
+PS_TIMEOUT = 10.0
+
+
+@dataclass(frozen=True)
+class Proc:
+    ppid: int
+    pgid: int
+    start: str
+    dead: bool  # a zombie: it ended, only its parent has not collected it
+
+
+Table = dict[int, Proc]
+
+
+def parse_table(text: str) -> Table:
+    """The process table of ``ps -o pid=,ppid=,pgid=,stat=,lstart=`` (the start time is the rest of
+    the line, whitespace folded). Lines that do not parse are skipped."""
+    table: Table = {}
+    for line in text.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) != 5:
+            continue
+        try:
+            pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        table[pid] = Proc(ppid, pgid, " ".join(parts[4].split()), parts[3].startswith("Z"))
+    return table
+
+
+def marked_pids(text: str, token: str) -> set[int]:
+    """The pids whose line of ``ps -o pid=,command=`` (environment appended) holds the marker."""
+    pattern = re.compile(r"(?:^|\s)" + MARKER + "=" + re.escape(token) + r"(?:\s|$)")
+    found: set[int] = set()
+    for line in text.splitlines():
+        head = line.split(None, 1)[0] if line.strip() else ""
+        if head.isdigit() and pattern.search(line):
+            found.add(int(head))
+    return found
+
+
+def _ps(args: Iterable[str]) -> tuple[int, str] | None:
+    """Run ``ps``; its pid (which is in its own table) and its output, or ``None`` on a failure."""
+    try:
+        proc = subprocess.Popen(
+            [PS, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=PS_ENV,
+            close_fds=True,
+        )
+    except OSError:
+        return None
+    try:
+        out, _ = proc.communicate(timeout=PS_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        proc.kill()  # the exact process started here
+        proc.communicate()
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.pid, out.decode("utf-8", "replace")
+
+
+def snapshot() -> Table | None:
+    """The process table without the ``ps`` that read it; ``None`` when it cannot be read."""
+    got = _ps(TABLE_ARGS)
+    if got is None:
+        return None
+    table = parse_table(got[1])
+    table.pop(got[0], None)
+    return table
+
+
+def scan(token: str) -> set[int] | None:
+    """The pids that carry the run's marker; ``None`` when the environments cannot be read."""
+    got = _ps(ENV_ARGS)
+    if got is None:
+        return None
+    return marked_pids(got[1], token) - {got[0]}
+
+
+def kill_pid(pid: int) -> None:
+    if pid <= 1:
+        return
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+class Tracker:
+    """Every live process that belongs to the run, with its start time, kept across samples."""
+
+    def __init__(self, me: int, group: int, exclude: Iterable[int] = ()) -> None:
+        self.me = me
+        self.group = group
+        self.exclude = set(exclude) | {me}
+        self.known: dict[int, str] = {}
+
+    def update(self, table: Table, marked: Iterable[int] = ()) -> None:
+        """Re-read what belongs to the run: the recorded processes that are still the same, the
+        children of ``me`` and of every recorded process (walked down), the members of the group
+        and the processes carrying the marker."""
+        live = {pid: p for pid, p in table.items() if not p.dead}
+        known = {pid: s for pid, s in self.known.items() if pid in live and live[pid].start == s}
+        kids: dict[int, list[int]] = {}
+        for pid, p in live.items():
+            kids.setdefault(p.ppid, []).append(pid)
+        todo = [self.me, *known]
+
+        def add(pid: int) -> None:
+            if pid in live and pid not in self.exclude and pid not in known:
+                known[pid] = live[pid].start
+                todo.append(pid)
+
+        for pid in marked:
+            add(pid)
+        for pid, p in live.items():
+            if p.pgid == self.group:
+                add(pid)
+        while todo:
+            for child in kids.get(todo.pop(), ()):
+                add(child)
+        self.known = known
+
+
+def end_all(
+    tracker: Tracker,
+    token: str,
+    *,
+    rounds: int = ROUNDS,
+    pause: float = PAUSE,
+    read_table: Callable[[], Table | None] = snapshot,
+    read_marked: Callable[[str], set[int] | None] = scan,
+    kill: Callable[[int], None] = kill_pid,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Kill everything that belongs to the run until nothing is left. ``True`` when a pass found
+    nothing; ``False`` when the bound was reached (or the process table could not be read) first."""
+    for _ in range(rounds):
+        table = read_table()
+        if table is not None:  # an unreadable environment scan finds nothing (best effort)
+            tracker.update(table, read_marked(token) or ())
+            if not tracker.known:
+                return True
+            for pid in list(tracker.known):
+                kill(pid)
+        sleep(pause)
+    return False
+
+
+def guard(lifeline: int, supervisor: int) -> None:
+    """The guardian (a forked process, never returns): reads the supervisor's records from the
+    lifeline; on ``done`` it just ends, on end of file without it the supervisor is gone and the
+    run is ended here."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGUSR1, signal.SIG_DFL)
+    tracker = Tracker(supervisor, supervisor, exclude={os.getpid()})
+    token = ""
+    buf = b""
+    while True:
+        try:
+            data = os.read(lifeline, 65536)
+        except InterruptedError:
+            continue
+        except OSError:
+            data = b""
+        if not data:
+            break
+        buf += data
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if line == b"done":
+                os._exit(0)
+            try:
+                doc = json.loads(line)
+                token = str(doc["token"])
+                tracker.known = {int(k): str(v) for k, v in doc["known"].items()}
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+    try:
+        os.killpg(supervisor, signal.SIGKILL)
+    except OSError:
+        pass
+    if token:
+        end_all(tracker, token)
+    os._exit(0)
+
+
+def _tell(fd: int, text: str) -> None:
+    try:
+        os.write(fd, text.encode("utf-8") + b"\n")
+    except OSError:
+        pass
+
+
+def main(argv: list[str]) -> None:
+    fd, grace, parent, lim = int(argv[0]), float(argv[1]), int(argv[2]), argv[3]
+    command = argv[4:]
+    state: dict[str, str | None] = {"mode": None}
+
+    def on_term(*_: object) -> None:
+        state["mode"] = state["mode"] or "term"
+
+    def on_kill(*_: object) -> None:
+        state["mode"] = "kill"
+
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGUSR1, on_kill)
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    if os.getppid() != parent:
+        os._exit(1)
+    if lim == "limits":
+        for res, want in (
+            (resource.RLIMIT_FSIZE, 256 << 20),
+            (resource.RLIMIT_CORE, 0),
+            (resource.RLIMIT_NOFILE, 1024),
+        ):
+            _, hard = resource.getrlimit(res)
+            new = want if hard == resource.RLIM_INFINITY else min(hard, want)
+            resource.setrlimit(res, (new, new))
+    me = os.getpid()
+    token = secrets.token_hex(8)
+    lifeline_r, lifeline_w = os.pipe()
+    guardian = os.fork()
+    if guardian == 0:
+        os.close(lifeline_w)
+        os.close(fd)
+        os.setsid()
+        guard(lifeline_r, me)
+    os.close(lifeline_r)
+    env = dict(os.environ)
+    env[MARKER] = token
+    try:
+        # The command stays in this process's group: a group signal reaches it and its descendants
+        # that did not leave the group, even from the runner after this process was killed.
+        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, close_fds=True, env=env)
+    except OSError:
+        os.write(fd, b'{"code": 127}')
+        _tell(lifeline_w, "done")
+        os._exit(0)
+    tracker = Tracker(me, me, exclude={guardian})
+    sent: dict[int, str] = {}
+
+    def refresh(*, marked: bool) -> None:
+        nonlocal sent
+        table = snapshot()
+        if table is None:
+            return
+        found = scan(token) if marked else None
+        tracker.update(table, found or ())
+        if tracker.known != sent:
+            sent = dict(tracker.known)
+            _tell(lifeline_w, json.dumps({"token": token, "known": sent}))
+
+    term_at: float | None = None
+    next_sample, samples = 0.0, 0
+    while proc.poll() is None:
+        now = time.monotonic()
+        if os.getppid() != parent:
+            state["mode"] = "kill"
+        if state["mode"] == "term" and term_at is None:
+            refresh(marked=True)
+            term_at = now
+            try:
+                os.killpg(me, signal.SIGTERM)  # this process handles it (on_term)
+            except OSError:
+                pass
+        if term_at is not None and now - term_at >= grace:
+            state["mode"] = "kill"
+        if state["mode"] == "kill":
+            refresh(marked=True)
+            for pid in list(tracker.known):
+                kill_pid(pid)
+            kill_pid(proc.pid)
+        elif now >= next_sample:
+            samples += 1
+            refresh(marked=samples % MARK_EVERY == 0)
+            next_sample = time.monotonic() + SAMPLE
+        time.sleep(0.02)
+    code = proc.returncode
+    result: dict[str, object] = {"signal": -code} if code < 0 else {"code": code}
+    if not end_all(tracker, token):
+        result["leaked"] = True
+    try:
+        os.write(fd, json.dumps(result).encode())
+    except OSError:
+        pass
+    _tell(lifeline_w, "done")
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
