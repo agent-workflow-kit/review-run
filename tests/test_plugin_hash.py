@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -104,6 +105,9 @@ def test_order_of_arguments_does_not_matter_only_the_realpath_order(tmp_path: Pa
     assert plugin_dirs_sha256([str(a), str(b)]) != plugin_dirs_sha256([str(a)])
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason="APFS refuses file names that are not valid UTF-8 (EILSEQ)"
+)
 def test_non_utf8_names_are_hashed_as_bytes(tmp_path: Path) -> None:
     plugin = make_plugin(tmp_path)
     before = plugin_dirs_sha256([str(plugin)])
@@ -286,6 +290,9 @@ def _frame(kind: bytes, mode: int, rel: bytes, body: bytes | None = None) -> byt
     return out
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason="APFS refuses file names that are not valid UTF-8 (EILSEQ)"
+)
 def test_known_answer_nested_tree_with_byte_sorted_names(tmp_path: Path) -> None:
     """Directories carry the ``d`` tag, children follow their directory, names sort as bytes
     (``U+FF21`` is ``ef bc a1``, below the raw byte ``ff``, though its code point is above)."""

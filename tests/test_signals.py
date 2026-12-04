@@ -28,7 +28,7 @@ from review_run.runner import Interrupted, run_review
 from review_run.store import Run, Store, lease_name
 from tests.conftest import validate_against
 from tests.helpers import Result, run_cli
-from tests.proc_guard import ProcTracker
+from tests.proc_guard import ProcTracker, process_state
 from tests.run_helpers import CALLER, PR_URL, World
 from tests.test_meta import artifact_text
 
@@ -125,7 +125,7 @@ def wait_for_file(path: Path) -> None:
 
 
 def alive(pid: int) -> bool:
-    return Path(f"/proc/{pid}").exists()
+    return process_state(pid) is not None  # a zombie still counts: it is not yet reaped
 
 
 def run_guarded(world: World, **opts: Any) -> Run:

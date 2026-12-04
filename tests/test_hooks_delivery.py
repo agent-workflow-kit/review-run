@@ -22,6 +22,7 @@ from review_run.gateway import CompletedRun, ToolMissing
 from review_run.store import Store, format_time
 from tests.fake_gateway import Call, FakeGateway, ok
 from tests.hooks_helpers import PY, appender, event_row, seed
+from tests.proc_guard import process_state
 
 SH = "/bin/sh"
 WORKER = Path(__file__).resolve().parent / "hooks_worker.py"
@@ -460,14 +461,9 @@ time.sleep(60)
     leader, member = (int(x) for x in pids.read_text().split())
     for pid in (leader, member):
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and Path(f"/proc/{pid}/stat").exists():
-            stat = Path(f"/proc/{pid}/stat").read_text()
-            if stat[stat.rindex(")") + 2] == "Z":
-                break
+        while time.monotonic() < deadline and process_state(pid) not in (None, "Z"):
             time.sleep(0.02)
-        assert not Path(f"/proc/{pid}/stat").exists() or (
-            Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] == "Z"
-        )
+        assert process_state(pid) in (None, "Z")  # ended (a zombie is dead, only unreaped)
     assert event_row(store, event_id)[:2] == (1, 0)  # still pending: redelivered later
     assert [r["code"] for r in log_records(root)] == ["timeout"]
 

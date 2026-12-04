@@ -220,6 +220,7 @@ def test_linux_never_uses_the_gateway(fake_gateway: FakeGateway) -> None:
     assert fake_gateway.calls == []
 
 
+@pytest.mark.real_process_table
 @pytest.mark.skipif(sys.platform != "darwin", reason="reads the real macOS process table")
 def test_real_macos_identity_roundtrip() -> None:
     me = current()

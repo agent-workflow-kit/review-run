@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import stat
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -12,14 +15,47 @@ import pytest
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from review_run import sandbox
+from review_run import gateway, procid, sandbox
 from tests.fake_gateway import fake_gateway  # noqa: F401  (fixture)
 from tests.fakes import fakebin, launch_inputs  # noqa: F401  (fixtures)
-from tests.proc_guard import proc_tracker  # noqa: F401  (autouse fixture)
+from tests.linux_only import LINUX_ONLY
+from tests.proc_guard import REAL_POPEN, proc_tracker  # noqa: F401  (autouse fixture)
 from tests.run_helpers import routed, world  # noqa: F401  (fixtures)
 
 # The real sandbox lookup, before the autouse fixture below filters it (for the lookup's tests).
 REAL_WHICH = sandbox._which  # pyright: ignore[reportPrivateUsage]
+
+
+def _short_temp_root() -> None:
+    """macOS's per-user temp directory (/var/folders/xx/.../T, 100+ characters once resolved) makes
+    every test path long enough to cross limits that Linux's /tmp never reaches: the 200-character
+    human error line (the fix command names the plugin path only if it fits) and the 104-byte
+    AF_UNIX path. Linux tests live in /tmp; give macOS a short root too. A BSD directory hands
+    its group to what is created in it, and /tmp's group is not the user's, so the root gets the
+    user's own group (the config tests rely on a file's group being the effective one)."""
+    root = Path(f"/tmp/rrt-{os.getuid()}")  # noqa: S108
+
+    def private() -> bool:  # a link, another owner's directory or a loose mode is never used
+        info = root.lstat()
+        return (
+            stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.getuid()
+            and info.st_mode & 0o777 == 0o700
+        )
+
+    try:
+        root.mkdir(mode=0o700, exist_ok=True)
+        if private():  # checked before the chown, which would follow a link
+            os.chown(root, -1, os.getegid())
+            if private():
+                # the directory stays after the tests (pytest keeps the last 3 base temps in it)
+                os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", str(root))
+    except OSError:
+        pass  # keep the default temp directory
+
+
+if sys.platform == "darwin":
+    _short_temp_root()
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
 
@@ -191,6 +227,52 @@ def strict_temp_roots(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config_semantic, "_TEMP_BIND_ROOTS", ("/tmp", "/var/tmp"))  # noqa: S108
 
 
+_BOOT_ID_CACHE: dict[tuple[str, ...], gateway.CompletedRun] = {}
+
+
+@pytest.fixture(autouse=True)
+def macos_process_identity(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On macOS the process identity of a PID comes from ``ps`` and ``sysctl`` (no ``/proc``).
+    Tests that store or check a runner identity would then reach the process guard and the fake
+    gateway on every call. Give them the real, read-only tools directly, outside the gateway; on
+    Linux nothing changes. ``tests/test_procid_macos.py`` tests the gateway path itself and keeps
+    the real one."""
+    if sys.platform != "darwin" or request.module.__name__.endswith("test_procid_macos"):
+        return
+
+    def direct(argv: list[str]) -> gateway.CompletedRun | None:
+        key = tuple(argv)
+        if key in _BOOT_ID_CACHE:  # the boot session does not change while the tests run
+            return _BOOT_ID_CACHE[key]
+        done = _direct(argv)
+        if done is not None and argv[0] == procid._SYSCTL and done.returncode == 0:  # pyright: ignore[reportPrivateUsage]
+            _BOOT_ID_CACHE[key] = done
+        return done
+
+    def _direct(argv: list[str]) -> gateway.CompletedRun | None:
+        try:
+            proc = REAL_POPEN(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=dict(procid._MAC_ENV),  # pyright: ignore[reportPrivateUsage]
+            )
+        except OSError:
+            return None
+        try:
+            out, err = proc.communicate(timeout=procid._MAC_TIMEOUT)  # pyright: ignore[reportPrivateUsage]
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            return None
+        return gateway.CompletedRun(
+            tuple(argv), proc.returncode, gateway.decode(out), gateway.decode(err)
+        )
+
+    monkeypatch.setattr(procid, "_mac_run", direct)
+
+
 @pytest.fixture(autouse=True)
 def restore_umask() -> Iterator[None]:
     """`main()` sets umask 077 for the process; give every test the original back."""
@@ -212,3 +294,23 @@ def validate_against(schema_name: str, instance: object) -> None:
     """Validate ``instance`` against ``schemas/<schema_name>`` (e.g. ``cli/error.json``)."""
     doc = json.loads((SCHEMAS / schema_name).read_text(encoding="utf-8"))
     Draft202012Validator(doc, registry=_registry()).validate(instance)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Off Linux, skip the tests named in ``tests/linux_only.py``, each with its stated reason."""
+    if sys.platform.startswith("linux"):
+        return
+    for item in items:
+        reason = LINUX_ONLY.get(item.nodeid.split("[", 1)[0])
+        if reason is not None:
+            item.add_marker(pytest.mark.skip(reason=reason))
+
+
+@pytest.fixture
+def linux_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``sandbox.probe`` judge the host as Linux (identity there). On macOS it would answer
+    ``unsupported`` before reaching the fake ``bwrap``; a test of the logic around the probe (the
+    skip order, the leak cap, the prompt) needs the fake's verdict. Tests of the platform answer
+    itself patch the probe the other way and must not request this."""
+    real = sandbox.probe
+    monkeypatch.setattr(sandbox, "probe", lambda **kw: real("linux", **kw))

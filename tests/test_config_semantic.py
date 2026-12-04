@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
+import sys
 from pathlib import Path
 
 import pytest
@@ -358,6 +360,14 @@ def test_ro_binds_textual_credential_components_are_refused() -> None:
 def test_ro_binds_system_locations_are_refused(path: str) -> None:
     if not Path(path).exists():
         pytest.skip(f"{path} does not exist here")
+    if (
+        path == "/home"
+        and sys.platform == "darwin"
+        and not Path(pwd.getpwuid(os.geteuid()).pw_dir)
+        .resolve()
+        .is_relative_to(Path("/home").resolve())
+    ):
+        pytest.skip("macOS: /home is an automount, not an ancestor of the user's home")
     assert keys_of(binds(path)) == [ro_key()]
 
 

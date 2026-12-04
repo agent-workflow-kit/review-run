@@ -421,7 +421,8 @@ def host(tmp_path: Path) -> dict[str, str]:
 
 
 def open_fds() -> set[int]:
-    return {int(n) for n in os.listdir("/proc/self/fd")}
+    fd_dir = "/proc/self/fd" if os.path.isdir("/proc/self/fd") else "/dev/fd"  # macOS: /dev/fd
+    return {int(n) for n in os.listdir(fd_dir)}
 
 
 def test_an_ro_bind_is_opened_validated_and_bound_by_descriptor(
@@ -1097,9 +1098,7 @@ def test_prepare_runs_nothing_when_the_filter_cannot_be_made(
 ) -> None:
     work = tmp_path / "wt"
     work.mkdir()
-    rt = tmp_path / "rt"
-    rt.mkdir()
-    for failure, reason in (
+    for failure, reason in (  # no ro_binds: nothing here needs O_PATH, so it runs off Linux too
         (seccomp.UnsupportedArch("x"), "sandbox_unsupported"),
         (OSError(24, "Too many open files"), "sandbox_unavailable"),
     ):
@@ -1110,13 +1109,11 @@ def test_prepare_runs_nothing_when_the_filter_cannot_be_made(
         monkeypatch.setattr(seccomp, "open_fd", broken)
         before = open_fds()
         with pytest.raises(SandboxSkip) as info:
-            with sandbox.prepare(
-                cfg(ro_binds=[str(rt)], sandbox=mode), str(work), probe_fn=lambda: OK, host_env=host
-            ):
+            with sandbox.prepare(cfg(sandbox=mode), str(work), probe_fn=lambda: OK, host_env=host):
                 raise AssertionError("a plan without the filter must never exist")
         assert info.value.reason == reason
         assert info.value.filter_missing is True
-        assert open_fds() == before  # the opened bind was closed
+        assert open_fds() == before  # nothing was left open
 
 
 def test_prepare_never_yields_an_argv_without_the_filter(

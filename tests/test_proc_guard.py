@@ -79,6 +79,14 @@ def test_pty_fork_is_refused() -> None:
 
 
 def _alive(pid: int) -> bool:
+    if not os.path.isdir("/proc"):  # macOS: no /proc; a signal-0 probe (a zombie also answers)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return False
+        return True
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
     except OSError:
