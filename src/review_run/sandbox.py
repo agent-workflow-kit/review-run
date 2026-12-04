@@ -412,6 +412,10 @@ def open_ro_binds(
     an entry that equals, contains or lies inside the throwaway is refused too."""
     if len(entries) > MAX_RO_BINDS:
         raise RoBindRefused("too many ro_binds")
+    if entries and not sys.platform.startswith("linux"):
+        # bwrap (the only user of these descriptors) exists on Linux only, and ``decide`` never
+        # picks a sandbox elsewhere; with no ``O_PATH`` and no ``/proc`` nothing can be bound
+        raise RoBindRefused("cannot be opened as a directory")
     opened = OpenedBinds()
     try:
         for entry in entries:

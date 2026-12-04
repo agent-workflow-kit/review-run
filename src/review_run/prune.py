@@ -42,6 +42,7 @@ import errno
 import os
 import resource
 import stat
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -120,14 +121,26 @@ def _soft_nofile_limit() -> int:
     return resource.getrlimit(resource.RLIMIT_NOFILE)[0]
 
 
-_PATH_FLAGS: Final = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_BASE_PIN_FLAGS: Final = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+#: macOS ``O_EVTONLY`` (``<sys/fcntl.h>``): open for notifications only, so a directory without
+#: owner access can be opened without a read permission check; not in Python's ``os``.
+_DARWIN_O_EVTONLY: Final = 0x8000
 
 
 def _chmod_directory(parent_fd: int, name: str, info: os.stat_result) -> None:
     """``chmod 0700`` the directory ``name`` without ever following a link: pin the entry with an
-    ``O_PATH|O_NOFOLLOW|O_DIRECTORY`` descriptor, compare it with ``info`` and chmod through
-    ``/proc/self/fd`` (the inode behind the descriptor). No fallback to a path-based chmod."""
-    pin = os.open(name, _PATH_FLAGS, dir_fd=parent_fd)
+    ``O_NOFOLLOW|O_DIRECTORY`` descriptor that needs no access to it, compare it with ``info`` and
+    chmod the inode behind the descriptor. No fallback to a path-based chmod.
+
+    Linux opens ``O_PATH`` and chmods through ``/proc/self/fd``; macOS opens ``O_EVTONLY`` and
+    calls ``fchmod``. Another platform has neither, so nothing is chmodded (``delete_failed``)."""
+    if sys.platform.startswith("linux"):
+        flags = os.O_PATH | _BASE_PIN_FLAGS
+    elif sys.platform == "darwin":
+        flags = _DARWIN_O_EVTONLY | _BASE_PIN_FLAGS
+    else:
+        raise RemoveError("delete_failed")
+    pin = os.open(name, flags, dir_fd=parent_fd)
     try:
         pinned = os.fstat(pin)
         if (
@@ -137,7 +150,10 @@ def _chmod_directory(parent_fd: int, name: str, info: os.stat_result) -> None:
         ):
             raise RemoveError("unsafe_path")
         try:
-            os.chmod(f"/proc/self/fd/{pin}", 0o700)
+            if sys.platform.startswith("linux"):
+                os.chmod(f"/proc/self/fd/{pin}", 0o700)
+            else:
+                os.fchmod(pin, 0o700)
         except OSError:
             raise RemoveError("delete_failed") from None
     finally:
