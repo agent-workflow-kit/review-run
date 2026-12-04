@@ -425,7 +425,7 @@ def test_the_security_skill_floors_pass_its_recorded_level_and_each_one_can_fail
     floors = json.loads(path.read_text(encoding="utf-8"))
     recorded = json.loads(json.dumps(RECORDED))
     recorded["all"]["done_rate"] = 0.98
-    recorded["sec"] = {"recall_loose": 0.93, "recall": 0.93}
+    recorded["sec"] = {"recall_loose": 0.93, "recall": 0.93, "severity_lowered": 0}
     assert score.check_thresholds(recorded, floors) == []
     for group, rules in floors.items():
         for key, limit in rules.items():
