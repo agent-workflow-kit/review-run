@@ -326,6 +326,25 @@ def test_prune_on_macos_never_follows_a_link(
         elsewhere.chmod(0o700)
 
 
+def test_prune_on_macos_a_failed_chmod_is_a_closed_failure(
+    monkeypatch: pytest.MonkeyPatch, locked: tuple[int, Path, os.stat_result]
+) -> None:
+    fd, victim, info = locked
+    on_platform(monkeypatch, prune, "darwin")
+
+    def refuse(*_a: object, **_kw: object) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(prune.os, "chmod", refuse)
+    try:
+        with pytest.raises(prune.RemoveError) as err:
+            prune._chmod_directory(fd, "victim", info)  # noqa: SLF001
+    finally:
+        monkeypatch.undo()  # the fixture's own cleanup chmods
+    assert err.value.code == "delete_failed"
+    assert victim.stat().st_mode & 0o777 == 0o500
+
+
 def test_prune_on_another_platform_chmods_nothing(
     monkeypatch: pytest.MonkeyPatch, locked: tuple[int, Path, os.stat_result]
 ) -> None:

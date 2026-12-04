@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import os
 import socket
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -501,6 +502,10 @@ def test_an_entry_swapped_for_a_link_before_the_chmod_is_never_chmodded(
         outside.chmod(0o700)
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="Linux chmods through /proc/self/fd; macOS chmods by name (tests/test_non_linux_import.py)",
+)
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores modes")
 def test_without_proc_the_chmod_is_a_closed_failure_with_no_fallback(
     root: Path, monkeypatch: pytest.MonkeyPatch
