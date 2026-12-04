@@ -642,3 +642,27 @@ def test_filters_text_is_sanitized() -> None:
     f = tui.Filters(states=("done",), repo="a\x1b[31mb", labels=("k=v",), since_text="1h")
     text = f.text()
     assert text == "state=done repo=a<U+001B>[31mb label=k=v since=1h"
+
+
+def test_the_tui_modules_load_nothing_that_can_change_a_run(tmp_path: Any) -> None:
+    """Read-only (interface.md, TUI): importing the view pulls in no module that recovers,
+    finalizes, waits, resumes, cancels or launches, so it cannot expire or repair a run."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, review_run.tui, review_run.tui_model\n"
+        "bad = {'recovery', 'waiting', 'reconcile', 'finalize', 'ending', 'resume', 'cancel',\n"
+        "       'runner', 'launch'}\n"
+        "print(sorted(m for m in sys.modules if m.removeprefix('review_run.') in bad))\n"
+    )
+    env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "config")}
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-I", "-c", code],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert out.stdout.strip() == "[]", out.stdout

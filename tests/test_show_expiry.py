@@ -13,6 +13,7 @@ as ``show`` calls it. Read-only entry points (``show --no-refresh``, ``list``, `
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,8 @@ import pytest
 from review_run import procid
 from review_run.ending import Ender
 from review_run.reconcile import ReconcileOptions, reconcile
-from review_run.store import Run, Store, lease_name
+from review_run.recovery import RecoverOptions, recover_run
+from review_run.store import Run, Store, default_state_root, lease_name
 from review_run.waiting import refresh_for_show
 from tests.crash_helpers import (
     PY_SHELL,
@@ -139,10 +141,10 @@ def test_a_newer_finished_run_is_finalized_by_show_not_expired(world: World) -> 
     done, run_id = aged(world)
     agent = stored(world, run_id).agent_id or ""
     resumed = world.fb.run("agent-spawn", "resume", agent, "--wait", "--json")
-    assert resumed.returncode in (0, 13), resumed.stderr
+    assert resumed.returncode == 0, resumed.stderr  # the resumed run finished ``done``
     show(world, done, run_id)
     row = stored(world, run_id)
-    assert row.state == "done" and row.reason != "expired"
+    assert (row.state, row.reason, row.exit_code) == ("done", None, 0)
 
 
 def test_a_missing_agent_spawn_leaves_the_run_unchanged(world: World) -> None:
@@ -158,7 +160,7 @@ def test_a_missing_agent_spawn_leaves_the_run_unchanged(world: World) -> None:
 
 
 def test_a_config_that_does_not_load_means_no_expiry_in_show(world: World, tmp_path: Path) -> None:
-    done, run_id = aged(world)
+    _, run_id = aged(world)
     refresh_for_show(world.root, run_id, config_path=tmp_path / "missing.yaml")
     assert stored(world, run_id).state == "escalated"
 
@@ -187,22 +189,104 @@ def test_a_lease_held_by_a_live_process_makes_show_skip_and_reconcile_finish(
 # -- read-only entry points never expire --------------------------------------------------------------
 
 
+def cli_root(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the CLI's default state root at the world's, so ``run_cli`` sees its runs."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(world.tmp / "xdg-state"))
+    world.root = default_state_root()
+
+
 def test_no_refresh_list_and_read_only_list_never_expire(
     world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tests.helpers import run_cli
 
-    monkeypatch.setenv("XDG_STATE_HOME", str(world.tmp / "xdg-state"))
+    cli_root(world, monkeypatch)
     done, run_id = aged(world)
     cfg = str(done.config_path)
     calls_before = list(world.router.calls)
-    for argv in (("show", "--no-refresh"), ("show", "--no-refresh", "--draft")):
-        run_cli(capsys, "--config", cfg, "--json", *argv, run_id)
+    shown = run_cli(capsys, "--config", cfg, "--json", "show", "--no-refresh", run_id)
+    assert shown.code == 0 and shown.envelope()["state"] == "escalated"
+    draft = run_cli(capsys, "--config", cfg, "--json", "show", "--no-refresh", "--draft", run_id)
+    assert draft.code == 10 and draft.envelope()["error"]["code"] == "not_found"  # no draft yet
     for flags in ((), ("--read-only",)):
-        run_cli(capsys, "--config", cfg, "--json", "list", *flags)
+        listed = run_cli(capsys, "--config", cfg, "--json", "list", *flags)
+        assert listed.code == 0
+        assert [r["state"] for r in listed.envelope()["runs"]] == ["escalated"]
     assert stored(world, run_id).state == "escalated"
     assert world.router.calls == calls_before  # not one sibling call
     assert teardowns(world) == 0 and hook_lines(done.out) == []
+
+
+def test_the_refreshing_show_command_prints_the_expired_run_and_delivers_once(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.helpers import run_cli
+
+    cli_root(world, monkeypatch)
+    done, run_id = aged(world)
+    res = run_cli(capsys, "--config", str(done.config_path), "--json", "show", run_id)
+    assert res.code == 0, res.err  # show exits 0 whenever it printed; the outcome is in the object
+    doc = res.envelope()
+    assert (doc["state"], doc["reason"], doc["exit_code"]) == ("failed", "expired", 12)
+    assert_expired_once(world, done, run_id)  # one post-run delivery, one teardown
+
+
+# -- the age boundary and the lease re-read ---------------------------------------------------------
+
+TTL = dt.timedelta(days=7)
+SINCE = dt.datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt.UTC)
+
+
+def judge_at(world: World, done: DoneWorld, run_id: str, now: dt.datetime) -> None:
+    """The refreshing pass of ``show`` with an injected clock and the ttl of 7 days."""
+    opts = RecoverOptions(
+        by="show",
+        config_path=done.config_path,
+        ttl=TTL,
+        now=lambda: now,
+        judge_escalated=True,
+        shell=PY_SHELL,
+    )
+    recover_run(world.root, run_id, opts, escalated=True)
+
+
+def test_the_age_boundary_is_strict_equal_to_the_ttl_is_not_expired(world: World) -> None:
+    done, run_id = aged(world)
+    poke(world.root, run_id, escalated_at=SINCE.strftime("%Y-%m-%dT%H:%M:%S.000Z"))
+    judge_at(world, done, run_id, SINCE + TTL)  # age == ttl
+    assert stored(world, run_id).state == "escalated" and teardowns(world) == 0
+    judge_at(world, done, run_id, SINCE + TTL + dt.timedelta(seconds=1))  # age == ttl + 1 s
+    assert_expired_once(world, done, run_id)
+
+
+def test_the_lease_holder_reads_the_agent_again_before_the_terminal_transaction(
+    world: World,
+) -> None:
+    done, run_id = aged(world)
+    agent = stored(world, run_id).agent_id or ""
+    world.fb.use("agent-spawn", "resume_outcome", outcome="done", never_ends=True)
+    plain = world.router.run
+    fired: list[bool] = []
+    unheld: list[bool] = []  # a ``show`` made without the lease: the first decision
+
+    def run(argv: Any, **kw: Any) -> Any:
+        is_show = str(argv[0]).endswith("agent-spawn") and list(argv[1:2]) == ["show"]
+        if is_show and not fired:
+            with Store.open(world.root) as store:
+                held = store.lease_info(lease_name(run_id)) is not None
+            if not held:
+                unheld.append(True)
+            elif unheld:  # the next look under the lease: a human answers just now
+                assert world.fb.run("agent-spawn", "resume", agent, "--json").returncode == 0
+                fired.append(True)
+        return plain(argv, **kw)
+
+    world.router.run = run  # type: ignore[method-assign]
+    show(world, done, run_id)
+    assert fired == [True]  # the lease path was reached and the agent changed under it
+    assert stored(world, run_id).state == "escalated"
+    assert teardowns(world) == 0 and world.fb.calls("agent-spawn", "stop") == []
+    assert hook_lines(done.out) == []
 
 
 # -- crash points ---------------------------------------------------------------------------------------
