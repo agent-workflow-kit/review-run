@@ -122,27 +122,46 @@ def _soft_nofile_limit() -> int:
 
 
 _BASE_PIN_FLAGS: Final = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-#: macOS ``O_EVTONLY`` (``<sys/fcntl.h>``): open for notifications only, so a directory without
-#: owner access can be opened without a read permission check; not in Python's ``os``.
-# todo(#44): record a real-Mac prune of a mode-000 run directory (O_EVTONLY open + fchmod)
-_DARWIN_O_EVTONLY: Final = 0x8000
+
+
+def _chmod_directory_on_macos(parent_fd: int, name: str, info: os.stat_result) -> None:
+    """macOS has no way to pin a directory without access to it: ``O_EVTONLY`` is refused with
+    EACCES like any open (seen on a hosted macOS run, #44). The entry is compared with ``info``
+    right before and right after a ``chmod`` that never follows a link (``fchmodat`` with
+    ``AT_SYMLINK_NOFOLLOW``, relative to the parent descriptor). What remains is a swap of the
+    entry between the comparison and the ``chmod`` by a process of the same user, who could chmod
+    the target directly anyway: the state root is a private directory (checked at open)."""
+
+    def same() -> bool:
+        now = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        return (
+            stat.S_ISDIR(now.st_mode)
+            and (now.st_dev, now.st_ino) == (info.st_dev, info.st_ino)
+            and now.st_uid == os.geteuid()
+        )
+
+    if not same():
+        raise RemoveError("unsafe_path")
+    try:
+        os.chmod(name, 0o700, dir_fd=parent_fd, follow_symlinks=False)
+    except (OSError, NotImplementedError):  # NotImplementedError: no fchmodat NOFOLLOW
+        raise RemoveError("delete_failed") from None
+    if not same():
+        raise RemoveError("unsafe_path")
 
 
 def _chmod_directory(parent_fd: int, name: str, info: os.stat_result) -> None:
-    """``chmod 0700`` the directory ``name`` without ever following a link: pin the entry with an
-    ``O_NOFOLLOW|O_DIRECTORY`` descriptor that needs no access to it, compare it with ``info`` and
-    chmod the inode behind the descriptor. No fallback to a path-based chmod.
-
-    Linux opens ``O_PATH`` and chmods through ``/proc/self/fd``; macOS opens ``O_EVTONLY`` and
-    calls ``fchmod`` (unverified on a real Mac: tests simulate the platform). Another platform has
+    """``chmod 0700`` the directory ``name`` without ever following a link. Linux: pin the entry
+    with an ``O_PATH|O_NOFOLLOW|O_DIRECTORY`` descriptor that needs no access to it, compare it
+    with ``info`` and chmod the inode behind the descriptor (through ``/proc/self/fd``). macOS:
+    see ``_chmod_directory_on_macos``. No fallback to a path-based chmod. Another platform has
     neither, so nothing is chmodded (``delete_failed``)."""
-    if sys.platform.startswith("linux"):
-        flags = os.O_PATH | _BASE_PIN_FLAGS
-    elif sys.platform == "darwin":
-        flags = _DARWIN_O_EVTONLY | _BASE_PIN_FLAGS
-    else:
+    if sys.platform == "darwin":
+        _chmod_directory_on_macos(parent_fd, name, info)
+        return
+    if not sys.platform.startswith("linux"):
         raise RemoveError("delete_failed")
-    pin = os.open(name, flags, dir_fd=parent_fd)
+    pin = os.open(name, os.O_PATH | _BASE_PIN_FLAGS, dir_fd=parent_fd)
     try:
         pinned = os.fstat(pin)
         if (
@@ -152,10 +171,7 @@ def _chmod_directory(parent_fd: int, name: str, info: os.stat_result) -> None:
         ):
             raise RemoveError("unsafe_path")
         try:
-            if sys.platform.startswith("linux"):
-                os.chmod(f"/proc/self/fd/{pin}", 0o700)
-            else:
-                os.fchmod(pin, 0o700)
+            os.chmod(f"/proc/self/fd/{pin}", 0o700)
         except OSError:
             raise RemoveError("delete_failed") from None
     finally:

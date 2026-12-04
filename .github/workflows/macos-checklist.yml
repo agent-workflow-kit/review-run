@@ -21,7 +21,7 @@ jobs:
   macos:
     name: model-free checks (${{ inputs.runner }})
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
     env:
@@ -60,6 +60,9 @@ jobs:
 
       - name: CLI smoke
         run: |
+          # The runner's shell is `bash -e`: a command that exits non-zero on purpose (the
+          # expected 12 and 2 below) must not end the step before its row is recorded.
+          set +e
           set -uo pipefail
           scratch="$(mktemp -d)"
           export HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/.config" XDG_STATE_HOME="$scratch/home/.local/state"
@@ -90,7 +93,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -uo pipefail
-          uv run pytest -p no:cacheprovider -q --junitxml="$RUNNER_TEMP/subset.xml" \
+          uv run pytest -p no:cacheprovider -q -rs --durations=15 --junitxml="$RUNNER_TEMP/subset.xml" \
             tests/test_procid.py tests/test_procid_macos.py tests/test_path_hardening.py \
             tests/test_fsmodes.py tests/test_store.py tests/test_cron.py tests/test_cli.py \
             tests/test_validate.py tests/test_gateway.py tests/test_list_paging.py
@@ -99,7 +102,7 @@ jobs:
         # Everything model-free, to learn what else breaks on macOS; does not gate the job.
         if: ${{ !cancelled() }}
         continue-on-error: true
-        run: uv run pytest -p no:cacheprovider -q --junitxml="$RUNNER_TEMP/full.xml"
+        run: uv run pytest -p no:cacheprovider -q -rs --durations=40 --junitxml="$RUNNER_TEMP/full.xml"
 
       - name: Job summary
         if: always()

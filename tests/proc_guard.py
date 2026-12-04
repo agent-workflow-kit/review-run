@@ -33,11 +33,38 @@ from typing import Any
 
 import pytest
 
+# The real Popen, taken before any test patches it: the tests' own read-only look at the process
+# table (``process_state``) and the macOS identity source of ``conftest`` use it.
+REAL_POPEN = subprocess.Popen
+
 FAKEBIN = Path(__file__).resolve().parent / "fakebin"
+# What the macOS process identity source runs (``procid``): allowed only under the
+# ``real_process_table`` marker.
+MAC_PROCESS_TABLE_PROGRAMS = ("/bin/ps", "/usr/sbin/sysctl")
 
 
 class RealProgramRefused(AssertionError):
     """A test tried to start a program that is not allowed under test."""
+
+
+def process_state(pid: int) -> str | None:
+    """The one-letter state of ``pid`` (``Z`` is a zombie), or ``None`` when no such process.
+
+    From ``/proc`` where there is one, else from the real ``/bin/ps`` (macOS: ``ps -o stat=``
+    starts with the same letters). Test-side helper only."""
+    if os.path.isdir("/proc"):
+        fields = _proc_fields(pid)
+        return None if fields is None else fields[0]
+    proc = REAL_POPEN(
+        ["/bin/ps", "-o", "stat=", "-p", str(pid)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env={"PATH": "/bin:/usr/bin", "LC_ALL": "C"},
+    )
+    out, _ = proc.communicate(timeout=10)
+    text = out.decode("ascii", "replace").strip()
+    return text[:1] if text else None
 
 
 @dataclass
@@ -63,12 +90,18 @@ def group_members(pgid: int, *, live_only: bool = False) -> list[int]:
 
     A member keeps the id reserved, so while any exists it cannot have been reused by a stranger.
     """
+    has_proc = os.path.isdir("/proc")
     try:
         os.kill(-pgid, 0)  # killpg(pgid, 0); tests that record killpg calls must not see this
     except ProcessLookupError:
         return []  # no process in the group (not even a zombie): nothing to scan for
     except PermissionError:
-        pass  # a member we may not signal: fall through to the scan
+        if not has_proc:
+            return []  # macOS answers EPERM for a group of only zombies: no live member
+    if not has_proc:
+        # No /proc to scan (macOS): the group answers the signal-0 probe, so a member we may
+        # signal is alive. The group id stands in for it; callers only need "non-empty".
+        return [pgid]
     found: list[int] = []
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
@@ -85,6 +118,7 @@ def group_members(pgid: int, *, live_only: bool = False) -> list[int]:
 @dataclass
 class ProcTracker:
     allowed_roots: list[Path]
+    allowed_programs: list[Path] = field(default_factory=list)
     children: list[_Child] = field(default_factory=list)
 
     def check(self, argv0: str) -> None:
@@ -92,6 +126,8 @@ class ProcTracker:
             raise RealProgramRefused(f"refusing to exec by name: {os.path.basename(argv0)!r}")
         real = Path(os.path.realpath(argv0))  # symlinks are followed: only the target counts
         if real == Path(os.path.realpath(sys.executable)):
+            return
+        if real in self.allowed_programs:
             return
         for root in self.allowed_roots:
             if real.is_relative_to(Path(os.path.realpath(root))):
@@ -164,8 +200,14 @@ _OS_ESCAPES = (
 
 
 @pytest.fixture(autouse=True)
-def proc_tracker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ProcTracker]:
+def proc_tracker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[ProcTracker]:
     tracker = ProcTracker([tmp_path.resolve(), tmp_path.absolute(), FAKEBIN])
+    if request.node.get_closest_marker("real_process_table") is not None:
+        # The two read-only programs of the macOS identity source, and only for tests that
+        # say so (they check the real process table).
+        tracker.allowed_programs = [Path(p) for p in MAC_PROCESS_TABLE_PROGRAMS]
     real_popen = subprocess.Popen
 
     class GuardedPopen(real_popen):  # type: ignore[misc, valid-type]

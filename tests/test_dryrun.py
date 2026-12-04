@@ -100,6 +100,7 @@ def test_the_tools_list_the_siblings_with_their_path_and_version(
 
 
 def test_wtctl_is_listed_when_a_code_run_is_configured_and_it_is_present(
+    linux_probe: None,
     world: World,
     cli,
     monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
@@ -704,7 +705,9 @@ def test_a_probe_crash_is_internal_and_unknown(
     assert doc["code_run_plan"]["would_skip"] is None
 
 
-def test_the_dry_run_knows_a_missing_wtctl_and_a_full_leak_cap(world: World, cli) -> None:  # type: ignore[no-untyped-def]
+def test_the_dry_run_knows_a_missing_wtctl_and_a_full_leak_cap(
+    linux_probe: None, world: World, cli
+) -> None:  # type: ignore[no-untyped-def]
     """R7: ``would_skip`` for what is knowable now, with no run row or audit record written."""
     from tests.test_coderun import seed_leaks
 
@@ -733,6 +736,7 @@ def test_the_dry_run_knows_a_missing_wtctl_and_a_full_leak_cap(world: World, cli
 
 
 def test_four_leaks_and_wtctl_present_would_not_skip(
+    linux_probe: None,
     world: World,
     cli,
     monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
@@ -813,6 +817,7 @@ def test_human_mode_shows_would_fail_skips_tools_probe_and_warnings(world: World
 
 
 def test_an_unreadable_store_gives_no_leak_reason(
+    linux_probe: None,
     world: World,
     cli,  # type: ignore[no-untyped-def]
     monkeypatch: pytest.MonkeyPatch,
@@ -938,6 +943,7 @@ def test_an_overlong_bwrap_version_is_unavailable_and_the_plan_validates(
 
 
 def test_the_leak_count_creates_no_wal_side_files_on_a_closed_store(
+    linux_probe: None,
     world: World,
     cli,
     monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
@@ -988,7 +994,7 @@ def _dry_prompt(world: World, cli, monkeypatch: pytest.MonkeyPatch) -> tuple[Any
 
 
 def test_the_prompt_of_a_configured_repo_names_the_skip_a_real_run_would_report(
-    world: World, cli, monkeypatch: pytest.MonkeyPatch
+    linux_probe: None, world: World, cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # type: ignore[no-untyped-def]
     with_bwrap(world, monkeypatch, usable=False)
     doc, prompt = _dry_prompt(world, cli, monkeypatch)
@@ -998,7 +1004,7 @@ def test_the_prompt_of_a_configured_repo_names_the_skip_a_real_run_would_report(
 
 
 def test_the_prompt_of_a_configured_repo_without_a_skip_says_not_run_in_a_dry_run(
-    world: World, cli, monkeypatch: pytest.MonkeyPatch
+    linux_probe: None, world: World, cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # type: ignore[no-untyped-def]
     with_bwrap(world, monkeypatch)
     doc, prompt = _dry_prompt(world, cli, monkeypatch)
