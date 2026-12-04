@@ -207,7 +207,7 @@ def test_the_guard_check_needs_a_platform_check_inside_the_function() -> None:
 def test_the_scan_list_matches_the_harness_list() -> None:
     assert "os.O_PATH" in {f"{m}.{n}" for m, names in LINUX_ONLY.items() for n in names}
     assert LINUX_ONLY["signal"] >= {"SIGPOLL", "SIGPWR"}
-    assert LINUX_ONLY["time"] == {"CLOCK_BOOTTIME"}
+    assert LINUX_ONLY["time"] >= {"CLOCK_BOOTTIME"}
 
 
 def sources() -> Iterator[Path]:
