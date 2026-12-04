@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import locale
+import math
 import os
 import signal
 import sys
@@ -28,7 +29,7 @@ DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 500
 DEFAULT_REFRESH_S = 5.0
 MIN_REFRESH_S = 1.0
-MAX_REFRESH_S = 86400.0  # one day: the largest interval
+MAX_REFRESH_S = 86400.0  # one day: the largest interval the CLI accepts
 ESC_GRACE_MS = 25  # how long a lone Esc waits for a following byte (the ESCDELAY default)
 ESC_BURST_MAX = 1 << 16  # bytes of one Esc burst that are drained (a bound, never reached)
 SPURIOUS_MAX = 3  # consecutive early end-of-input reads before the terminal counts as gone
@@ -460,7 +461,6 @@ def run_curses(
         except curses.error:
             pass
         tui.reverse, tui.bold = curses.A_REVERSE, curses.A_BOLD
-        refresh_s = min(refresh_s, MAX_REFRESH_S)
         running = True
         spurious = 0
         draw = True
@@ -471,7 +471,8 @@ def run_curses(
             draw = True
             wait_ms = RESIZE_POLL_MS
             if refresh_s > 0:
-                due_ms = int((idle_since + refresh_s - monotonic()) * 1000)
+                # round up: a sub-millisecond remainder must not become a 0 ms spin
+                due_ms = math.ceil((idle_since + refresh_s - monotonic()) * 1000)
                 wait_ms = max(min(wait_ms, due_ms), 0)
             stdscr.timeout(wait_ms)
             started = monotonic()
