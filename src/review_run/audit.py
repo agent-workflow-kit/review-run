@@ -642,33 +642,38 @@ def _open_root(root: Path) -> int:
 _CREATE_RETRIES = 5
 
 
+def _open_once(name: str, dir_fd: int, flags: int, mode: int) -> int:
+    try:
+        return os.open(
+            name,
+            flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+            mode,
+            dir_fd=dir_fd,
+        )
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.EISDIR, errno.ENXIO, errno.EACCES, errno.EPERM):
+            raise _unsafe() from None
+        raise
+
+
 def _open_safe(name: str, dir_fd: int, flags: int, mode: int = FILE_MODE) -> int:
     """Open ``name`` below ``dir_fd`` as a regular, single-link file, never through a symlink
     and never blocking (a FIFO opens ``O_NONBLOCK`` and is refused after ``fstat``). The
     returned descriptor is in blocking mode. A symlink, FIFO, directory, device or hardlinked
     file is ``state_unsafe``; a missing file raises ``FileNotFoundError``."""
     attempts = _CREATE_RETRIES if flags & os.O_CREAT else 1
-    for attempt in range(1, attempts + 1):
+    for attempt in range(1, attempts):  # the last attempt is below, outside the retry
         try:
-            fd = os.open(
-                name,
-                flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                mode,
-                dir_fd=dir_fd,
-            )
+            fd = _open_once(name, dir_fd, flags, mode)
             break
         except FileNotFoundError:
             # macOS can answer ENOENT to an ``O_CREAT`` open that races another creator of the same
             # name in a directory that exists (seen with two concurrent deliverers). The directory
             # descriptor is open, so ENOENT cannot mean a missing parent: retry a bounded number of
             # times, then fail as before.
-            if attempt == attempts:
-                raise
             time.sleep(0.001 * attempt)
-        except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.EISDIR, errno.ENXIO, errno.EACCES, errno.EPERM):
-                raise _unsafe() from None
-            raise
+    else:
+        fd = _open_once(name, dir_fd, flags, mode)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
