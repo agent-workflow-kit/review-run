@@ -375,18 +375,29 @@ def test_security_skill_states_its_focus_and_its_evidence_rule(needle: str) -> N
 
 def test_security_skill_does_not_widen_what_the_default_may_do() -> None:
     low = SECURITY.read_text(encoding="utf-8").lower()
-    for word in ("approve the", "run the code", "execute", "fetch the", "browse", "use the network"):
+    for word in (
+        "approve the",
+        "run the code",
+        "execute",
+        "fetch the",
+        "browse",
+        "use the network",
+    ):
         assert word not in low, word
 
 
-@pytest.mark.parametrize("path", [PLUGIN / "header.md", *SKILL_FILES], ids=lambda p: str(p.parent.name + p.name))
+@pytest.mark.parametrize(
+    "path", [PLUGIN / "header.md", *SKILL_FILES], ids=lambda p: str(p.parent.name + p.name)
+)
 def test_neither_file_mentions_subagents(path: Path) -> None:
     # The slot contract: the skill never mentions subagents; telling the model not to use them
     # would also defeat `subagents: true`.
     assert "subagent" not in path.read_text(encoding="utf-8").lower()
 
 
-@pytest.mark.parametrize("path", [PLUGIN / "header.md", *SKILL_FILES], ids=lambda p: str(p.parent.name + p.name))
+@pytest.mark.parametrize(
+    "path", [PLUGIN / "header.md", *SKILL_FILES], ids=lambda p: str(p.parent.name + p.name)
+)
 def test_no_permissive_phrases(path: Path) -> None:
     low = path.read_text(encoding="utf-8").lower()
     for phrase in (

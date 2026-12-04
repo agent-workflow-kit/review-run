@@ -64,7 +64,9 @@ def test_a_floor_that_a_run_breaks_makes_the_script_fail(
     assert run.finish(tmp_path, run.load_results(tmp_path), check=True) == 0
 
 
-@pytest.mark.parametrize("path", [run.THRESHOLDS, run.THRESHOLDS.with_name("thresholds-security.json")])
+@pytest.mark.parametrize(
+    "path", [run.THRESHOLDS, run.THRESHOLDS.with_name("thresholds-security.json")]
+)
 def test_shipped_thresholds_name_known_groups_and_metrics(path: Path) -> None:
     floors = json.loads(path.read_text(encoding="utf-8"))
     case = cases.load_committed()[0]
@@ -338,7 +340,9 @@ def test_a_named_skill_is_written_to_the_private_config(tmp_path: Path) -> None:
     assert "skill: review-run:review-security\n" in config_text(_Env(tmp_path))
 
 
-@pytest.mark.parametrize("bad", ["review-pr", "other:review-pr", "review-run:nope", "review-run:", ""])
+@pytest.mark.parametrize(
+    "bad", ["review-pr", "other:review-pr", "review-run:nope", "review-run:", ""]
+)
 def test_the_skill_option_names_a_bundled_skill_only(bad: str) -> None:
     with pytest.raises(Exception, match="skill"):
         run.skill_arg(bad)
@@ -355,7 +359,16 @@ def test_one_run_passes_the_skill_and_records_it(
     live = FakeLive(tmp_path, {"error": "x", "code": "boom", "csession_id": "cs1"})
     monkeypatch.setattr(run, "session_costs", lambda *_a: {"cost": 0.0, "turns": 0})
     case = cases.load_committed()[0]
-    result = run.one_run(live, fake_root(tmp_path), case, 1, 1001, "haiku", None, "review-run:review-security")  # type: ignore[arg-type]
+    result = run.one_run(
+        live,  # type: ignore[arg-type]
+        fake_root(tmp_path),
+        case,
+        1,
+        1001,
+        "haiku",
+        None,
+        "review-run:review-security",
+    )
     assert result["skill"] == "review-run:review-security"
     assert "skill: review-run:review-security" in config_text(_Env(tmp_path))
 
@@ -369,7 +382,9 @@ def test_a_result_directory_never_mixes_skills(
     )
     monkeypatch.setattr(run, "build_live", lambda root: pytest.fail("must not start"))
     with pytest.raises(SystemExit, match="skill"):
-        run.main(["--cases", "seed-xss", "--out", str(tmp_path), "--skill", "review-run:review-security"])
+        run.main(
+            ["--cases", "seed-xss", "--out", str(tmp_path), "--skill", "review-run:review-security"]
+        )
 
 
 def test_a_non_default_skill_does_not_check_the_default_skills_floors(
@@ -378,7 +393,12 @@ def test_a_non_default_skill_does_not_check_the_default_skills_floors(
     case = cases.load_committed()[0]
 
     def fake_one_run(live: Any, fake_root: Any, case: cases.Loaded, repeat: int, *rest: Any) -> Any:
-        return {**fake_result(case, repeat, 0.01), "state": "failed", "reason": None, "skill": rest[-1]}
+        return {
+            **fake_result(case, repeat, 0.01),
+            "state": "failed",
+            "reason": None,
+            "skill": rest[-1],
+        }
 
     monkeypatch.setattr(run, "build_live", lambda root: (object(), root))
     monkeypatch.setattr(run, "one_run", fake_one_run)

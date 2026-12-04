@@ -463,7 +463,9 @@ def main(argv: list[str] | None = None) -> int:
     existing = load_results(args.out)
     mixed = {r.get("skill", DEFAULT_SKILL) for r in existing} - {args.skill}
     if mixed:
-        raise SystemExit(f"--out holds runs of another skill ({sorted(mixed)}): use a new directory")
+        raise SystemExit(
+            f"--out holds runs of another skill ({sorted(mixed)}): use a new directory"
+        )
     costs = [finite_cost(r.get("cost"), args.max_cost) for r in existing]
     spent = sum(costs)
     dearest = max(costs, default=None)
@@ -503,7 +505,9 @@ def _evaluate(
     try:
         live, fake_root = build_live(root)
         (args.out / "environment.json").write_text(
-            json.dumps({**environment(), "model": args.model, "skill": args.skill}, indent=2) + "\n", encoding="utf-8"
+            json.dumps({**environment(), "model": args.model, "skill": args.skill}, indent=2)
+            + "\n",
+            encoding="utf-8",
         )
         number = 1000 + len(existing)
         for case in cases:
@@ -517,7 +521,15 @@ def _evaluate(
                 number += 1
                 streams = args.out / "streams" if args.save_streams else None
                 result = guarded_run(
-                    live, fake_root, case, repeat, number, args.model, streams, args.max_cost, args.skill
+                    live,
+                    fake_root,
+                    case,
+                    repeat,
+                    number,
+                    args.model,
+                    streams,
+                    args.max_cost,
+                    args.skill,
                 )
                 result["cost"] = finite_cost(result.get("cost"), args.max_cost)
                 spent += result["cost"]
