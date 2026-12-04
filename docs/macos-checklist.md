@@ -13,7 +13,7 @@ run, which is `skipped(sandbox_unsupported)` unless `sandbox` is `preferred` or 
 | Process identity (lease holder death) without `/proc` | Implemented through `ps` and `sysctl` ([procid.py](../src/review_run/procid.py)); fake-tested on Linux; real-OS test runs on macOS only |
 | Everything that needs a person at a Mac | Not run; commands below |
 | Code run on macOS | Blocked: no sandbox until [#48](https://github.com/agent-workflow-kit/review-run/issues/48) |
-| Known product bug | [#152](https://github.com/agent-workflow-kit/review-run/issues/152): the CLI does not import on macOS (`os.O_PATH`); every item below that runs the CLI fails until it is fixed |
+| Import bug [#152](https://github.com/agent-workflow-kit/review-run/issues/152) | Fixed in main: the CLI no longer reads `os.O_PATH` at import, and `prune` has a macOS chmod path (`O_EVTONLY` open plus `fchmod`). Verified only under simulated non-Linux platforms on Linux; **not verified on a real Mac**, so the CLI items below may still fail there for other reasons |
 
 Legend for the **How** column: `runner` = automated on the hosted runner, model-free, started by
 hand (Actions, `macos-checklist`, Run workflow); `human` = needs a person at a Mac; `blocked` =
@@ -66,7 +66,7 @@ sw_vers; uname -m; python3 --version; review-run --version
 
 | # | Item | How | Commands and expected result |
 | --- | --- | --- | --- |
-| H1 | Install | human | The commands above finish. `review-run --version` prints `review-run <version>` (blocked by [#152](https://github.com/agent-workflow-kit/review-run/issues/152) until fixed). |
+| H1 | Install | human | The commands above finish. `review-run --version` prints `review-run <version>` (the import bug [#152](https://github.com/agent-workflow-kit/review-run/issues/152) is fixed in main; this is the first real-Mac check of it). |
 | H2 | Config | human | `review-run validate` exits 0 when the config and the sibling tools are fine; otherwise it names what is missing (exit 2 or 12). Paste the output. |
 | H3 | State directory | human | `ls -ld ~/.local/state/review-run` shows `drwx------`; `ls -l ~/.local/state/review-run` shows `state.db` (and `state.db-wal`, `state.db-shm` after a run) as `-rw-------`. |
 | H4 | Lease holder death (needs the ps source) | human | Use the tool's own interpreter, because plain `python3` cannot import `review_run`: `"$(uv tool dir)/review-run/bin/python"` (the tool environment is expected at `<uv tool dir>/<tool name>`; if that path does not exist, list `$(uv tool dir)` and use the matching directory). Start `sleep 300 &` and note its PID, then run `"$(uv tool dir)/review-run/bin/python" -c "from review_run import procid; i = procid.identity_of(PID); print(i, procid.check(i))"` with the real PID. Unverified expectation: it prints an identity whose start part is `<uuid>:<epoch>` and `True`. Keep that identity text, then `kill PID` (that exact PID). With the process gone `identity_of` returns `None`, so check the kept identity instead: `... -c "from review_run import procid; i = procid.ProcIdentity.parse('<kept text>'); print(procid.check(i))"`, expected `False` (unverified expectation). |
@@ -80,14 +80,13 @@ sw_vers; uname -m; python3 --version; review-run --version
 | H12 | `tui` | human | `review-run tui` in `tmux` and in a plain terminal: the table draws, `q` quits, the terminal is restored (`stty -a` equals the value before). |
 | H13 | `skipped(sandbox_unsupported)` | human | With `sandbox: required` and `run_pr_code` set for a repository, `review-run run <pr>` ends `done` and `show` prints the code run as `skipped(sandbox_unsupported)`. With `sandbox: preferred` the command runs unsandboxed with the warning `sandbox_lowered` (see H14). |
 | H14 | Unsandboxed code run limits | human | Only with a throwaway repository: under `preferred`, a command that calls `setsid` can outlive the run (no subreaper on macOS): confirm the documented behavior and record it. Do not run this against a repository you do not control. |
-| H15 | `prune` of a mode-000 run directory | human | Only with a scratch state directory: `export HOME=$(mktemp -d) XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state`, then H5 in that shell to get a finished run (or any `done`/`failed` run in that scratch store). `chmod 000 "$XDG_STATE_HOME/review-run/runs/<run id>"`, then `review-run prune --older-than 0 --dry-run` and `review-run prune --older-than 0 --json`. Record the result for that run and whether the directory is gone (`ls "$XDG_STATE_HOME/review-run/runs"`). Unverified expectation: `prune` gives the directory mode 0700 first and deletes it (`deleted`); the failure mode to look for is `failed` with reason `delete_failed` (the chmod step in `prune.py` uses `/proc/self/fd`, which macOS lacks; see [#152](https://github.com/agent-workflow-kit/review-run/issues/152)). Never run it against your real state directory. |
+| H15 | `prune` of a mode-000 run directory | human | Only with a scratch state directory: `export HOME=$(mktemp -d) XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state`, then H5 in that shell to get a finished run (or any `done`/`failed` run in that scratch store). `chmod 000 "$XDG_STATE_HOME/review-run/runs/<run id>"`, then `review-run prune --older-than 0 --dry-run` and `review-run prune --older-than 0 --json`. Record the result for that run and whether the directory is gone (`ls "$XDG_STATE_HOME/review-run/runs"`). Unverified expectation: `prune` gives the directory mode 0700 first and deletes it (`deleted`); the macOS branch of `prune.py` (opens the directory with `O_EVTONLY`, then `fchmod`; implemented after [#152](https://github.com/agent-workflow-kit/review-run/issues/152), tested only with a simulated platform) is what this item checks, and the failure mode to look for is `failed` with reason `delete_failed` or `unsafe_path`. Never run it against your real state directory. |
 
 ## Blocked (`blocked`)
 
 | # | Item | Why |
 | --- | --- | --- |
 | B1 | Sandboxed code run on macOS | No Seatbelt profile yet: [#48](https://github.com/agent-workflow-kit/review-run/issues/48). Until then the code run is skipped on macOS and runs unsandboxed only with the user's own `preferred` or `off`. |
-| B2 | Every item that runs the CLI | [#152](https://github.com/agent-workflow-kit/review-run/issues/152): the CLI does not import on macOS (`os.O_PATH`); `prune` also chmods through `/proc/self/fd`. |
 
 ## Process identity on macOS
 
@@ -126,4 +125,4 @@ tool versions, the runner label or the Mac, pass or fail with the output for eac
 Acceptance criteria of #44: the checklist executed on macOS and recorded (open: this file holds
 the checklist; the run is the human part); the code run records
 `skipped(sandbox_unsupported)` unless `sandbox` is `preferred` or `off` (R9 covers the logic with
-fakes; H13 the real run); each failure has its own issue (#152 so far).
+fakes; H13 the real run); each failure gets its own issue (#152, the import bug, is fixed in main but unverified on a real Mac).
