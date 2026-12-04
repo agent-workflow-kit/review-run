@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from review_run import codeexec, coderun, gateway, prompt, sandbox, signals
+from review_run import codeexec, coderun, gateway, prompt, sandbox, signals, supervisor_darwin
 from review_run.coderun import RunContext
 from review_run.errors import ReviewRunError
 from review_run.meta import code_run_of
@@ -979,12 +979,20 @@ def test_a_killed_runner_takes_the_supervisor_and_the_command_with_it(env: Env) 
 def test_descendants_that_cannot_be_ended_are_reported_not_hidden(env: Env) -> None:
     """Without a usable pidfd nothing is signaled (never ``os.kill``): the supervisor must say so."""
     pids = env.tmp / "pids"
-    source = (
-        gateway._COMMAND_SUPERVISOR.replace('hasattr(os, "pidfd_open")', "False")  # pyright: ignore[reportPrivateUsage]
-        .replace("elif libc is not None:\n            pfd", "elif False:\n            pfd")
-        .replace("range(500)", "range(5)")
-    )
-    assert "elif False" in source and "if False" in source
+    if sys.platform == "darwin":
+        # macOS has no pidfd: its supervisor is switched to "cannot signal" at its one kill function
+        source = Path(supervisor_darwin.__file__).read_text(encoding="utf-8")
+        assert "os.kill(pid, signal.SIGKILL)" in source and "ROUNDS = 100" in source
+        source = source.replace("os.kill(pid, signal.SIGKILL)", "pass").replace(
+            "ROUNDS = 100", "ROUNDS = 5"
+        )
+    else:
+        source = (
+            gateway._COMMAND_SUPERVISOR.replace('hasattr(os, "pidfd_open")', "False")  # pyright: ignore[reportPrivateUsage]
+            .replace("elif libc is not None:\n            pfd", "elif False:\n            pfd")
+            .replace("range(500)", "range(5)")
+        )
+        assert "elif False" in source and "if False" in source
     cmd = script(
         env.tmp,
         f"""

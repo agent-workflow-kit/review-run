@@ -368,3 +368,34 @@ def test_the_guardian_ends_the_group_of_a_supervisor_that_was_killed(
     finally:
         handle.stop(0.0)
         os.close(out_fd)
+
+
+def test_a_daemon_that_was_never_sampled_is_found_by_the_marker(env: Env) -> None:
+    """Sampling switched off (a copy of the supervisor that reads the table once, before the command
+    forks anything): only the marker in the inherited environment can find the re-parented daemon."""
+    source = Path(sd.__file__).read_text(encoding="utf-8")
+    assert "SAMPLE = 0.1" in source
+    source = source.replace("SAMPLE = 0.1", "SAMPLE = 100000.0")
+    pids = env.tmp / "pids"
+    cmd = script(
+        env.tmp,
+        f"""
+        import os, time
+        if os.fork() == 0:
+            if os.fork() == 0:
+                os.setsid()
+                open({str(pids)!r}, "w").write(str(os.getpid()) + "\\n")
+                time.sleep(300)
+            os._exit(0)
+        while not os.path.exists({str(pids)!r}) or not open({str(pids)!r}).read().endswith("\\n"):
+            time.sleep(0.01)
+        """,
+    )
+    status = run_source(env, source, cmd)
+    daemon = pid_of(pids)
+    try:
+        assert status == {"code": 0}, status
+        assert gone(daemon), "the marker must find it"
+    finally:
+        if alive(daemon):
+            os.kill(daemon, signal.SIGKILL)  # the exact PID this test's command wrote
