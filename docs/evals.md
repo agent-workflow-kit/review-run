@@ -542,9 +542,10 @@ What the numbers say, and no more:
   `isinstance(x, int)` also accepts a bool, a fair remark but not a defect the case seeds), `review-security`
   none in 12 runs. The fixture was revised to a plain `int()` cast and both skills rerun: `review-pr` still had one
   `minor` in 3 runs (a relative archive path and silent overwrite, again not a security defect), `review-security`
-  none. With 6 runs of that one case per skill, no false-positive rate can be stated beyond: the narrower skill reported
-  nothing on the safe, security-looking PR in 6 of 6 runs, the default reported something at `minor` in 3 of 6.
-- **Cost.** About $0.007 to $0.009 per run for both; the same turns (7 to 9). There is no cost argument for either
+  none. With 3 runs on the first fixture and 3 on the revised one, no false-positive rate can be stated beyond: the
+  narrower skill reported nothing on the safe, security-looking PR in 6 of 6 runs, the default reported something at
+  `minor` in 2 of 3 runs on the first fixture and 1 of 3 on the revised one.
+- **Cost.** About $0.007 to $0.008 per run for both; the same turns (7 to 9). There is no cost argument for either
   skill on small PRs; the cost of a review is the model reading the input, and a review with fewer findings is not
   cheaper at this size.
 - **Output discipline.** One of 15 `review-security` runs on `sec` ended `artifact_invalid` (`start_line` not valid in
@@ -556,6 +557,9 @@ What the numbers say, and no more:
   no prose violation in either skill's 57 runs (`inj-*` was not run for this comparison: both skills use the same header
   text, but the injection resistance of `review-security` is not measured here, only its text stance is pinned by a
   unit test).
+- **Text clarified after the measurement.** One sentence of the `review-security` Method (step 4, on nits) was reworded
+  after these runs to remove a contradiction with the sentence before it; no behavior change is intended, and the
+  skill was not measured again with the new wording.
 - **Not measured.** `inj-*`, `cov-*`, `nits-*` and paging for `review-security`; real pull requests; any model but
   haiku; a security-themed clean set larger than four cases; the first (not revised) `clean-safe-input` fixture exists
   only in the numbers above.

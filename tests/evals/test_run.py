@@ -341,7 +341,17 @@ def test_a_named_skill_is_written_to_the_private_config(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "bad", ["review-pr", "other:review-pr", "review-run:nope", "review-run:", ""]
+    "bad",
+    [
+        "review-pr",
+        "other:review-pr",
+        "review-run:nope",
+        "review-run:",
+        "",
+        "review-run:review-pr/",
+        "review-run:../skills/review-pr",
+        "review-run:review-pr/../review-security",
+    ],
 )
 def test_the_skill_option_names_a_bundled_skill_only(bad: str) -> None:
     with pytest.raises(Exception, match="skill"):

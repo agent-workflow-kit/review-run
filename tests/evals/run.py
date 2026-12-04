@@ -18,6 +18,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import sys
@@ -42,6 +43,7 @@ THRESHOLDS = Path(__file__).resolve().parent / "thresholds.json"
 FIRST_RUN_ESTIMATE = 0.30  # USD assumed for the dearest run before any run has been seen
 RUN_TIMEOUT = 1500.0
 DEFAULT_SKILL = "review-run:review-pr"
+_SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", re.ASCII)  # the config schema
 
 
 def skill_arg(text: str) -> str:
@@ -49,7 +51,11 @@ def skill_arg(text: str) -> str:
     (the runner passes no ``plugin_dirs``, so an extra plugin's skill is not measurable here)."""
     plugin, _, name = text.partition(":")
     skills = bundled_plugin_dir() / "skills"
-    if plugin != "review-run" or not name or not (skills / name / "SKILL.md").is_file():
+    if (
+        plugin != "review-run"
+        or not _SKILL_NAME.fullmatch(name)
+        or not (skills / name / "SKILL.md").is_file()
+    ):
         raise argparse.ArgumentTypeError(f"not a bundled skill (review-run:<name>): {text!r}")
     return text
 
