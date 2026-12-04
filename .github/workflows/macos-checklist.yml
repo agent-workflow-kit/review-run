@@ -1,0 +1,129 @@
+name: macos-checklist
+
+# Manual only: runs the model-free part of the macOS checklist (docs/macos-checklist.md) on a
+# GitHub-hosted macOS runner. No secrets, no model calls, read-only token. Never on push or PR.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Hosted macOS runner image
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-15-intel
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: model-free checks (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      UV_PYTHON: "3.13"
+      # Keep every run away from the runner user's real directories and any tool config.
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - name: uv sync
+        run: uv sync --python "$UV_PYTHON"
+
+      - name: Environment probe
+        run: |
+          set -uo pipefail
+          report="$RUNNER_TEMP/probe.md"
+          {
+            echo "| Probe | Result |"
+            echo "| --- | --- |"
+            echo "| sw_vers | $(sw_vers -productName) $(sw_vers -productVersion) ($(uname -m)) |"
+            echo "| python | $(uv run python -c 'import sys; print(sys.version.split()[0])') |"
+            echo "| ps | $(command -v ps) |"
+            echo "| kern.bootsessionuuid | $(/usr/sbin/sysctl -n kern.bootsessionuuid 2>&1 | head -c 8)... |"
+            echo "| ps -o lstart= (this shell) | $(TZ=UTC LC_ALL=C /bin/ps -o lstart= -p $$ 2>&1) |"
+            probe="$(mktemp -d)"
+            touch "$probe/CaseProbe"
+            if [ -e "$probe/caseprobe" ]; then ci=case-insensitive; else ci=case-sensitive; fi
+            echo "| temp file system | $ci |"
+            echo "| TMPDIR realpath | $(cd "$TMPDIR" && pwd -P) |"
+            rm -rf "$probe"
+          } > "$report"
+          cat "$report"
+          { echo "### Environment"; cat "$report"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: CLI smoke
+        run: |
+          set -uo pipefail
+          scratch="$(mktemp -d)"
+          export HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/.config" XDG_STATE_HOME="$scratch/home/.local/state"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
+          printf 'mode: headless\n' > "$scratch/ok.yaml"
+          printf 'mode: bogus\n' > "$scratch/bad.yaml"
+          fail=0
+          row() { # name, expected, got
+            if [ "$2" = "$3" ]; then r=pass; else r=FAIL; fail=1; fi
+            echo "| $1 | exit $2 | exit $3 | $r |" >> "$RUNNER_TEMP/smoke.md"
+          }
+          {
+            echo "| Command | Expected | Got | Result |"
+            echo "| --- | --- | --- | --- |"
+          } > "$RUNNER_TEMP/smoke.md"
+          uv run review-run --version; row "--version" 0 $?
+          uv run review-run list --json; row "list --json (empty store)" 0 $?
+          # The sibling tools are not installed on the runner: a good config reaches the tool
+          # check (exit 12, tool_missing), a bad one stops at the config (exit 2).
+          uv run review-run validate --config "$scratch/ok.yaml"; row "validate good config (no siblings)" 12 $?
+          uv run review-run validate --config "$scratch/bad.yaml"; row "validate bad config" 2 $?
+          cat "$RUNNER_TEMP/smoke.md"
+          { echo "### CLI smoke"; cat "$RUNNER_TEMP/smoke.md"; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$fail"
+
+      - name: Model-free subset (process identity, paths, file modes, store, cron, CLI)
+        # Runs even when the smoke step failed, so one run gives all the evidence.
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          uv run pytest -p no:cacheprovider -q --junitxml="$RUNNER_TEMP/subset.xml" \
+            tests/test_procid.py tests/test_procid_macos.py tests/test_path_hardening.py \
+            tests/test_fsmodes.py tests/test_store.py tests/test_cron.py tests/test_cli.py \
+            tests/test_validate.py tests/test_gateway.py tests/test_list_paging.py
+
+      - name: Full unit suite (informational)
+        # Everything model-free, to learn what else breaks on macOS; does not gate the job.
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: uv run pytest -p no:cacheprovider -q --junitxml="$RUNNER_TEMP/full.xml"
+
+      - name: Job summary
+        if: always()
+        run: |
+          set -uo pipefail
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          tmp = os.environ["RUNNER_TEMP"]
+          out = ["### Test results", "", "| Suite | Tests | Failures | Errors | Skipped |", "| --- | --- | --- | --- | --- |"]
+          failed = []
+          for name in ("subset", "full"):
+              path = os.path.join(tmp, name + ".xml")
+              if not os.path.exists(path):
+                  out.append(f"| {name} | not run | | | |")
+                  continue
+              root = ET.parse(path).getroot()
+              suite = root if root.tag == "testsuite" else root.find("testsuite")
+              a = suite.attrib
+              out.append(f"| {name} | {a['tests']} | {a['failures']} | {a['errors']} | {a['skipped']} |")
+              for case in suite.iter("testcase"):
+                  if case.find("failure") is not None or case.find("error") is not None:
+                      failed.append(f"{name}: {case.get('classname')}::{case.get('name')}")
+          if failed:
+              out += ["", "Failing tests:", ""] + [f"- `{t}`" for t in failed[:100]]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write("\n".join(out) + "\n")
+          PY
