@@ -531,6 +531,60 @@ def test_failures_with_no_lossless_fix_are_not_repaired() -> None:
     assert out["findings"][0] == bad and entries == []
 
 
+@pytest.mark.parametrize(
+    "suggestion",
+    [None, {"lines": ["x"]}, {"lines": ["x", "y"]}, {"lines": []}],
+    ids=["none", "one-line", "two-lines", "delete"],
+)
+def test_a_start_line_equal_to_line_is_the_same_range_and_is_dropped(
+    suggestion: Any,
+) -> None:
+    # #147: the model wrote start_line == line with a two-line replacement. The suggestion
+    # replaces the range start_line..line whatever its length, and a one-line range is the range
+    # of a finding with no start_line, so dropping it changes neither range nor replacement.
+    finding = {**FINDING, "line": 9, "start_line": 9}
+    if suggestion is None:
+        finding.pop("suggestion", None)
+    else:
+        finding["suggestion"] = copy.deepcopy(suggestion)
+    out, entries = normalized(draft(findings=[finding]))
+    assert "start_line" not in out["findings"][0] and out["findings"][0]["line"] == 9
+    assert out["findings"][0].get("suggestion") == suggestion
+    assert entries == [{"rule": "drop_degenerate_range", "pointer": "/findings/0", "count": 1}]
+
+
+@pytest.mark.parametrize(
+    "start_line",
+    [8, 10, 0, "9", 9.0, True, [9], None],
+    ids=["less", "greater", "zero", "string", "float", "bool", "list", "null"],
+)
+def test_only_an_integer_start_line_equal_to_line_is_dropped(start_line: Any) -> None:
+    finding = {**FINDING, "line": 1 if start_line is True else 9, "start_line": start_line}
+    out, entries = normalized(draft(findings=[finding]))
+    kept = out["findings"][0]
+    assert ("start_line" in kept) == (start_line is not None)
+    assert [e["rule"] for e in entries] == (["drop_null"] if start_line is None else [])
+
+
+def test_the_degenerate_range_rule_leaves_a_file_level_finding_and_keeps_the_side() -> None:
+    both = [
+        {**FINDING, "id": "F1", "line": None, "start_line": 9},
+        {**FINDING, "id": "F2", "line": 4, "start_line": 4, "side": "left"},
+    ]
+    out, entries = normalized(draft(findings=both))
+    assert out["findings"][0]["start_line"] == 9 and "start_line" in out["findings"][0]
+    assert "start_line" not in out["findings"][1] and out["findings"][1]["side"] == "left"
+    assert entries == [{"rule": "drop_degenerate_range", "pointer": "/findings/1", "count": 1}]
+
+
+def test_a_left_suggestion_with_an_equal_start_line_still_fails_on_the_suggestion() -> None:
+    bad = {**FINDING, "line": 4, "start_line": 4, "side": "left", "suggestion": {"lines": ["x"]}}
+    out, _ = normalized(draft(findings=[bad]))
+    assert out["findings"][0]["suggestion"] == {"lines": ["x"]} and out["findings"][0]["side"] == (
+        "left"
+    )
+
+
 def test_the_entries_are_capped_at_200_with_a_truncated_entry() -> None:
     findings = [{**FINDING, "id": f"F{i}", "suggestion": None} for i in range(250)]
     out, entries = normalized(draft(findings=findings, event="approve"))
@@ -893,6 +947,28 @@ def test_a_draft_check_schema_error_ends_artifact_invalid_with_kind_schema(world
         {"pointer": "/findings/0/path", "kind": "schema"}
     ]
     assert MARKER not in json.dumps(failed_object(run))
+
+
+def test_a_start_line_equal_to_line_with_a_two_line_suggestion_is_no_longer_lost(
+    world: World,
+) -> None:
+    # The observed loss of #147: the review used to end artifact_invalid at /findings/0/start_line.
+    seen: list[art.Validated] = []
+    finding = {**FINDING, "line": 9, "start_line": 9, "suggestion": {"lines": ["a", "b"]}}
+    run = run_with(world, json.dumps(draft(findings=[finding])), seen)
+    assert (run.state, run.reason, run.exit_code) == ("done", None, 0)
+    (validated,) = seen
+    assert validated.draft["findings"][0]["suggestion"] == {"lines": ["a", "b"]}
+    assert "start_line" not in validated.draft["findings"][0]
+    assert [e["rule"] for e in validated.normalized] == ["drop_degenerate_range"]
+
+
+def test_a_start_line_above_line_is_still_artifact_invalid(world: World) -> None:
+    run = run_with(world, json.dumps(draft(findings=[{**FINDING, "line": 9, "start_line": 10}])))
+    assert (run.state, run.reason, run.exit_code) == ("failed", "artifact_invalid", 22)
+    assert failed_object(run)["failure"]["errors"] == [
+        {"pointer": "/findings/0/start_line", "kind": "schema"}
+    ]
 
 
 def test_draft_check_exit_12_ends_internal_with_tool_pr_comment(world: World) -> None:
