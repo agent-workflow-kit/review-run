@@ -17,14 +17,19 @@ from referencing import Registry, Resource
 from review_run import gateway, procid, sandbox
 from tests.fake_gateway import fake_gateway  # noqa: F401  (fixture)
 from tests.fakes import fakebin, launch_inputs  # noqa: F401  (fixtures)
-from tests.proc_guard import proc_tracker  # noqa: F401  (autouse fixture)
+from tests.linux_only import LINUX_ONLY
+from tests.proc_guard import REAL_POPEN, proc_tracker  # noqa: F401  (autouse fixture)
 from tests.run_helpers import routed, world  # noqa: F401  (fixtures)
 
 # The real sandbox lookup, before the autouse fixture below filters it (for the lookup's tests).
 REAL_WHICH = sandbox._which  # pyright: ignore[reportPrivateUsage]
 
-# The real Popen, before the process guard replaces it for a test (see ``macos_process_identity``).
-_REAL_POPEN = subprocess.Popen
+if sys.platform == "darwin":
+    # macOS's per-user temp directory (/var/folders/xx/.../T, 100+ characters once resolved) makes
+    # every test path long enough to cross limits that Linux's /tmp never reaches: the 200-character
+    # human error line (the fix command names the plugin path only if it fits) and the 104-byte
+    # AF_UNIX path. Linux tests live in /tmp; give macOS the same short root.
+    os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", "/tmp")  # noqa: S108
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
 
@@ -196,6 +201,9 @@ def strict_temp_roots(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config_semantic, "_TEMP_BIND_ROOTS", ("/tmp", "/var/tmp"))  # noqa: S108
 
 
+_BOOT_ID_CACHE: dict[tuple[str, ...], gateway.CompletedRun] = {}
+
+
 @pytest.fixture(autouse=True)
 def macos_process_identity(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """On macOS the process identity of a PID comes from ``ps`` and ``sysctl`` (no ``/proc``).
@@ -207,8 +215,17 @@ def macos_process_identity(request: pytest.FixtureRequest, monkeypatch: pytest.M
         return
 
     def direct(argv: list[str]) -> gateway.CompletedRun | None:
+        key = tuple(argv)
+        if key in _BOOT_ID_CACHE:  # the boot session does not change while the tests run
+            return _BOOT_ID_CACHE[key]
+        done = _direct(argv)
+        if done is not None and argv[0] == procid._SYSCTL and done.returncode == 0:  # pyright: ignore[reportPrivateUsage]
+            _BOOT_ID_CACHE[key] = done
+        return done
+
+    def _direct(argv: list[str]) -> gateway.CompletedRun | None:
         try:
-            proc = _REAL_POPEN(
+            proc = REAL_POPEN(
                 argv,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -251,3 +268,13 @@ def validate_against(schema_name: str, instance: object) -> None:
     """Validate ``instance`` against ``schemas/<schema_name>`` (e.g. ``cli/error.json``)."""
     doc = json.loads((SCHEMAS / schema_name).read_text(encoding="utf-8"))
     Draft202012Validator(doc, registry=_registry()).validate(instance)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Off Linux, skip the tests named in ``tests/linux_only.py``, each with its stated reason."""
+    if sys.platform.startswith("linux"):
+        return
+    for item in items:
+        reason = LINUX_ONLY.get(item.nodeid.split("[", 1)[0])
+        if reason is not None:
+            item.add_marker(pytest.mark.skip(reason=reason))

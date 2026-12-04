@@ -33,6 +33,10 @@ from typing import Any
 
 import pytest
 
+# The real Popen, taken before any test patches it: the tests' own read-only look at the process
+# table (``process_state``) and the macOS identity source of ``conftest`` use it.
+REAL_POPEN = subprocess.Popen
+
 FAKEBIN = Path(__file__).resolve().parent / "fakebin"
 # What the macOS process identity source runs (``procid``): allowed only under the
 # ``real_process_table`` marker.
@@ -41,6 +45,26 @@ MAC_PROCESS_TABLE_PROGRAMS = ("/bin/ps", "/usr/sbin/sysctl")
 
 class RealProgramRefused(AssertionError):
     """A test tried to start a program that is not allowed under test."""
+
+
+def process_state(pid: int) -> str | None:
+    """The one-letter state of ``pid`` (``Z`` is a zombie), or ``None`` when no such process.
+
+    From ``/proc`` where there is one, else from the real ``/bin/ps`` (macOS: ``ps -o stat=``
+    starts with the same letters). Test-side helper only."""
+    if os.path.isdir("/proc"):
+        fields = _proc_fields(pid)
+        return None if fields is None else fields[0]
+    proc = REAL_POPEN(
+        ["/bin/ps", "-o", "stat=", "-p", str(pid)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env={"PATH": "/bin:/usr/bin", "LC_ALL": "C"},
+    )
+    out, _ = proc.communicate(timeout=10)
+    text = out.decode("ascii", "replace").strip()
+    return text[:1] if text else None
 
 
 @dataclass

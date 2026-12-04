@@ -31,6 +31,7 @@ from review_run.errors import ReviewRunError
 from review_run.meta import code_run_of
 from review_run.prompt import CodeRunInput
 from tests.fakes import FakeBin
+from tests.proc_guard import process_state
 
 
 def script(tmp_path: Path, body: str, name: str = "cmd.py") -> list[str]:
@@ -97,11 +98,7 @@ def alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return False
+    return process_state(pid) not in (None, "Z")
 
 
 def gone(pid: int, seconds: float = 5.0) -> bool:
@@ -1066,7 +1063,8 @@ def test_a_process_holding_the_throwaway_is_never_signaled_without_a_sandbox(env
         result = run(env, env.plan_off(script(env.tmp, "print('hi')")))
         assert result.kind == "ran" and result.exit_code == 0
         assert other.poll() is None, "nothing found in the throwaway is signaled"
-        assert os.readlink(f"/proc/{other.pid}/cwd") == str(env.work)
+        if os.path.isdir("/proc"):  # Linux: also prove the process really sat in the throwaway
+            assert os.readlink(f"/proc/{other.pid}/cwd") == str(env.work)
     finally:
         other.kill()  # the exact process this test started
         other.wait()

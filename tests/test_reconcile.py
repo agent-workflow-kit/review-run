@@ -209,6 +209,7 @@ def test_an_unreadable_proc_means_unknown_and_nothing_is_ended(
 ) -> None:  # type: ignore[no-untyped-def]
     run_id = live_run_without_agent(world)
     monkeypatch.setattr(procid, "_boot_id", lambda: None)
+    monkeypatch.setattr(procid, "_mac_boot_id", lambda: None)  # the macOS source, likewise
     assert rec(cli)["changes"] == []
     assert stored(run_id).state == "running"
 

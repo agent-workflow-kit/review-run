@@ -18,6 +18,7 @@ from review_run.config import (
     load_config,
     schema_issues,
 )
+from review_run.config_yaml import private_group
 from review_run.errors import ReviewRunError
 from tests.config_helpers import base_env, config_dir, load, write_dropin, write_main
 from tests.conftest import SCHEMAS, validate_against
@@ -224,8 +225,16 @@ def test_group_or_world_writable_files_and_directories_are_refused() -> None:
     with pytest.raises(ReviewRunError) as info:
         load_config(None, base_env())
     assert info.value.code == "config_invalid"
-    path.chmod(0o664)  # the user's own group is fine (private-group systems, umask 002)
-    assert load_config(None, base_env()).resolve().values["model"] == "a"
+    path.chmod(0o664)
+    if private_group(path.stat().st_gid):
+        # the user's own group is fine (private-group systems, umask 002)
+        assert load_config(None, base_env()).resolve().values["model"] == "a"
+    else:
+        # macOS: every account's group is the shared ``staff``, so group write is not private
+        with pytest.raises(ReviewRunError) as shared:
+            load_config(None, base_env())
+        assert shared.value.code == "config_invalid"
+        path.chmod(0o644)
     config_dir().joinpath("config.d").mkdir()
     config_dir().joinpath("config.d").chmod(0o777)
     with pytest.raises(ReviewRunError):

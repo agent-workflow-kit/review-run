@@ -351,6 +351,7 @@ def test_an_unknown_liveness_means_no_lookup(
 
     orphan(cli, world)
     monkeypatch.setattr(procid, "_boot_id", lambda: None)
+    monkeypatch.setattr(procid, "_mac_boot_id", lambda: None)  # the macOS source, likewise
     assert rec(cli)["changes"] == []
     assert lists(world) == []
 
