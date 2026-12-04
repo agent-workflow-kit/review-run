@@ -240,8 +240,85 @@ def test_end_all_is_bounded_by_a_deadline_that_counts_slow_reads() -> None:
         clock=lambda: now[0],
     )
     assert now[0] <= 10.0 + 1e-9, now[0]
-    assert all(g <= 10.0 for g in given) and given == sorted(given, reverse=True)
+    assert all(g <= 10.0 for g in given)
     assert given[-1] < 4.0, "the last read got only what was left"
+
+
+def test_a_hanging_environment_scan_does_not_starve_the_table_read_and_the_kill() -> None:
+    now = [0.0]
+    killed: list[int] = []
+
+    def hang(_t: str, timeout: float) -> None:
+        now[0] += timeout  # the scan uses everything it is given, then fails
+        return None
+
+    def read_table(timeout: float) -> sd.Table | None:
+        return table() if timeout > 0 else None
+
+    assert not sd.end_all(
+        tracker(),
+        "tok",
+        bound=10.0,
+        read_table=read_table,
+        read_marked=hang,
+        kill=killed.append,
+        sleep=lambda s: now.__setitem__(0, now[0] + s),
+        clock=lambda: now[0],
+    )
+    assert 11 in killed and 12 in killed
+
+
+def test_a_hanging_scan_in_the_running_loop_still_leaves_time_for_the_table() -> None:
+    now = [0.0]
+
+    def hang(_t: str, timeout: float) -> None:
+        now[0] += timeout
+        return None
+
+    def read_table(timeout: float) -> sd.Table | None:
+        return table() if timeout > 0 else None
+
+    got, found, _started = sd.read_both(
+        "tok", marked=True, read_table=read_table, read_marked=hang, clock=lambda: now[0]
+    )
+    assert got is not None and found is None
+
+
+def test_the_scan_is_given_at_most_half_of_what_is_left() -> None:
+    given: list[float] = []
+
+    def read_marked(_t: str, timeout: float) -> set[int]:
+        given.append(timeout)
+        return set()
+
+    sd.read_both(
+        "tok",
+        marked=True,
+        read_table=lambda _s: table(),
+        read_marked=read_marked,
+        clock=lambda: 0.0,
+    )
+    assert given == [sd.PS_TIMEOUT / 2]
+
+
+NEWER = (
+    "  10     1    10 Ss   Thu Dec  4 10:00:00 2026\n"
+    "  40     1    40 S    Thu Dec  4 10:00:30 2026\n"  # started after the scan began
+)
+SCAN_AT = 1796378420.0  # 10:00:20 UTC on that day
+
+
+def test_a_marked_pid_that_started_after_the_scan_began_is_not_recorded() -> None:
+    t = tracker()
+    t.update(table(NEWER), marked={40}, scan_start=SCAN_AT)
+    assert t.known == {}
+
+
+def test_a_marked_pid_that_started_before_the_scan_began_is_recorded() -> None:
+    for start in ("10:00:05", "10:00:20"):
+        t = tracker()
+        t.update(table(NEWER.replace("10:00:30", start)), marked={40}, scan_start=SCAN_AT)
+        assert list(t.known) == [40]
 
 
 def test_a_hanging_ps_is_cut_off_at_the_timeout_it_was_given(

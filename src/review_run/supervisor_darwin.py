@@ -38,6 +38,7 @@ remained after the bound. No dependencies beyond the standard library.
 
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
@@ -152,6 +153,38 @@ def scan(token: str, timeout: float = PS_TIMEOUT) -> set[int] | None:
     return marked_pids(got[1], token) - {got[0]}
 
 
+def started_at(start: str) -> int | None:
+    """Epoch seconds of a ``lstart`` value (the table is read with ``TZ=UTC``); ``None`` when it
+    does not parse."""
+    try:
+        return calendar.timegm(time.strptime(start, "%a %b %d %H:%M:%S %Y"))
+    except ValueError:
+        return None
+
+
+def read_both(
+    token: str,
+    *,
+    marked: bool,
+    budget: float = PS_TIMEOUT,
+    read_table: Callable[[float], Table | None] = snapshot,
+    read_marked: Callable[[str, float], set[int] | None] = scan,
+    clock: Callable[[], float] = time.monotonic,
+    wall: Callable[[], float] = time.time,
+) -> tuple[Table | None, set[int] | None, float | None]:
+    """One sample: the environment scan (given at most half of the budget, so a hanging scan cannot
+    starve the table read), then the table. Returns the table, the marked pids (``None`` when not
+    asked for or when the scan failed) and the wall-clock time the scan began (``None`` without
+    a scan)."""
+    end = clock() + budget
+    found = None
+    began = None
+    if marked:
+        began = wall()
+        found = read_marked(token, min((end - clock()) / 2, PS_TIMEOUT))
+    return read_table(end - clock()), found, began
+
+
 def kill_pid(pid: int) -> None:
     if pid <= 1:
         return
@@ -170,10 +203,15 @@ class Tracker:
         self.exclude = set(exclude) | {me}
         self.known: dict[int, str] = {}
 
-    def update(self, table: Table, marked: Iterable[int] = ()) -> None:
+    def update(
+        self, table: Table, marked: Iterable[int] = (), scan_start: float | None = None
+    ) -> None:
         """Re-read what belongs to the run: the recorded processes that are still the same, the
         children of ``me`` and of every recorded process (walked down), the members of the group
-        and the processes carrying the marker."""
+        and the processes carrying the marker. The marker scan is older than the table, so a marked
+        pid whose start time (one-second resolution) is later than ``scan_start``, the wall-clock
+        time the scan began, is skipped: it can only be a pid reused since (the next scan sees it
+        if it is really marked)."""
         live = {pid: p for pid, p in table.items() if not p.dead}
         known = {pid: s for pid, s in self.known.items() if pid in live and live[pid].start == s}
         kids: dict[int, list[int]] = {}
@@ -186,7 +224,12 @@ class Tracker:
                 known[pid] = live[pid].start
                 todo.append(pid)
 
+        floor = None if scan_start is None else int(scan_start)
         for pid in marked:
+            if floor is not None and pid in live:
+                born = started_at(live[pid].start)
+                if born is None or born > floor:
+                    continue
             add(pid)
         for pid, p in live.items():
             if p.pgid == self.group:
@@ -209,22 +252,24 @@ def end_all(
     kill: Callable[[int], None] = kill_pid,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    wall: Callable[[], float] = time.time,
 ) -> bool:
     """Kill everything that belongs to the run until nothing is left. ``True`` when a pass found
     nothing, its environment scan having succeeded; ``False`` when the bound (``bound`` seconds in
-    all, ``ps`` calls included, each given the time that is left) or the rounds ran out first, or
-    when the process table or the environment scan could not be read on a pass that found nothing.
-    The scan is read before the table, so the table that identifies and kills is the newest."""
+    all, ``ps`` calls included) or the rounds ran out first, or when the process table or the
+    environment scan could not be read on a pass that found nothing. The scan is read before the
+    table, so the table that identifies and kills is the newest; it is given at most half of the
+    time that is left (and ``PS_TIMEOUT``), so a hanging scan leaves the table read and the kill
+    pass their own share: a call whose time is not already spent always makes one."""
     end = clock() + bound
     for _ in range(rounds):
         if end - clock() <= 0:
             return False
-        marked = read_marked(token, end - clock())
-        if end - clock() <= 0:
-            return False
+        began = wall()
+        marked = read_marked(token, min((end - clock()) / 2, PS_TIMEOUT))
         table = read_table(end - clock())
         if table is not None:
-            tracker.update(table, marked or ())
+            tracker.update(table, marked or (), began)
             if not tracker.known and marked is not None:
                 return True
             for pid in list(tracker.known):
@@ -340,12 +385,12 @@ def main(argv: list[str]) -> None:
 
     def refresh(*, marked: bool) -> None:
         nonlocal sent
-        end = time.monotonic() + PS_TIMEOUT  # both reads together stay within one bound
-        found = scan(token, end - time.monotonic()) if marked else None
-        table = snapshot(end - time.monotonic())  # read last: the identity check and kills use it
+        # Both reads together stay within one bound; the table is read last (the identity check
+        # and the kills use it), and a hanging scan cannot starve it.
+        table, found, began = read_both(token, marked=marked)
         if table is None:
             return
-        tracker.update(table, found or ())
+        tracker.update(table, found or (), began)
         if tracker.known != sent:
             sent = dict(tracker.known)
             _tell(lifeline_w, json.dumps({"token": token, "known": sent}))
