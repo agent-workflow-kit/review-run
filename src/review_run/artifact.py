@@ -449,6 +449,14 @@ def normalize(doc: dict[str, Any]) -> list[dict[str, Any]]:
             del finding[key]
         if dropped:
             found.append(("drop_null", pointer_of("findings", index), len(dropped)))
+    for index, finding in items:
+        # A one-line range is the range of a finding with no ``start_line``, and a suggestion
+        # replaces ``start_line..line`` whatever the number of its lines: nothing is lost (#147).
+        # ``type is int`` keeps ``True`` and ``9.0`` out; ``start_line > line`` is never touched.
+        start, line = finding.get("start_line"), finding.get("line")
+        if type(start) is int and type(line) is int and start == line:  # noqa: E721
+            del finding["start_line"]
+            found.append(("drop_degenerate_range", pointer_of("findings", index), 1))
     if "unanchored" in doc:
         del doc["unanchored"]
         found.append(("drop_unanchored", "", 1))

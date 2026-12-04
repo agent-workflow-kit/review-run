@@ -256,7 +256,14 @@ def _normalized(entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         if (
             set(entry) != {"rule", "pointer", "count"}
             or rule
-            not in ("drop_unknown", "drop_null", "drop_unanchored", "event_downgrade", "truncated")
+            not in (
+                "drop_unknown",
+                "drop_null",
+                "drop_degenerate_range",
+                "drop_unanchored",
+                "event_downgrade",
+                "truncated",
+            )
             or not isinstance(pointer, str)
             or len(pointer) > MAX_POINTER_CHARS
             or type(count) is not int  # noqa: E721 (a bool is not a count)

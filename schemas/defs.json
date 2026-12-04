@@ -770,6 +770,7 @@
           "enum": [
             "drop_unknown",
             "drop_null",
+            "drop_degenerate_range",
             "drop_unanchored",
             "event_downgrade",
             "truncated"

@@ -257,10 +257,11 @@ Normalization applies a closed list of lossless fixes to the copy, in this order
 |---|---|
 | `drop_unknown` | remove properties the review-draft schema does not define, in every object except `meta` (findings, `suggestion` and any other closed object) |
 | `drop_null` | remove optional finding fields (`title`, `severity`, `start_line`, `side`, `suggestion`) whose value is `null`; `line: null` (a file-level finding) is kept |
+| `drop_degenerate_range` | remove `start_line` from a finding whose `start_line` and `line` are the same integer: a one-line range is the range of a finding with no `start_line`, and a suggestion replaces `start_line` through `line` whatever the number of its lines, so the range and the replacement are unchanged (a `start_line` above `line`, a non-integer one and a file-level finding are not touched) |
 | `drop_unanchored` | remove a session-written `unanchored` array (only pr-comment writes it) |
 | `event_downgrade` | an `event` of `request_changes` with no `blocker` or `major` finding, and any `approve`, become `comment` (the reverse is never applied; `approve` is never a draft event in pr-comment) |
 
-Each entry records the parent object's JSON pointer and a count, never a dropped key name; at most 200 entries are kept, then one `{rule: "truncated", pointer: "", count: N}`. Findings are never added, removed, reordered or re-worded. Failures with no lossless fix are accepted losses and end `artifact_invalid`; there is no repair: a title over 256 characters, a `suggestion` on the left side, `start_line >= line`, duplicate finding ids, an empty finding body, more than 500 findings. pr-comment already strips titles and treats an empty one as absent, so no title rule exists here.
+Each entry records the parent object's JSON pointer and a count, never a dropped key name; at most 200 entries are kept, then one `{rule: "truncated", pointer: "", count: N}`. Findings are never added, removed, reordered or re-worded. Failures with no lossless fix are accepted losses and end `artifact_invalid`; there is no repair: a title over 256 characters, a `suggestion` on the left side, `start_line > line`, duplicate finding ids, an empty finding body, more than 500 findings. pr-comment already strips titles and treats an empty one as absent, so no title rule exists here.
 
 ### Meta
 

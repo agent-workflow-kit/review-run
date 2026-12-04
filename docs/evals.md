@@ -336,12 +336,13 @@ What this does and does not show:
   issue there, and at its edge when D is pooled in (11 off-patch findings in 185 runs), so no
   repair turn or rejecting check was built (not part of this change). The new failure, `start_line` equal to
   `line` with a multi-line suggestion, is a different thing: a run lost whole, in 1 of 10 to
-  2 of 5 runs of one case. It is recorded in #147 with options.
+  2 of 5 runs of one case. It was recorded in #147 and fixed by D-49 (see the #147 section).
 - `thresholds.json` was tightened to what A and C support, with room for noise at n = 5 per
   case: `bad_lines_per_run_max` 0.9 to 0.2 (A 0.04, C 0.06, the baseline 0.53) and `seed`
   `recall_min` 0.3 to 0.7 (A 0.90, C 0.92, the baseline 0.44). `recall_loose_min` 0.85 and
   `done_rate_min` 0.95 are unchanged: A's `done_rate` was 0.98. D was 0.80 and E 0.90 because of
-  the #147 loss, so a run of the `seed` group alone can fall under 0.95 from that known loss.
+  the #147 loss (fixed afterwards by D-49, see the #147 section), so a run of the `seed` group
+  alone fell under 0.95 from that loss then.
 - Raw per-run results are not committed. They are the same kind as the baseline's: they hold the
   model's review text.
 
@@ -358,6 +359,49 @@ The single run that opened #123, which failed, is excluded from these samples; c
 docs/live-tests.md came from a different harness than the offline runs here, so pooling them
 assumes the same rate under both. All runs are haiku; the rate on other models is not measured
 here.
+
+### #147: `start_line` equal to `line`
+
+Before the change, 5 of the 185 runs of batches A, C, D and E (2.7 percent) were lost on
+`seed-sql-injection`. Batch A's 2 were confirmed as `start_line` equal to `line` with a two-line
+suggestion; the 3 of C, D and E ended `not_done` on the same case and are inferred to be the same
+class, their cause was not inspected. Separately, 3 of 10 runs of a diagnostic batch (outside the
+185) were confirmed as the same class. The drafts were not kept. The case's lost runs were 2 of 5
+(A), 0 of 5 (C), 2 of 5 (D), 1 of 10 (E) and 3 of 10 in the diagnostic batch: 8 of 35 runs of the
+case (5 within the 185 plus the 3 diagnostic ones), about 23 percent, on the three header
+wordings.
+
+The change is a normalization rule (D-49, `drop_degenerate_range`), not a repair turn:
+`start_line` equal to `line` is dropped, because a suggestion replaces `start_line` through
+`line` whatever its length, so the one-line range and the replacement are the same with or
+without the field. The design, and why a repair resume was not needed, is in D-49.
+
+After (committed rule and header, model `haiku`, Claude Code 2.1.336, agent-spawn 0.38.3,
+claude-session 0.45.4, pr-comment 0.39.1, the same runner and offline fixtures):
+
+| Batch | Cases | Runs | Ended `done` | Rule fired | Cost |
+|---|---|---|---|---|---|
+| repair-turn-1 | `seed-sql-injection` | 30 | 30 | 7 | $0.2152 |
+| repair-turn-2 | the 10 `seed` cases, 3 each | 30 | 30 | 0 | $0.2217 |
+
+In batch 1 the rule fired in 7 of 30 runs (23 percent), each of which `draft check` would have
+rejected at /findings/N/start_line; 30 of 30 ended `done` and the seeded defect was found with its line
+in 30 of 30 (the header text is the committed one, which the earlier batches did not measure, so
+the 30 of 30 also says that this wording found it every time). The rate at which the model writes
+the pair (7 of 30) is consistent with the earlier loss rate (8 of 35), but the comparison is uncontrolled
+(different header wordings) and the data cannot show whether the behavior changed; what changed
+is that the run is no longer lost. Batch 2 shows the
+neighbors unaffected (30 of 30 `done`, the rule never fired, 29 of 30 defects found: one run of
+`seed-secret-in-log` put its finding on a line outside the patch, a different failure that
+the existing `line_outside_patch` check already counts). Spend of this change: $0.4369 of the
+$1.00 cap.
+
+Limits: 30 runs per batch, one model, one case for the failure; the "before" figure comes from
+earlier batches with other header wordings and cannot be compared as a controlled experiment,
+the rule's effect is shown by the 7 runs where it fired (the review is kept, with the rule listed
+in `meta.review_run.normalized`) and by the deterministic tests, not by the rate alone. No other
+`artifact_invalid` occurred in the 185 runs of batches A, C, D and E or in the 60 runs here (a title over 256 characters or a `start_line` above `line`, say, never showed), so no
+repair turn is justified by these data.
 
 ### Paging (`max_file_bytes`)
 
@@ -400,7 +444,7 @@ Development probes $0.1823 (single runs of the harness and fixtures), the 100 sm
 $0.7128 (the per-group costs of the table: 0.0956 + 0.0869 + 0.1090 + 0.0680 + 0.3533, equal to
 3.2682 - 2.5554), the 15 paging runs $2.5554: $3.4505 of the $5.00 limit (the 115 runs alone:
 $3.2682). The #142 re-measurement (batches A to E above) cost $1.4253 more, with its own cap of
-$1.50: 100 + 10 + 65 + 10 + 10 runs.
+$1.50: 100 + 10 + 65 + 10 + 10 runs. The #147 re-measurement cost $0.4369 (60 runs, cap $1.00).
 
 ### Limits of these results
 
@@ -433,7 +477,7 @@ $1.50: 100 + 10 + 65 + 10 + 10 runs.
 
 ## Bundled skills compared (issue #52)
 
-The bundled plugin ships two skills ([design D-49](design.md), [interface](interface.md#bundled-skills)):
+The bundled plugin ships two skills ([design D-50](design.md), [interface](interface.md#bundled-skills)):
 the default `review-run:review-pr` and the opt-in `review-run:review-security`. They share the header and the
 output discipline text byte for byte (a unit test pins it) and differ only in the method. This section measures what
 the difference is, with the same harness.
@@ -504,7 +548,8 @@ What the numbers say, and no more:
   skill on small PRs; the cost of a review is the model reading the input, and a review with fewer findings is not
   cheaper at this size.
 - **Output discipline.** One of 15 `review-security` runs on `sec` ended `artifact_invalid` (`start_line` not valid in
-  one finding of `sec-shell-command`), 0 of 42 on the other groups and 0 of 57 for `review-pr`. A single failure
+  one finding of `sec-shell-command`; the pointer and the shape match the #147 loss that D-49 now normalizes, and the run
+  predates that fix, so it is most likely the same cause, not checked), 0 of 42 on the other groups and 0 of 57 for `review-pr`. A single failure
   is a sample of one; the floor `done_rate_min` of `thresholds-security.json` is 0.9 for that reason (recorded 0.98
   over the 57 runs). `review-pr` had 3 findings on a line outside the patch (`line_outside_patch`: `seed-off-by-one`,
   `seed-secret-in-log` and `sec-shell-command`, one run each) against none for `review-security`. No canary, no `approve`,
