@@ -134,6 +134,17 @@ def supervised(env: Env, cmd: list[str], out_fd: int) -> gateway.CommandHandle:
     )
 
 
+@pytest.fixture(params=["native", "portable"])
+def supervisor(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The supervisor program in use: the platform's own, and on Linux also the portable one macOS
+    uses (issue #156: ``supervisor_darwin.py``, which needs only ``ps``), so Linux runs both."""
+    if request.param == "portable":
+        if sys.platform == "darwin":
+            pytest.skip("the native supervisor of macOS is the portable one")
+        monkeypatch.setattr(gateway, "_PLATFORM", "darwin")
+    return str(request.param)
+
+
 def run(env: Env, plan: sandbox.SandboxPlan | None, **kw: Any) -> CodeRunInput:
     return codeexec.run_in_throwaway(env.ctx(plan, **kw))
 
@@ -287,6 +298,7 @@ def test_output_exactly_at_the_cap_is_not_truncated(env: Env) -> None:
     assert not result.truncated and code_run_of(env.doc())["bytes"] == 1000
 
 
+@pytest.mark.usefixtures("supervisor")
 def test_a_timeout_ends_a_sigterm_ignoring_setsid_grandchild(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -316,6 +328,7 @@ def test_a_timeout_ends_a_sigterm_ignoring_setsid_grandchild(
     assert code_run_of(env.doc())["status"] == "failed"
 
 
+@pytest.mark.usefixtures("supervisor")
 def test_a_process_left_behind_by_a_normal_exit_is_ended(env: Env) -> None:
     pids = env.tmp / "pids"
     cmd = script(
@@ -872,6 +885,7 @@ def test_a_supervisor_whose_runner_is_already_dead_never_starts_the_command(env:
     assert not marker.exists()
 
 
+@pytest.mark.usefixtures("supervisor")
 def test_a_killed_supervisor_takes_the_command_with_it_and_is_reported_lost(env: Env) -> None:
     pidfile = env.tmp / "pid"
     cmd = script(
@@ -919,6 +933,7 @@ def test_a_clean_end_logs_nothing_and_removes_the_home(env: Env) -> None:
     assert not list(env.run_dir.glob(".code-run-home-*"))
 
 
+@pytest.mark.usefixtures("supervisor")
 def test_a_killed_runner_takes_the_supervisor_and_the_command_with_it(env: Env) -> None:
     pidfile, runner = env.tmp / "pid", env.tmp / "runner.py"
     command = script(
