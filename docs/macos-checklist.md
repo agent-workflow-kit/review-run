@@ -9,7 +9,7 @@ run, which is `skipped(sandbox_unsupported)` unless `sandbox` is `preferred` or 
 
 | Part | State |
 | --- | --- |
-| Model-free checks on a GitHub-hosted macOS runner | Run on `macos-latest` (macOS 26, arm64, Python 3.13): green after the fixes below (CLI smoke 4 of 4, gating subset 666 passed, full suite 0 failed, 111 skipped); the first run failed. See [Results](#results) and [First hosted run](#first-hosted-run-what-failed-and-why). A hosted runner is model-free and is not a real-Mac interactive check |
+| Model-free checks on a GitHub-hosted macOS runner | Run on `macos-latest` (macOS 26, arm64, Python 3.13): green after the fixes below (CLI smoke 4 of 4, gating subset 668 passed, full suite 0 failed, 99 skipped, latest run 47290304925); the first run failed. See [Results](#results) and [First hosted run](#first-hosted-run-what-failed-and-why). A hosted runner is model-free and is not a real-Mac interactive check |
 | Process identity (lease holder death) without `/proc` | Implemented through `ps` and `sysctl` ([procid.py](../src/review_run/procid.py)); fake-tested on Linux; real-OS test runs on macOS only |
 | Everything that needs a person at a Mac | Not run; commands below |
 | Code run on macOS | Blocked: no sandbox until [#48](https://github.com/agent-workflow-kit/review-run/issues/48). The unsandboxed command supervisor (`sandbox: off`, lowered `preferred`) does not end or report a command's leftover descendants on macOS: [#156](https://github.com/agent-workflow-kit/review-run/issues/156) |
@@ -145,7 +145,7 @@ is 35 minutes.
 Hosted runner results are model-free and are not a real-Mac interactive check. The runs below are
 all on `macos-latest`: macOS 26.7.2, arm64, Python 3.13.17 (from the `uv` managed interpreter),
 `/bin/ps`, a case-insensitive temp file system, `TMPDIR` under `/private/var/folders/...`. The
-branch of runs 2 to 6 is `fix/macos-run1` (the fixes of this section); run 1 is `main` as of the
+branch of runs 2 to 7 is `fix/macos-run1` (the fixes of this section); run 1 is `main` as of the
 first dispatch. Date of all runs: 2026-12-04.
 
 | Run | Commit | CLI smoke | Gating subset | Full suite (informational) | Duration (full) |
@@ -155,29 +155,41 @@ first dispatch. Date of all runs: 2026-12-04.
 | [47273684535](https://github.com/agent-workflow-kit/review-run/actions/runs/47273684535) | round 2 | 4 of 4 pass | 666 passed, 2 skipped | 12 failed, 7839 passed, 108 skipped | 16 min 19 s |
 | [47276110610](https://github.com/agent-workflow-kit/review-run/actions/runs/47276110610) | round 3 | 4 of 4 pass | 666 passed, 2 skipped | 1 failed, 7847 passed, 110 skipped | 15 min 59 s |
 | [47278395984](https://github.com/agent-workflow-kit/review-run/actions/runs/47278395984) | round 4 | 4 of 4 pass | 666 passed, 2 skipped | 0 failed, 7848 passed, 111 skipped | 16 min 29 s |
-| [47280827250](https://github.com/agent-workflow-kit/review-run/actions/runs/47280827250) | final tree of the fix branch | 4 of 4 pass | 666 passed, 2 skipped | 0 failed, 7848 passed, 111 skipped | 17 min 45 s |
+| [47280827250](https://github.com/agent-workflow-kit/review-run/actions/runs/47280827250) | fix branch before review | 4 of 4 pass | 666 passed, 2 skipped | 0 failed, 7848 passed, 111 skipped | 17 min 45 s |
+| [47290304925](https://github.com/agent-workflow-kit/review-run/actions/runs/47290304925) | `1ad1fa3`, final tree after review | 4 of 4 pass | 668 passed, 2 skipped (24 s) | 0 failed, 7910 passed, 99 skipped, 169 deselected | 18 min 34 s (job total 19 min 36 s) |
 
 What the last run shows, and what it does not:
 
 - R1 to R8: pass (CLI smoke rows `--version` 0, `list --json` 0, `validate` good config 12,
   `validate` bad config 2; the gating subset; the real-OS identity round trip
   `test_real_macos_identity_roundtrip`; the real mode-000 `prune` test).
-- R9, R10: the full suite has no failure. The tally below is of run 47280827250 and predates the later changes (fewer tests are in `tests/linux_only.py` now: 47 tests, 78 cases, see the fake `bwrap` row of the findings table); its 111 skips are 90 tests named in
-  `tests/linux_only.py` (53 that need the bwrap sandbox, 32 that need `O_PATH` and
-  `/proc/self/fd`, 5 for [#156](https://github.com/agent-workflow-kit/review-run/issues/156)),
-  and 21 conditional skips in the tests themselves (a path that does not exist on macOS, kernel
-  headers, file names that are not UTF-8, `/home`, `/proc`). So R9 is covered only by the tests that
-  fake the platform (`test_coderun.py`, `test_dryrun.py`, `test_non_linux_import.py`), not by a
-  macOS sandbox.
+- R9, R10: the full suite of the latest run, 47290304925 (`1ad1fa3`, after the review fixes; 11
+  tests that were skipped before now run on macOS), reports 0 failed, 7910 passed, 99 skipped and
+  169 deselected. Its 99 skips are tallied from the `SKIPPED` lines of the log (`-rs`): 78 cases of
+  the 47 tests named in `tests/linux_only.py` (43 cases of the 31 sandboxed code-run tests, which
+  need a fake `bwrap` and the Linux sandbox or assert the Linux verdict of `sandbox.probe()`; 30
+  cases that need `O_PATH` and `/proc/self/fd`; 5 for
+  [#156](https://github.com/agent-workflow-kit/review-run/issues/156)), and 21 conditional skips in
+  the tests themselves (13 in `test_config_semantic.py` for paths that do not exist on macOS or
+  `/home`, 3 in `test_seccomp.py` for kernel headers, 2 in `test_plugin_hash.py` for file names that
+  are not UTF-8, 2 in `test_procid_macos.py` that need `/proc`, 1 in `test_prune.py` for the
+  `/proc/self/fd` chmod). 78 + 21 = 99. So R9 is covered only by the tests that fake the platform
+  (`test_coderun.py`, `test_dryrun.py`, `test_non_linux_import.py`), not by a macOS sandbox.
+  The earlier run 47280827250 predates the review fixes; its tally was 111 skips: 90 tests named
+  in `tests/linux_only.py` (53 that need the bwrap sandbox, 32 that need `O_PATH` and
+  `/proc/self/fd`, 5 for #156) and 21 conditional skips in the tests themselves.
+- Limits of this evidence: a hosted runner, not a real Mac. The full-suite step is
+  `continue-on-error`, so a green step proves nothing; the conclusion rests on its
+  `passed/failed` line (0 failed) and on the log.
 - Not covered: the `human` items H1 to H15 (a person at a Mac), the Seatbelt sandbox (#48),
   the unsandboxed code run's descendant handling (#156), the `macos-15-intel` image (not
   dispatched), and any Python other than 3.13.
-- The full suite takes 16 to 18 minutes on the hosted runner (the first run was fast only because
+- The full suite takes 16 to 19 minutes on the hosted runner (the first run was fast only because
   most tests failed at once).
 
 | Date | Where | Items | Result |
 | --- | --- | --- | --- |
-| 2026-12-04 | hosted runner `macos-latest` (macOS 26.7.2, arm64, Python 3.13.17), run [47280827250](https://github.com/agent-workflow-kit/review-run/actions/runs/47280827250) on the fix branch | R1 to R10 | pass (see above); the first run, 47258438991, failed and is explained in [First hosted run](#first-hosted-run-what-failed-and-why) |
+| 2026-12-04 | hosted runner `macos-latest` (macOS 26.7.2, arm64, Python 3.13.17), latest run [47290304925](https://github.com/agent-workflow-kit/review-run/actions/runs/47290304925) on `1ad1fa3` of the fix branch (after the review fixes); the run before it, 47280827250, predates them | R1 to R10 | pass (see above); the first run, 47258438991, failed and is explained in [First hosted run](#first-hosted-run-what-failed-and-why) |
 | (none) | person at a Mac | H1 to H15 | not run |
 
 Acceptance criteria of #44: the checklist executed on macOS and recorded (open: the hosted runner
