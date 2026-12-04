@@ -23,11 +23,12 @@ of these, so this one uses what is portable:
   The supervisor itself watches its parent (the runner) and ends the command when it changes.
 
 A signal goes only to a pid that was in a table read a moment before (never a guessed pid); the
-window between that read and the signal is a few milliseconds, and macOS hands out pids in
-sequence, so a reuse inside it is not a practical case. What this cannot guarantee (residual risk,
-docs/interface.md, Platform notes): a daemon that double-forks and calls ``setsid`` between two
-samples and clears its environment, or one that cannot be signaled, is not found; one that is found
-and cannot be ended is reported as ``leaked``.
+window between that read and the signal is a few milliseconds (the table is always read after the
+slower environment scan), and macOS hands out pids in sequence, so a reuse inside it is not a
+practical case. What this cannot guarantee (residual risk, docs/interface.md, Residual risks): a
+daemon that double-forks and calls ``setsid`` between two samples and clears its environment, or
+one that cannot be signaled, is not found; one that is found and cannot be ended is reported as
+``leaked``, and so is a final clean-up whose environment scan never succeeded.
 
 Arguments: status fd, SIGTERM grace, the parent's pid, ``limits`` or ``-``, then the command.
 SIGTERM: SIGTERM to the group, SIGKILL for every recorded process after the grace; SIGUSR1: SIGKILL
@@ -63,8 +64,9 @@ MARKER = "RR_CODE_RUN"
 SAMPLE = 0.1  # seconds between two reads of the process table
 MARK_EVERY = 10  # samples between two environment scans (the scan is the dearer read)
 ROUNDS = 100  # passes of the final clean-up
-PAUSE = 0.1  # seconds between two passes: the clean-up is bounded to ROUNDS * PAUSE
-PS_TIMEOUT = 10.0
+PAUSE = 0.1  # seconds between two passes
+PS_TIMEOUT = 10.0  # the most one ``ps`` may take
+END_BOUND = 10.0  # seconds, by the monotonic clock: the whole final clean-up (ps calls included)
 
 
 @dataclass(frozen=True)
@@ -105,8 +107,11 @@ def marked_pids(text: str, token: str) -> set[int]:
     return found
 
 
-def _ps(args: Iterable[str]) -> tuple[int, str] | None:
-    """Run ``ps``; its pid (which is in its own table) and its output, or ``None`` on a failure."""
+def _ps(args: Iterable[str], timeout: float = PS_TIMEOUT) -> tuple[int, str] | None:
+    """Run ``ps``; its pid (which is in its own table) and its output, or ``None`` on a failure
+    (or when ``timeout`` is used up)."""
+    if timeout <= 0:
+        return None
     try:
         proc = subprocess.Popen(
             [PS, *args],
@@ -119,7 +124,7 @@ def _ps(args: Iterable[str]) -> tuple[int, str] | None:
     except OSError:
         return None
     try:
-        out, _ = proc.communicate(timeout=PS_TIMEOUT)
+        out, _ = proc.communicate(timeout=min(timeout, PS_TIMEOUT))
     except subprocess.TimeoutExpired:
         proc.kill()  # the exact process started here
         proc.communicate()
@@ -129,9 +134,9 @@ def _ps(args: Iterable[str]) -> tuple[int, str] | None:
     return proc.pid, out.decode("utf-8", "replace")
 
 
-def snapshot() -> Table | None:
+def snapshot(timeout: float = PS_TIMEOUT) -> Table | None:
     """The process table without the ``ps`` that read it; ``None`` when it cannot be read."""
-    got = _ps(TABLE_ARGS)
+    got = _ps(TABLE_ARGS, timeout)
     if got is None:
         return None
     table = parse_table(got[1])
@@ -139,9 +144,9 @@ def snapshot() -> Table | None:
     return table
 
 
-def scan(token: str) -> set[int] | None:
+def scan(token: str, timeout: float = PS_TIMEOUT) -> set[int] | None:
     """The pids that carry the run's marker; ``None`` when the environments cannot be read."""
-    got = _ps(ENV_ARGS)
+    got = _ps(ENV_ARGS, timeout)
     if got is None:
         return None
     return marked_pids(got[1], token) - {got[0]}
@@ -198,22 +203,36 @@ def end_all(
     *,
     rounds: int = ROUNDS,
     pause: float = PAUSE,
-    read_table: Callable[[], Table | None] = snapshot,
-    read_marked: Callable[[str], set[int] | None] = scan,
+    bound: float = END_BOUND,
+    read_table: Callable[[float], Table | None] = snapshot,
+    read_marked: Callable[[str, float], set[int] | None] = scan,
     kill: Callable[[int], None] = kill_pid,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> bool:
     """Kill everything that belongs to the run until nothing is left. ``True`` when a pass found
-    nothing; ``False`` when the bound was reached (or the process table could not be read) first."""
+    nothing, its environment scan having succeeded; ``False`` when the bound (``bound`` seconds in
+    all, ``ps`` calls included, each given the time that is left) or the rounds ran out first, or
+    when the process table or the environment scan could not be read on a pass that found nothing.
+    The scan is read before the table, so the table that identifies and kills is the newest."""
+    end = clock() + bound
     for _ in range(rounds):
-        table = read_table()
-        if table is not None:  # an unreadable environment scan finds nothing (best effort)
-            tracker.update(table, read_marked(token) or ())
-            if not tracker.known:
+        if end - clock() <= 0:
+            return False
+        marked = read_marked(token, end - clock())
+        if end - clock() <= 0:
+            return False
+        table = read_table(end - clock())
+        if table is not None:
+            tracker.update(table, marked or ())
+            if not tracker.known and marked is not None:
                 return True
             for pid in list(tracker.known):
                 kill(pid)
-        sleep(pause)
+        left = end - clock()
+        if left <= 0:
+            return False
+        sleep(min(pause, left))
     return False
 
 
@@ -256,10 +275,16 @@ def guard(lifeline: int, supervisor: int) -> None:
 
 
 def _tell(fd: int, text: str) -> None:
-    try:
-        os.write(fd, text.encode("utf-8") + b"\n")
-    except OSError:
-        pass
+    """Write the whole record (a pipe may take less than asked: a large record, a signal)."""
+    data = text.encode("utf-8") + b"\n"
+    while data:
+        try:
+            written = os.write(fd, data)
+        except InterruptedError:
+            continue
+        except OSError:
+            return
+        data = data[written:]
 
 
 def main(argv: list[str]) -> None:
@@ -297,6 +322,9 @@ def main(argv: list[str]) -> None:
         os.setsid()
         guard(lifeline_r, me)
     os.close(lifeline_r)
+    # The token first, so that a supervisor killed before its first record still lets the guardian
+    # find the run's processes by the marker.
+    _tell(lifeline_w, json.dumps({"token": token, "known": {}}))
     env = dict(os.environ)
     env[MARKER] = token
     try:
@@ -312,10 +340,11 @@ def main(argv: list[str]) -> None:
 
     def refresh(*, marked: bool) -> None:
         nonlocal sent
-        table = snapshot()
+        end = time.monotonic() + PS_TIMEOUT  # both reads together stay within one bound
+        found = scan(token, end - time.monotonic()) if marked else None
+        table = snapshot(end - time.monotonic())  # read last: the identity check and kills use it
         if table is None:
             return
-        found = scan(token) if marked else None
         tracker.update(table, found or ())
         if tracker.known != sent:
             sent = dict(tracker.known)
@@ -328,12 +357,13 @@ def main(argv: list[str]) -> None:
         if os.getppid() != parent:
             state["mode"] = "kill"
         if state["mode"] == "term" and term_at is None:
-            refresh(marked=True)
-            term_at = now
             try:
                 os.killpg(me, signal.SIGTERM)  # this process handles it (on_term)
             except OSError:
                 pass
+            term_at = time.monotonic()  # the grace starts when the signal was sent
+            now = term_at
+            refresh(marked=True)
         if term_at is not None and now - term_at >= grace:
             state["mode"] = "kill"
         if state["mode"] == "kill":

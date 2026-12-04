@@ -130,7 +130,7 @@ def test_end_all_kills_until_the_table_is_empty() -> None:
     live = {11, 12}
     killed: list[int] = []
 
-    def read() -> sd.Table:
+    def read(_left: float) -> sd.Table:
         return {p: v for p, v in table().items() if p in live | {10}}
 
     def kill(pid: int) -> None:
@@ -138,7 +138,12 @@ def test_end_all_kills_until_the_table_is_empty() -> None:
         live.discard(pid)
 
     assert sd.end_all(
-        t, "tok", read_table=read, read_marked=lambda _t: set(), kill=kill, sleep=lambda _s: None
+        t,
+        "tok",
+        read_table=read,
+        read_marked=lambda _t, _s: set(),
+        kill=kill,
+        sleep=lambda _s: None,
     )
     assert sorted(killed) == [11, 12]
 
@@ -149,8 +154,8 @@ def test_end_all_reports_what_it_cannot_end() -> None:
         t,
         "tok",
         rounds=3,
-        read_table=table,
-        read_marked=lambda _t: set(),
+        read_table=lambda _s: table(),
+        read_marked=lambda _t, _s: set(),
         kill=lambda _p: None,
         sleep=lambda _s: None,
     )
@@ -162,21 +167,114 @@ def test_end_all_cannot_say_it_is_clean_without_a_table() -> None:
         tracker(),
         "tok",
         rounds=2,
-        read_table=lambda: None,
-        read_marked=lambda _t: set(),
+        read_table=lambda _s: None,
+        read_marked=lambda _t, _s: set(),
         sleep=lambda _s: None,
     )
 
 
-def test_an_unreadable_environment_scan_does_not_make_a_clean_run_leaked() -> None:
-    t = tracker()
-    assert sd.end_all(
-        t,
+def test_a_final_clean_up_whose_environment_scan_never_succeeds_is_reported_leaked() -> None:
+    assert not sd.end_all(
+        tracker(),
         "tok",
-        read_table=lambda: {10: table()[10]},
-        read_marked=lambda _t: None,
+        rounds=5,
+        read_table=lambda _s: {10: table()[10]},
+        read_marked=lambda _t, _s: None,
         sleep=lambda _s: None,
     )
+
+
+def test_one_failed_environment_scan_followed_by_a_good_one_is_a_clean_run() -> None:
+    scans = iter([None, set()])
+    assert sd.end_all(
+        tracker(),
+        "tok",
+        read_table=lambda _s: {10: table()[10]},
+        read_marked=lambda _t, _s: next(scans),
+        sleep=lambda _s: None,
+    )
+
+
+def test_end_all_reads_the_environment_before_the_table() -> None:
+    order: list[str] = []
+
+    def read_table(_s: float) -> sd.Table:
+        order.append("table")
+        return {10: table()[10]}
+
+    def read_marked(_t: str, _s: float) -> set[int]:
+        order.append("scan")
+        return set()
+
+    assert sd.end_all(
+        tracker(), "tok", read_table=read_table, read_marked=read_marked, sleep=lambda _s: None
+    )
+    assert order == ["scan", "table"]
+
+
+def test_end_all_is_bounded_by_a_deadline_that_counts_slow_reads() -> None:
+    now = [0.0]
+    given: list[float] = []
+
+    def slow(*args: Any) -> None:
+        timeout = args[-1]
+        given.append(timeout)
+        now[0] += min(timeout, 4.0)  # a ps that takes 4 s, or all it is given
+
+    def read_marked(token: str, timeout: float) -> None:
+        slow(token, timeout)
+
+    def read_table(timeout: float) -> None:
+        slow(timeout)
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    assert not sd.end_all(
+        tracker(),
+        "tok",
+        bound=10.0,
+        read_table=read_table,
+        read_marked=read_marked,
+        sleep=sleep,
+        clock=lambda: now[0],
+    )
+    assert now[0] <= 10.0 + 1e-9, now[0]
+    assert all(g <= 10.0 for g in given) and given == sorted(given, reverse=True)
+    assert given[-1] < 4.0, "the last read got only what was left"
+
+
+def test_a_hanging_ps_is_cut_off_at_the_timeout_it_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "ps"
+    fake.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+    fake.chmod(0o700)
+    monkeypatch.setattr(sd, "PS", str(fake))
+    start = time.monotonic()
+    assert sd.snapshot(0.3) is None
+    assert sd.scan("tok", 0.3) is None
+    assert sd.snapshot(0.0) is None
+    assert time.monotonic() - start < 5
+
+
+def test_a_record_is_written_whole_even_when_a_write_takes_part_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    got = bytearray()
+    calls = {"n": 0}
+
+    def fake_write(fd: int, data: bytes | memoryview) -> int:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise InterruptedError
+        part = bytes(data[:7])
+        got.extend(part)
+        return len(part)
+
+    monkeypatch.setattr(os, "write", fake_write)
+    sd._tell(99, "x" * 100)  # pyright: ignore[reportPrivateUsage]
+    assert bytes(got) == b"x" * 100 + b"\n"
 
 
 def test_pid_one_and_zero_are_never_signaled(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -237,8 +335,12 @@ def test_a_background_child_that_ignores_sigterm_is_ended_by_a_timeout(env: Env)
     )
     result = run(env, env.plan_off(cmd), config={"timeout": "1s"})
     child = pid_of(pids)
-    assert result.kind == "ran" and result.timed_out, result
-    assert gone(child), "the SIGTERM-ignoring background child must be ended"
+    try:
+        assert result.kind == "ran" and result.timed_out, result
+        assert gone(child), "the SIGTERM-ignoring background child must be ended"
+    finally:
+        if alive(child):
+            os.kill(child, signal.SIGKILL)  # the exact PID this test's command wrote
 
 
 @pytest.mark.usefixtures("portable")
@@ -275,11 +377,25 @@ def test_a_double_forked_setsid_daemon_is_ended_or_reported(env: Env) -> None:
 
 @pytest.mark.usefixtures("portable")
 def test_a_timeout_reports_the_timeout_and_the_kill_signal(env: Env) -> None:
-    cmd = script(env.tmp, "import time\nwhile True:\n    time.sleep(1)\n")
+    pids = env.tmp / "pids"
+    cmd = script(
+        env.tmp,
+        f"""
+        import os, time
+        open({str(pids)!r}, "w").write(str(os.getpid()) + "\\n")
+        while True:
+            time.sleep(1)
+        """,
+    )
     result = run(env, env.plan_off(cmd), config={"timeout": "1s"})
-    assert result.kind == "ran" and result.timed_out, result
-    assert result.signal in ("SIGTERM", "SIGKILL"), result
-    assert env.doc()["timed_out"] is True and env.doc()["status"] == "failed"
+    command = pid_of(pids)
+    try:
+        assert result.kind == "ran" and result.timed_out, result
+        assert result.signal in ("SIGTERM", "SIGKILL"), result
+        assert env.doc()["timed_out"] is True and env.doc()["status"] == "failed"
+    finally:
+        if alive(command):
+            os.kill(command, signal.SIGKILL)  # the exact PID this test's command wrote
 
 
 def run_source(env: Env, source: str, cmd: list[str]) -> dict[str, Any]:
@@ -361,13 +477,17 @@ def test_the_guardian_ends_the_group_of_a_supervisor_that_was_killed(
     handle = gateway.start_command(
         cmd, env={"PATH": "/usr/bin"}, out_fd=out_fd, cwd=str(env.work), supervised=True
     )
-    members = wait_lines(pids, 2)
-    os.kill(handle.pid, signal.SIGKILL)  # the exact PID this test started
+    members: list[int] = []
     try:
+        members = wait_lines(pids, 2)
+        os.kill(handle.pid, signal.SIGKILL)  # the exact PID this test started
         assert all(gone(m) for m in members), "the guardian ends every member of the group"
     finally:
         handle.stop(0.0)
         os.close(out_fd)
+        for m in lines(pids) if pids.exists() else members:
+            if alive(m):
+                os.kill(m, signal.SIGKILL)  # the exact PIDs this test's command wrote
 
 
 def test_a_daemon_that_was_never_sampled_is_found_by_the_marker(env: Env) -> None:
@@ -399,3 +519,47 @@ def test_a_daemon_that_was_never_sampled_is_found_by_the_marker(env: Env) -> Non
     finally:
         if alive(daemon):
             os.kill(daemon, signal.SIGKILL)  # the exact PID this test's command wrote
+
+
+def test_the_guardian_has_the_token_even_when_the_supervisor_dies_before_its_first_record(
+    env: Env,
+) -> None:
+    """A copy that starts a marked daemon and kills itself before any record of known processes:
+    only the token sent first lets the guardian find the daemon by its marker."""
+    source = Path(sd.__file__).read_text(encoding="utf-8")
+    anchor = "    env[MARKER] = token\n"
+    assert source.count(anchor) == 1
+    pids = env.tmp / "pids"
+    source = source.replace(
+        anchor,
+        anchor
+        + "    daemon = subprocess.Popen(['/bin/sleep', '300'], env=env, start_new_session=True,"
+        + " stdin=subprocess.DEVNULL)\n"
+        + f"    open({str(pids)!r}, 'w').write(str(daemon.pid) + '\\n')\n"
+        + "    os.kill(me, signal.SIGKILL)\n",
+    )
+    program = env.tmp / "supervisor_copy.py"
+    program.write_text(source, encoding="utf-8")
+    r, w = os.pipe()
+    daemon = 0
+    proc = subprocess.Popen(
+        [sys.executable, "-I", str(program), str(w), "1", str(os.getpid()), "-", "/bin/true"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        pass_fds=(w,),
+        start_new_session=True,
+        cwd=str(env.work),
+    )
+    os.close(w)
+    try:
+        proc.wait(timeout=30)
+        daemon = pid_of(pids)
+        assert gone(daemon, 15.0), "the guardian must find the daemon by the marker it was sent"
+    finally:
+        os.close(r)
+        if proc.poll() is None:
+            proc.kill()  # the exact process this test started
+            proc.wait(timeout=5)
+        if daemon and alive(daemon):
+            os.kill(daemon, signal.SIGKILL)  # the exact PID the copy wrote
