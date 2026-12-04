@@ -134,13 +134,11 @@ def supervised(env: Env, cmd: list[str], out_fd: int) -> gateway.CommandHandle:
     )
 
 
-@pytest.fixture(params=["native", "portable"])
+@pytest.fixture(params=["native"] if sys.platform == "darwin" else ["native", "portable"])
 def supervisor(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     """The supervisor program in use: the platform's own, and on Linux also the portable one macOS
     uses (issue #156: ``supervisor_darwin.py``, which needs only ``ps``), so Linux runs both."""
-    if request.param == "portable":
-        if sys.platform == "darwin":
-            pytest.skip("the native supervisor of macOS is the portable one")
+    if request.param == "portable":  # only parametrized off macOS, where native is portable
         monkeypatch.setattr(gateway, "_PLATFORM", "darwin")
     return str(request.param)
 
