@@ -505,6 +505,46 @@ def test_kill_group_still_raises_eperm_on_linux(monkeypatch: pytest.MonkeyPatch)
         gw._kill_group(12345)  # noqa: SLF001
 
 
+class _GroupProc:
+    """A stand-in for a running group leader that exits on ``kill``."""
+
+    returncode: int | None = None
+    pid = 2**22 + 1  # not a child of this process: the leader reads as exited
+
+    def __init__(self) -> None:
+        self.waited = False
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def kill(self) -> None:
+        self.returncode = -9
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.waited = True
+        return 0
+
+
+def test_end_group_continues_after_an_eperm_sigterm_on_macos(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A zombie-only group answers EPERM to the SIGTERM too: the cleanup must still go on."""
+    monkeypatch.setattr(gw, "_PLATFORM", "darwin")
+    monkeypatch.setattr(os, "killpg", _eperm)
+    proc = _GroupProc()
+    gw._end_group(proc, 12345, 0.05)  # type: ignore[arg-type]  # noqa: SLF001
+    assert proc.waited and proc.returncode == -9
+
+
+def test_end_group_still_raises_an_eperm_sigterm_on_linux(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gw, "_PLATFORM", "linux")
+    monkeypatch.setattr(os, "killpg", _eperm)
+    with pytest.raises(PermissionError):
+        gw._end_group(_GroupProc(), 12345, 0.05)  # type: ignore[arg-type]  # noqa: SLF001
+
+
 def test_kill_group_ends_a_live_member_after_the_leader_exited() -> None:
     """The real thing, on any platform: the leader is gone and unreaped, a child keeps the group."""
     code = (

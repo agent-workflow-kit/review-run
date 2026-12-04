@@ -380,10 +380,6 @@ def test_ro_binds_that_equal_contain_or_lie_inside_a_socket_holding_root_are_ref
 ) -> None:
     if not Path(path).exists():
         pytest.skip(f"{path} does not exist here")
-    if path == "/home" and not Path(pwd.getpwuid(os.geteuid()).pw_dir).resolve().is_relative_to(
-        Path("/home").resolve()
-    ):
-        pytest.skip("/home is refused as an ancestor of the user's home; this home is elsewhere")
     assert keys_of(binds(path)) == [ro_key()]
 
 

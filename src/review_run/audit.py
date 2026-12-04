@@ -34,6 +34,7 @@ import pwd
 import re
 import secrets
 import stat
+import sys
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -640,6 +641,7 @@ def _open_root(root: Path) -> int:
 
 
 _CREATE_RETRIES = 5
+_PLATFORM = sys.platform
 
 
 def _open_once(name: str, dir_fd: int, flags: int, mode: int) -> int:
@@ -661,16 +663,17 @@ def _open_safe(name: str, dir_fd: int, flags: int, mode: int = FILE_MODE) -> int
     and never blocking (a FIFO opens ``O_NONBLOCK`` and is refused after ``fstat``). The
     returned descriptor is in blocking mode. A symlink, FIFO, directory, device or hardlinked
     file is ``state_unsafe``; a missing file raises ``FileNotFoundError``."""
-    attempts = _CREATE_RETRIES if flags & os.O_CREAT else 1
+    attempts = _CREATE_RETRIES if flags & os.O_CREAT and _PLATFORM == "darwin" else 1
     for attempt in range(1, attempts):  # the last attempt is below, outside the retry
         try:
             fd = _open_once(name, dir_fd, flags, mode)
             break
         except FileNotFoundError:
             # macOS can answer ENOENT to an ``O_CREAT`` open that races another creator of the same
-            # name in a directory that exists (seen with two concurrent deliverers). The directory
-            # descriptor is open, so ENOENT cannot mean a missing parent: retry a bounded number of
-            # times, then fail as before.
+            # name in a directory that exists (seen with two concurrent deliverers). The retry is
+            # bounded, macOS only (Linux is unchanged), and every attempt keeps O_NOFOLLOW and the
+            # same mode. A directory unlinked meanwhile also gives ENOENT: it keeps failing after
+            # the retries, as before.
             time.sleep(0.001 * attempt)
     else:
         fd = _open_once(name, dir_fd, flags, mode)

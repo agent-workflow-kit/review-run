@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -33,10 +34,22 @@ def _short_temp_root() -> None:
     its group to what is created in it, and /tmp's group is not the user's, so the root gets the
     user's own group (the config tests rely on a file's group being the effective one)."""
     root = Path(f"/tmp/rrt-{os.getuid()}")  # noqa: S108
+
+    def private() -> bool:  # a link, another owner's directory or a loose mode is never used
+        info = root.lstat()
+        return (
+            stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.getuid()
+            and info.st_mode & 0o777 == 0o700
+        )
+
     try:
         root.mkdir(mode=0o700, exist_ok=True)
-        os.chown(root, -1, os.getegid())
-        os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", str(root))
+        if private():  # checked before the chown, which would follow a link
+            os.chown(root, -1, os.getegid())
+            if private():
+                # the directory stays after the tests (pytest keeps the last 3 base temps in it)
+                os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", str(root))
     except OSError:
         pass  # keep the default temp directory
 
@@ -291,3 +304,13 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         reason = LINUX_ONLY.get(item.nodeid.split("[", 1)[0])
         if reason is not None:
             item.add_marker(pytest.mark.skip(reason=reason))
+
+
+@pytest.fixture
+def linux_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``sandbox.probe`` judge the host as Linux (identity there). On macOS it would answer
+    ``unsupported`` before reaching the fake ``bwrap``; a test of the logic around the probe (the
+    skip order, the leak cap, the prompt) needs the fake's verdict. Tests of the platform answer
+    itself patch the probe the other way and must not request this."""
+    real = sandbox.probe
+    monkeypatch.setattr(sandbox, "probe", lambda **kw: real("linux", **kw))

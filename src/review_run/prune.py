@@ -144,7 +144,7 @@ def _chmod_directory_on_macos(parent_fd: int, name: str, info: os.stat_result) -
         raise RemoveError("unsafe_path")
     try:
         os.chmod(name, 0o700, dir_fd=parent_fd, follow_symlinks=False)
-    except OSError:
+    except (OSError, NotImplementedError):  # NotImplementedError: no fchmodat NOFOLLOW
         raise RemoveError("delete_failed") from None
     if not same():
         raise RemoveError("unsafe_path")

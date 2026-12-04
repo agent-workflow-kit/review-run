@@ -192,7 +192,9 @@ def test_the_runner_sees_a_verified_throwaway_and_it_is_removed_after(code_world
     assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_failed"
 
 
-def test_a_runner_that_raises_still_gets_its_throwaway_removed(code_world: World) -> None:
+def test_a_runner_that_raises_still_gets_its_throwaway_removed(
+    code_world: World, linux_probe: None
+) -> None:
     world = code_world
 
     def runner(ctx: RunContext) -> CodeRunInput:
@@ -208,7 +210,9 @@ def test_a_runner_that_raises_still_gets_its_throwaway_removed(code_world: World
     assert "boom" not in json.dumps(audit)
 
 
-def test_a_signal_during_the_runner_removes_the_throwaway_and_cancels(code_world: World) -> None:
+def test_a_signal_during_the_runner_removes_the_throwaway_and_cancels(
+    code_world: World, linux_probe: None
+) -> None:
     world = code_world
 
     def runner(ctx: RunContext) -> CodeRunInput:
@@ -1157,7 +1161,17 @@ def test_a_refused_ro_bind_skips_and_the_throwaway_is_removed(
     assert code_run_audit(world)["result"] == {"status": "skipped", "reason": "ro_bind_refused"}
 
 
-def test_descriptors_are_closed_after_the_runner_even_when_it_raises(code_world: World) -> None:
+def _is_closed(fd: int) -> bool:
+    try:
+        os.fstat(fd)
+    except OSError:
+        return True
+    return False
+
+
+def test_descriptors_are_closed_after_the_runner_even_when_it_raises(
+    code_world: World, linux_probe: None
+) -> None:
     world = code_world
     holder: list[tuple[int, ...]] = []
 
@@ -1168,4 +1182,4 @@ def test_descriptors_are_closed_after_the_runner_even_when_it_raises(code_world:
 
     run = world.run(code_runner=runner)
     assert run.reason == "internal"
-    assert all(not os.path.exists(f"/proc/self/fd/{fd}") for fd in holder[0])
+    assert holder[0] and all(_is_closed(fd) for fd in holder[0])

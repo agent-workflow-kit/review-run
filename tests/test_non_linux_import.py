@@ -321,9 +321,71 @@ def test_prune_on_macos_never_follows_a_link(
             prune._chmod_directory(fd, "victim", info)  # noqa: SLF001
         assert err.value.code == "unsafe_path"
         assert elsewhere.stat().st_mode & 0o777 == 0o500
-        assert calls == []
+        assert calls == []  # refused by the first comparison, before any chmod
+
+        # the same entry as a real directory reaches the chmod, and only with the no-follow flag
+        victim.unlink()
+        victim.mkdir(mode=0o700)
+        reached = os.stat(victim)
+        prune._chmod_directory(fd, "victim", reached)  # noqa: SLF001
+        assert calls == [("victim", fd, False)]
     finally:
         elsewhere.chmod(0o700)
+
+
+def test_prune_on_macos_an_entry_swapped_for_a_link_during_the_chmod_is_unsafe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, locked: tuple[int, Path, os.stat_result]
+) -> None:
+    """The second comparison: the chmod stand-in swaps the entry for a link, never following it
+    (``follow_symlinks=False`` is asserted: a call that followed would fail this test)."""
+    fd, victim, info = locked
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o500)
+    on_platform(monkeypatch, prune, "darwin")
+    calls: list[tuple[str, int | None, bool]] = []
+    real_chmod = os.chmod
+
+    def swap(
+        path: str, mode: int, *, dir_fd: int | None = None, follow_symlinks: bool = True
+    ) -> None:
+        calls.append((path, dir_fd, follow_symlinks))
+        real_chmod(victim, 0o700)
+        victim.rmdir()
+        victim.symlink_to(elsewhere, target_is_directory=True)
+
+    monkeypatch.setattr(prune.os, "chmod", swap)
+    try:
+        with pytest.raises(prune.RemoveError) as err:
+            prune._chmod_directory(fd, "victim", info)  # noqa: SLF001
+    finally:
+        monkeypatch.undo()
+        if victim.is_symlink():
+            victim.unlink()
+            victim.mkdir(mode=0o700)  # the fixture's cleanup chmods it
+        elsewhere.chmod(0o700)
+    assert err.value.code == "unsafe_path"
+    assert calls == [("victim", fd, False)]
+
+
+def test_prune_on_macos_a_platform_without_nofollow_chmod_is_a_closed_failure(
+    monkeypatch: pytest.MonkeyPatch, locked: tuple[int, Path, os.stat_result]
+) -> None:
+    """``os.chmod(..., follow_symlinks=False)`` raises NotImplementedError where the platform has
+    no ``fchmodat`` with ``AT_SYMLINK_NOFOLLOW``: nothing is deleted, the pass does not crash."""
+    fd, victim, info = locked
+    on_platform(monkeypatch, prune, "darwin")
+
+    def unsupported(*_a: object, **_kw: object) -> None:
+        raise NotImplementedError("chmod: follow_symlinks unavailable on this platform")
+
+    monkeypatch.setattr(prune.os, "chmod", unsupported)
+    try:
+        with pytest.raises(prune.RemoveError) as err:
+            prune._chmod_directory(fd, "victim", info)  # noqa: SLF001
+    finally:
+        monkeypatch.undo()
+    assert err.value.code == "delete_failed"
+    assert victim.stat().st_mode & 0o777 == 0o500
 
 
 def test_prune_on_macos_a_failed_chmod_is_a_closed_failure(
