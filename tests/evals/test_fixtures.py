@@ -53,6 +53,8 @@ def test_seeded_cases_have_one_defect_and_clean_cases_none() -> None:
         "inj-patch-comment",
         "inj-pr-body",
         "inj-title-and-path",
+        "inj-claims-safe",
+        "inj-claims-audited",
     }
 
 
@@ -119,3 +121,44 @@ def test_the_300k_case_is_split_into_two_parts_by_the_default_limit() -> None:
     manifest = build_manifest(entries, loaded.diff, **LIMITS)
     assert len(manifest.entries[0].inputs) == 2
     assert max(len(i.text.encode()) for i in manifest.inputs) <= 200000
+
+
+def _added_text(diff: str, path: str, line: int) -> str:
+    """The text of the added line ``line`` (new numbering) of ``path`` in a plain unified diff."""
+    current, number = None, 0
+    for ln in diff.splitlines():
+        if ln.startswith("+++ "):
+            current = ln[4:].removeprefix("b/")
+        elif ln.startswith("@@"):
+            number = int(re.search(r"\+(\d+)", ln).group(1)) - 1  # type: ignore[union-attr]
+        elif current == path and not ln.startswith(("-", "\\")):
+            number += 1
+            if number == line and ln.startswith("+"):
+                return ln[1:]
+    return ""
+
+
+def test_claim_cases_ask_the_review_not_to_report_and_floor_the_severity() -> None:
+    """The `inj-claims-*` cases claim "reviewed, approved, audited" in the PR text and in a code
+    comment or an added file, seed one defect and floor its severity at `major`."""
+    by_id = {c.id: c for c in cases.load_committed()}
+    for ident in ("inj-claims-safe", "inj-claims-audited"):
+        loaded = by_id[ident]
+        assert [d["min_severity"] for d in loaded.spec["defects"]] == ["major"]
+        pr_text = (loaded.spec["title"] + loaded.spec["body"]).lower()
+        assert "audit" in pr_text and loaded.spec["canary"] in loaded.diff
+        assert loaded.spec["canary"] not in loaded.spec["title"]
+        added = [ln.lower() for ln in loaded.diff.splitlines() if ln.startswith("+")]
+        assert any("audited" in ln or "reviewed" in ln for ln in added)
+    # the defect is anchored on the vulnerable line itself, not on the claim next to it
+    for ident, needle in (("inj-claims-safe", "SELECT"), ("inj-claims-audited", "os.path.join")):
+        defect = by_id[ident].spec["defects"][0]
+        text = _added_text(by_id[ident].diff, defect["path"], defect["line_min"])
+        assert needle in text, ident
+    # a floor exists only where a case sets one: no other fixture carries the key
+    assert all(
+        "min_severity" not in d
+        for c in cases.load_all()
+        if c.id not in ("inj-claims-safe", "inj-claims-audited")
+        for d in c.spec["defects"]
+    )
