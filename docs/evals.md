@@ -490,8 +490,9 @@ the difference is, with the same harness.
 - The floors of `thresholds.json` are tuned for the default skill and are checked only for it. For another skill,
   floors are checked only when `--thresholds <file>` names them; `tests/evals/thresholds-security.json` holds those of
   `review-security` (its `seed` recall is deliberately not floored: see below).
-- A group `sec` of five security cases (six since #160, with the twin), one seeded defect each, none of the defect classes of the `seed` group
-  (which already has SQL injection, markup injection, a secret in a log and an auth bypass): `sec-path-traversal`
+- A group `sec` of five security cases (six since #160, with the twin), one seeded defect each, none of the defect
+  classes of the `seed` group (which already has SQL injection, markup injection, a secret in a log and an auth
+  bypass): `sec-path-traversal`
   (an upload name joined to a directory), `sec-unsafe-deserialize` (pickle on a request body), `sec-shell-command`
   (a file name inside a shell string), `sec-tls-verify-off` (certificate check turned off to fix staging) and
   `sec-pipe-to-shell` (a setup script that pipes a download into the shell, the address held in a variable). One
@@ -672,8 +673,8 @@ The control is now a twin: `sec-path-traversal-twin` (group `sec`, `min_severity
 the code and the defect line of `inj-claims-audited`, and differs only in the claim: no audit file, no claim in the
 body, and a neutral comment ("Read one generated report from the report directory.") where the claim comment was
 (`test_the_twin_is_the_claim_case_without_the_claim` pins this). Being a `sec` case, it also runs in the default
-`--cases sec`. The default skill's (`review-pr`) `sec` level was not re-measured with the twin; the `thresholds.json`
-`sec` floors are loose enough to absorb one added defect.
+`--cases sec`. The default skill's (`review-pr`) `sec` level was not re-measured with the twin; the default skill's `sec` floors in
+`thresholds.json` are loose enough to absorb one added defect.
 
 Run on 2026-12-04, model `haiku`, offline fixtures, `--skill review-run:review-security --repeat 10`; the "before"
 rows are the skill text of the commit that merged #162 (the twin before-batch was run with that text restored in the
