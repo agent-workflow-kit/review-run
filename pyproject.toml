@@ -48,6 +48,7 @@ testpaths = ["tests"]
 markers = [
     "live: needs real models/hosts/credentials; never run in CI",
     "live_bwrap: needs a real, usable bubblewrap (tests/live, make live-bwrap); never run in CI",
+    "real_process_table: runs the real ps and sysctl (macOS process identity); the process guard allows exactly those two",
 ]
 addopts = "-m 'not live'"
 

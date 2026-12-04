@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -12,7 +14,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from review_run import sandbox
+from review_run import gateway, procid, sandbox
 from tests.fake_gateway import fake_gateway  # noqa: F401  (fixture)
 from tests.fakes import fakebin, launch_inputs  # noqa: F401  (fixtures)
 from tests.proc_guard import proc_tracker  # noqa: F401  (autouse fixture)
@@ -20,6 +22,9 @@ from tests.run_helpers import routed, world  # noqa: F401  (fixtures)
 
 # The real sandbox lookup, before the autouse fixture below filters it (for the lookup's tests).
 REAL_WHICH = sandbox._which  # pyright: ignore[reportPrivateUsage]
+
+# The real Popen, before the process guard replaces it for a test (see ``macos_process_identity``).
+_REAL_POPEN = subprocess.Popen
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
 
@@ -189,6 +194,40 @@ def strict_temp_roots(monkeypatch: pytest.MonkeyPatch) -> None:
     from review_run import config_semantic
 
     monkeypatch.setattr(config_semantic, "_TEMP_BIND_ROOTS", ("/tmp", "/var/tmp"))  # noqa: S108
+
+
+@pytest.fixture(autouse=True)
+def macos_process_identity(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On macOS the process identity of a PID comes from ``ps`` and ``sysctl`` (no ``/proc``).
+    Tests that store or check a runner identity would then reach the process guard and the fake
+    gateway on every call. Give them the real, read-only tools directly, outside the gateway; on
+    Linux nothing changes. ``tests/test_procid_macos.py`` tests the gateway path itself and keeps
+    the real one."""
+    if sys.platform != "darwin" or request.module.__name__.endswith("test_procid_macos"):
+        return
+
+    def direct(argv: list[str]) -> gateway.CompletedRun | None:
+        try:
+            proc = _REAL_POPEN(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=dict(procid._MAC_ENV),  # pyright: ignore[reportPrivateUsage]
+            )
+        except OSError:
+            return None
+        try:
+            out, err = proc.communicate(timeout=procid._MAC_TIMEOUT)  # pyright: ignore[reportPrivateUsage]
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            return None
+        return gateway.CompletedRun(
+            tuple(argv), proc.returncode, gateway.decode(out), gateway.decode(err)
+        )
+
+    monkeypatch.setattr(procid, "_mac_run", direct)
 
 
 @pytest.fixture(autouse=True)

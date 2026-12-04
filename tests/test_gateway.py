@@ -482,3 +482,49 @@ def test_the_module_run_passes_on_start_only_when_given(fake_gateway: Any) -> No
     gw.run(["tool"], timeout=5)
     gw.run(["tool"], timeout=5, on_start=lambda _pid: None)
     assert len(fake_gateway.calls) == 2
+
+
+# -- _kill_group: the macOS answer for a group with only a zombie leader (issue #44) ---------------
+
+
+def _eperm(*_a: Any) -> None:
+    raise PermissionError(1, "Operation not permitted")
+
+
+def test_kill_group_takes_eperm_as_an_empty_group_on_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS answers EPERM for a group whose only member is the unreaped zombie leader."""
+    monkeypatch.setattr(gw, "_PLATFORM", "darwin")
+    monkeypatch.setattr(os, "killpg", _eperm)
+    gw._kill_group(12345)  # noqa: SLF001
+
+
+def test_kill_group_still_raises_eperm_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gw, "_PLATFORM", "linux")
+    monkeypatch.setattr(os, "killpg", _eperm)
+    with pytest.raises(PermissionError):
+        gw._kill_group(12345)  # noqa: SLF001
+
+
+def test_kill_group_ends_a_live_member_after_the_leader_exited() -> None:
+    """The real thing, on any platform: the leader is gone and unreaped, a child keeps the group."""
+    code = (
+        "import subprocess, sys; "
+        "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        "print(g.pid, flush=True)"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code], stdout=subprocess.PIPE, start_new_session=True, text=True
+    )
+    assert proc.stdout is not None
+    member = int(proc.stdout.readline())
+    proc.stdout.close()
+    gw._kill_group(proc.pid)  # noqa: SLF001
+    proc.wait(timeout=10)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(member, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    raise AssertionError("the group member is still alive")

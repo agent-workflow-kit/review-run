@@ -348,11 +348,19 @@ def _stop_pid(proc: subprocess.Popen[bytes], stop: SignalStop) -> None:
     proc.wait()
 
 
+_PLATFORM = sys.platform
+
+
 def _kill_group(pgid: int) -> None:
     try:
         os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+    except PermissionError:
+        # macOS answers EPERM, not ESRCH, for a group whose only member is the unreaped zombie
+        # leader: nothing is left to kill. Anywhere else EPERM is a real refusal and propagates.
+        if _PLATFORM != "darwin":
+            raise
 
 
 def _end_group(proc: subprocess.Popen[bytes], pgid: int, grace: float) -> None:

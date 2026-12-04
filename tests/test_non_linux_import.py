@@ -331,6 +331,7 @@ def test_open_ro_binds_refuses_cleanly_off_linux(
         sandbox.open_ro_binds([str(tmp_path)])
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the stand-ins are Linux's O_PATH and /proc")
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores modes")
 def test_prune_removes_a_mode_000_run_dir_through_the_macos_branch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -361,6 +362,24 @@ def test_prune_removes_a_mode_000_run_dir_through_the_macos_branch(
             run.chmod(0o700)
     assert not run.exists()
     assert len(calls) == 1  # the macOS branch ran
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="uses the real macOS O_EVTONLY and fchmod")
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores modes")
+def test_prune_removes_a_mode_000_run_dir_on_a_real_mac(tmp_path: Path) -> None:
+    """The unsimulated macOS branch (issue #44): the real ``O_EVTONLY`` open and ``fchmod`` of a
+    run directory with mode 000 and a file inside."""
+    runs = tmp_path / "state" / "runs"
+    run = runs / "rr-abcdefgh"
+    (run / "inputs").mkdir(parents=True, mode=0o700)
+    (run / "inputs" / "f").write_text("x")
+    run.chmod(0o000)
+    try:
+        assert prune.remove_run_dir(tmp_path / "state", "rr-abcdefgh") is True
+    finally:
+        if run.exists():
+            run.chmod(0o700)
+    assert not run.exists()
 
 
 # -- the sandbox is never opened off Linux ------------------------------------------------------

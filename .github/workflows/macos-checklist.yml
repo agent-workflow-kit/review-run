@@ -60,6 +60,9 @@ jobs:
 
       - name: CLI smoke
         run: |
+          # The runner's shell is `bash -e`: a command that exits non-zero on purpose (the
+          # expected 12 and 2 below) must not end the step before its row is recorded.
+          set +e
           set -uo pipefail
           scratch="$(mktemp -d)"
           export HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/.config" XDG_STATE_HOME="$scratch/home/.local/state"
