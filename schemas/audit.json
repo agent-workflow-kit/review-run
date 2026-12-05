@@ -847,7 +847,100 @@
               "reason"
             ]
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "inputs": {
+                  "properties": {
+                    "network": {
+                      "const": "proxy"
+                    }
+                  },
+                  "required": [
+                    "network"
+                  ]
+                }
+              },
+              "required": [
+                "inputs"
+              ]
+            },
+            "then": {
+              "properties": {
+                "inputs": {
+                  "properties": {
+                    "hosts_sha256": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "inputs": {
+                  "properties": {
+                    "hosts_sha256": {
+                      "type": "null"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "result": {
+                  "properties": {
+                    "status": {
+                      "const": "skipped"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                }
+              },
+              "required": [
+                "result"
+              ]
+            },
+            "then": {
+              "properties": {
+                "result": {
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "sandbox_unavailable",
+                        "sandbox_unsupported",
+                        "sandbox_failed",
+                        "throwaway_failed"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "result": {
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        null,
+                        "canceled",
+                        "internal"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     },
     {

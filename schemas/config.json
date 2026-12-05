@@ -467,30 +467,33 @@
                   "uniqueItems": true,
                   "maxItems": 32,
                   "default": [],
-                  "description": "Exact host names the install phase may reach over HTTPS (port 443, CONNECT): lower-case ASCII (an internationalized name in its xn-- form), no wildcard, no suffix match, no IP address, no port. Empty (the default): the install phase has no network at all. Only with install_command. No default hosts."
+                  "description": "Exact host names the install phase may reach over HTTPS (port 443, CONNECT): ASCII (an internationalized name in its xn-- form), lower-cased on load (a name written in two cases is one entry and is stored once, in first-seen order), no wildcard, no suffix match, no IP address, no port. A refused entry is reported with its key path, a closed reason word and a fixed hint, never its text. Empty (the default): the install phase has no network at all. Only with install_command. No default hosts."
                 },
                 "install_timeout": {
                   "$ref": "#/$defs/duration",
                   "default": "120s",
-                  "description": "Wall-clock limit of the install phase; greater than 0."
+                  "description": "Wall-clock limit of the install phase: from 1s to 1h (a value outside the range is refused, never clamped). Only with install_command."
                 },
                 "install_max_output_bytes": {
                   "type": "integer",
-                  "minimum": 1,
+                  "minimum": 1024,
+                  "maximum": 4194304,
                   "default": 262144,
-                  "description": "Output of the install phase kept (never above 4 MiB); it is stored for the operator and never shown to the session."
+                  "description": "Output of the install phase kept: 1024 bytes to 4 MiB (outside the range is refused, never clamped); it is stored for the operator and never shown to the session. Only with install_command."
                 },
                 "install_max_download_bytes": {
                   "type": "integer",
-                  "minimum": 1,
+                  "minimum": 4096,
+                  "maximum": 4294967296,
                   "default": 268435456,
-                  "description": "The most the proxy relays from upstream to the install command in all, over every connection; a tunnel that would exceed it is closed."
+                  "description": "The most the proxy relays from upstream to the install command in all, over every connection; a tunnel that would exceed it is closed. 4096 bytes to 4 GiB (outside the range is refused, never clamped). Only with install_command."
                 },
                 "install_max_upload_bytes": {
                   "type": "integer",
-                  "minimum": 1,
+                  "minimum": 1024,
+                  "maximum": 67108864,
                   "default": 4194304,
-                  "description": "The most the proxy relays from the install command to upstream in all (it bounds what an allowed host can be sent); a tunnel that would exceed it is closed."
+                  "description": "The most the proxy relays from the install command to upstream in all (it bounds what an allowed host can be sent); a tunnel that would exceed it is closed. 1024 bytes to 64 MiB (outside the range is refused, never clamped). Only with install_command."
                 }
               },
               "additionalProperties": false,

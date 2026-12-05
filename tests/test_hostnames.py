@@ -136,6 +136,8 @@ def test_a_hostile_authority_is_refused_with_its_code(text: str, code: str) -> N
         "1.1.1.1",
         "2606:4700:4700::1111",
         "2a00:1450:4001:81b::200e",
+        "::ffff:8.8.8.8",  # IPv4-mapped: judged as the IPv4 address inside
+        "::ffff:808:808",
     ],
 )
 def test_a_public_address_is_public(address: str) -> None:
@@ -171,6 +173,14 @@ def test_a_public_address_is_public(address: str) -> None:
         "::ffff:10.0.0.1",
         "::ffff:169.254.169.254",
         "::ffff:7f00:1",
+        "::a00:1",  # IPv4-compatible ::/96, whatever the embedded address
+        "::8.8.8.8",
+        "::808:808",
+        "::2",
+        "::1:0:0",
+        "::ffff:0:a00:1",  # SIIT ::ffff:0:0:0/96
+        "::ffff:0:808:808",
+        "::ffff:0:0:1",
         "64:ff9b::7f00:1",
         "100::1",
         "2001:db8::1",

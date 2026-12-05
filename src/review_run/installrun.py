@@ -145,6 +145,11 @@ def _python() -> str | None:
     return None
 
 
+def host_python() -> str | None:
+    """The host ``python3`` the forwarder runs with, or None (``validate`` warns about it)."""
+    return _python()
+
+
 def proxy_env(env: Mapping[str, str]) -> dict[str, str]:
     """``env`` with the proxy variables (a loopback port, never an address outside the sandbox)."""
     out = dict(env)
@@ -216,6 +221,10 @@ def run_install(
         if hosts:
             python = _python()
             if python is None:
+                ctx.log(
+                    "sandbox_unavailable",
+                    "install phase skipped: no python3 on the host (the forwarder needs it)",
+                )
                 return finish_skip("sandbox_unavailable")
             proxy_dir = Path(tempfile.mkdtemp(prefix=".rr-proxy-", dir=ctx.run_dir))
             proxy_limits = ProxyLimits(
@@ -228,6 +237,10 @@ def run_install(
                 proxy.start()
                 program_fd = _program_fd()
             except (OSError, ValueError):
+                ctx.log(
+                    "sandbox_unavailable",
+                    "install phase skipped: the filtered proxy could not start listening",
+                )
                 return finish_skip("sandbox_unavailable")
             extra_flags = [
                 "--ro-bind-data", str(program_fd), FORWARD_PATH,
@@ -352,6 +365,8 @@ def _finish(
     timed_out = outcome.stop_reason == "timeout"
     text, cut = codeexec._stored(raw, cap, values)  # pyright: ignore[reportPrivateUsage]
     truncated = outcome.size > cap or cut
+    if proxy is not None:
+        proxy.close()  # ends the tunnels the command left open and records them, then report
     report = proxy.report() if proxy is not None else None
     # the proxy's cap ends a tunnel, not the command: the command's own result stands
     ok = outcome.exit.incomplete is None and run_ok(exit_code, sig, timed_out)

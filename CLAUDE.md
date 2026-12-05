@@ -21,7 +21,7 @@ It must work fully standalone at a terminal: it never depends on the harness (`a
 - Interface first: write `docs/interface.md` and `schemas/` before implementation.
 - Semver. A breaking interface change is, before 1.0, a `feat` commit whose title names the break (never `!` before 1.0), and from 1.0 on a `!` commit; the title becomes the changelog line (details go in the PR body). Either way, update `awkit-docs/interface-registry.md`. Never hand-edit CHANGELOG.md or the version.
 - Run `make verify` before every commit; it must pass.
-- All subprocess and HTTP calls go through `src/review_run/gateway.py` so tests can substitute fakes.
+- All subprocess and HTTP calls go through `src/review_run/gateway.py` so tests can substitute fakes. `src/review_run/netgateway.py` is the second gateway, for sockets only (the install phase's proxy, D-55): it is the one module that may import `socket`, and `tests/test_import_boundary.py` scans it with everything else forbidden.
 - Never run destructive git commands (reset, checkout of files, clean, restore, forced push). Never kill processes by name or pattern; only exact PIDs the tool started, or process groups it created for hooks.
 - Untrusted or agent-generated text travels only in files or on stdin, never in argv or env.
 - Minimize dependencies; justify each one in `docs/design.md`.

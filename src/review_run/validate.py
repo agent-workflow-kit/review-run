@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from . import preflight, sandbox
+from . import installrun, preflight, sandbox
 from . import settings as run_settings
 from .config import Config, load_config
 from .errors import ReviewRunError, printable
@@ -81,6 +81,19 @@ def _sandbox_modes(config: Config) -> list[str]:
         if isinstance(code, dict):
             modes.add(str(code["sandbox"]))
     return sorted(modes)
+
+
+def _install_needs_python(config: Config) -> bool:
+    """Whether any repo's install phase has allowed hosts (the forwarder then needs python3)."""
+    for repo in _repo_ids(config):
+        code = config.resolve(repo).values["run_pr_code"]
+        if (
+            isinstance(code, dict)
+            and code.get("install_command")
+            and code.get("install_allow_hosts")
+        ):
+            return True
+    return False
 
 
 def _check_skills(config: Config) -> None:
@@ -193,6 +206,8 @@ def validate(
                 warnings.add(skip_reason if filter_missing else "sandbox_lowered")
     if "required" in modes and sandbox.required_unsupported():
         warnings.add("sandbox_unsupported")  # macOS: Seatbelt is weaker; `required` skips (D-52)
+    if _install_needs_python(config) and installrun.host_python() is None:
+        warnings.add("sandbox_unavailable")  # the install phase's forwarder needs a host python3
     tools = tuple(
         (name, _dotted(versions[name]), _dotted(preflight.MIN_VERSIONS.get(name)))
         for name in sorted(versions)

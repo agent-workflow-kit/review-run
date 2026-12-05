@@ -11,6 +11,7 @@ sandbox.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import socket
@@ -242,7 +243,12 @@ except OSError as e:
     finally:
         registry.close()
     assert "CONNECTED" not in text and "RESOLVED" not in text, text
-    assert sum(line.startswith("NOPE ") for line in text.splitlines()) == 3
+    nope = {tuple(line.split()[1:]) for line in text.splitlines() if line.startswith("NOPE ")}
+    assert nope == {
+        ("127.0.0.1", str(errno.ECONNREFUSED)),  # the sandbox's own lo: nothing listens there
+        ("93.184.216.34", str(errno.ENETUNREACH)),  # no route out of the namespace
+        ("169.254.169.254", str(errno.ENETUNREACH)),
+    }, text
     assert "NORESOLVE" in text and "UDP-NOPE" in text
     assert registry.accepted == 0
 
@@ -382,16 +388,38 @@ print("TOTAL", total)
 
 
 def test_killing_the_forwarder_only_cuts_the_install_off(lab: Lab) -> None:
+    """The listener works first (a tunnel is opened and answered ``pong``), the forwarder is found
+    and killed, and only then does the port refuse: ``CUT-OFF`` is not what a forwarder that never
+    started would print."""
     script = r"""
-import os, signal, socket
+import os, signal, socket, time
+
+def tunnel():
+    s = socket.create_connection(("127.0.0.1", 3128), 5)
+    s.sendall(b"CONNECT pypi.org:443 HTTP/1.1\r\nHost: pypi.org\r\n\r\n")
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    if b" 200 " not in data.split(b"\r\n", 1)[0]:
+        return None
+    s.sendall(b"ping")
+    return s.recv(100)
+
+print("BEFORE", tunnel())
+killed = 0
 for pid in os.listdir("/proc"):
-    if pid.isdigit():
+    if pid.isdigit() and int(pid) != os.getpid():
         try:
-            if b"forward.py" in open(f"/proc/{pid}/cmdline", "rb").read() and int(pid) != os.getpid():
+            if b"/rr/forward.py" in open(f"/proc/{pid}/cmdline", "rb").read():
                 os.kill(int(pid), signal.SIGKILL)
+                killed += 1
         except OSError:
             pass
-import time; time.sleep(0.3)
+print("KILLED", killed)
+time.sleep(0.5)
 try:
     socket.create_connection(("127.0.0.1", 3128), 1)
     print("STILL-LISTENING")
@@ -403,7 +431,10 @@ except OSError:
         outcome, doc, text = install(lab, [PY, "-c", script], ["pypi.org"], registry.hooks())
     finally:
         registry.close()
-    assert "CUT-OFF" in text, text
+    assert "BEFORE b'pong'" in text, text  # the forwarder and the proxy worked
+    assert "KILLED 0" not in text and "KILLED " in text, text  # and it was there to be killed
+    assert "CUT-OFF" in text and "STILL-LISTENING" not in text, text
+    assert registry.accepted == 1
 
 
 def test_the_command_can_talk_to_the_socket_directly_and_is_judged_the_same(lab: Lab) -> None:

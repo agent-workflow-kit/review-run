@@ -4,11 +4,13 @@ tunnel, against hostile input, a fake resolver and a local upstream (no real net
 from __future__ import annotations
 
 import ast
+import errno
 import os
 import random
 import socket
 import threading
 import time
+import types
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -108,7 +110,7 @@ def test_the_parser_only_ever_raises_refused_on_random_and_mutated_input() -> No
             pass
     for _ in range(2000):
         try:
-            parse_head(os.urandom(rng.randint(0, 200)) + b"\r\n\r\n")
+            parse_head(rng.randbytes(rng.randint(0, 200)) + b"\r\n\r\n")
         except Refused:
             pass
 
@@ -261,15 +263,67 @@ def test_an_allowed_host_is_tunnelled_and_counted(
     up.close()
 
 
-def test_data_sent_with_the_head_is_forwarded_and_counted(
+def test_bytes_in_the_same_read_as_the_head_are_refused_and_never_forwarded(
     private: Path, started: Callable[..., Proxy]
 ) -> None:
     up = Upstream()
-    proxy = started(private, test_hooks=to_local(up))
-    talk(proxy, head() + b"early-bytes", read=1.0)
+    calls: list[str] = []
+    proxy = started(private, test_hooks=to_local(up, calls))
+    reply = talk(proxy, head() + b"early-bytes", read=1.0)
+    assert reply.startswith(b"HTTP/1.1 400 ")
     time.sleep(0.3)
-    assert bytes(up.received) == b"early-bytes"
+    assert bytes(up.received) == b"" and up.accepted == 0 and calls == []
+    assert proxy.report()["events"][0]["reason"] == "malformed"
     up.close()
+
+
+def test_bytes_sent_before_the_200_are_refused_and_never_forwarded(
+    private: Path, started: Callable[..., Proxy]
+) -> None:
+    """A client must wait for the 200: data that arrives while the proxy connects is refused."""
+    up = Upstream()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def resolve(host: str, port: int, timeout: float) -> list[str]:
+        entered.set()
+        release.wait(3)
+        return ["127.0.0.1"]
+
+    hooks = UnsafeTestHooks(resolve=resolve, address_ok=lambda a: True, port=lambda p: up.port)
+    proxy = started(private, test_hooks=hooks)
+    client = socket.socket(socket.AF_UNIX)
+    client.settimeout(3)
+    client.connect(str(proxy.socket_path))
+    client.sendall(head())
+    assert entered.wait(3)
+    client.sendall(b"too-early")
+    time.sleep(0.2)
+    release.set()
+    reply = b""
+    try:
+        while block := client.recv(1024):
+            reply += block
+    except ConnectionResetError:
+        pass  # closed with unread data: the answer may be lost, the refusal is not
+    client.close()
+    assert b"HTTP/1.1 200" not in reply
+    time.sleep(0.3)
+    assert bytes(up.received) == b""
+    report = proxy.report()
+    assert report["denied"] == 1 and report["events"][0]["reason"] == "malformed"
+    up.close()
+
+
+def test_a_port_of_thousands_of_digits_is_answered_and_recorded(
+    private: Path, started: Callable[..., Proxy]
+) -> None:
+    proxy = started(private)
+    reply = talk(proxy, b"CONNECT pypi.org:" + b"9" * 5000 + b" HTTP/1.1\r\n\r\n")
+    assert reply.startswith(b"HTTP/1.1 400 "), reply
+    report = proxy.report()
+    assert report["denied"] == 1
+    assert report["events"][0]["port"] == 0
 
 
 @pytest.mark.parametrize(
@@ -371,15 +425,23 @@ def test_a_slow_head_times_out_and_the_slot_is_freed(
 def test_a_private_address_is_refused_by_the_production_check(
     private: Path, started: Callable[..., Proxy]
 ) -> None:
+    """The production address check (no ``address_ok`` override) with the connection wired to a
+    live local server: were the check absent, the loopback answer would reach ``up``."""
     up = Upstream()
-    for answer in (["127.0.0.1"], ["10.0.0.5"], ["169.254.169.254"], ["::1"], ["::ffff:7f00:1"]):
-        proxy = started(
-            private,
-            resolver=lambda host, port, timeout, answer=answer: answer,
+    answers = (
+        ["127.0.0.1"], ["10.0.0.5"], ["169.254.169.254"], ["::1"], ["::ffff:7f00:1"],
+        ["::7f00:1"], ["::ffff:0:7f00:1"],
+    )  # fmt: skip
+    for answer in answers:
+        hooks = UnsafeTestHooks(
+            resolve=lambda host, port, timeout, answer=answer: answer, port=lambda p: up.port
         )
+        proxy = started(private, test_hooks=hooks)
         assert talk(proxy, head()).startswith(b"HTTP/1.1 403 ")
+        assert proxy.report()["events"][0]["reason"] == "address_refused"
         proxy.close()
         private.joinpath("proxy.sock").unlink(missing_ok=True)
+    time.sleep(0.2)
     assert up.accepted == 0
     up.close()
 
@@ -411,7 +473,7 @@ def test_the_name_is_resolved_once_and_the_connection_goes_to_that_answer(
     client = socket.socket(socket.AF_UNIX)
     client.settimeout(3)
     client.connect(str(proxy.socket_path))
-    client.sendall(head() + b"x")
+    client.sendall(head())
     reply = b""
     while b"\r\n\r\n" not in reply:
         reply += client.recv(1024)
@@ -437,6 +499,301 @@ def test_a_resolver_that_fails_or_hangs_is_a_gateway_error(
 
     proxy = started(private, resolver=fails)
     assert talk(proxy, head()).startswith(b"HTTP/1.1 502 ")
+    proxy.close()
+    private.joinpath("proxy.sock").unlink(missing_ok=True)
+
+    release = threading.Event()
+
+    def hang(host: str, port: int, type: int = 0) -> list[tuple[object, ...]]:  # noqa: A002
+        release.wait(3)
+        return []
+
+    hanging = started(
+        private,
+        limits=ProxyLimits(resolve_timeout=0.3),
+        resolver=netgateway.Resolver(slots=1, call=hang),
+    )
+    began = time.monotonic()
+    assert talk(hanging, head()).startswith(b"HTTP/1.1 504 ")
+    assert time.monotonic() - began < 2.0
+    assert hanging.report()["events"][0]["reason"] == "timeout"
+    release.set()
+
+
+class Boom(BaseException):
+    """Not an ``Exception``: a resolver that raises it must still end in a ``NetError``."""
+
+
+def test_a_resolver_that_raises_a_base_exception_is_resolve_failed_and_frees_its_slot() -> None:
+    def explode(host: str, port: int, type: int = 0) -> list[tuple[object, ...]]:  # noqa: A002
+        raise Boom
+
+    resolver = netgateway.Resolver(slots=1, call=explode)
+    for _ in range(2):  # the second call would be busy if the slot had leaked
+        with pytest.raises(netgateway.NetError) as caught:
+            resolver("pypi.org", 443, 1.0)
+        assert caught.value.code == "resolve_failed"
+
+
+# -- the accept loop -----------------------------------------------------------------------------
+
+
+class ScriptedListener:
+    """A listener whose ``accept`` follows a script: exceptions are raised, sockets returned."""
+
+    def __init__(self, script: list[object]) -> None:
+        self.script = list(script)
+        self.closed = False
+
+    def settimeout(self, value: float | None) -> None:
+        pass
+
+    def accept(self) -> tuple[socket.socket, object]:
+        if self.script:
+            item = self.script.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            assert isinstance(item, socket.socket)
+            return item, None
+        time.sleep(0.02)
+        raise TimeoutError
+
+    def fileno(self) -> int:
+        return -1 if self.closed else 7
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def serve_scripted(
+    script: list[object], handled: list[int]
+) -> tuple[netgateway.Server, ScriptedListener]:
+    listener = ScriptedListener(script)
+    server = netgateway.Server(
+        listener,  # type: ignore[arg-type]
+        lambda conn: handled.append(1),
+        lambda conn: None,
+        max_active=4,
+    )
+    server.start()
+    return server, listener
+
+
+def wait_for(predicate: Callable[[], bool], seconds: float = 3.0) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+@pytest.mark.parametrize(
+    "code", [errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM, errno.ECONNABORTED]
+)
+def test_the_accept_loop_survives_a_transient_accept_error(code: int) -> None:
+    a, b = socket.socketpair(socket.AF_UNIX)
+    handled: list[int] = []
+    server, _ = serve_scripted([OSError(code, "x"), OSError(code, "x"), a], handled)
+    try:
+        assert wait_for(lambda: handled == [1])
+        assert server._loop.is_alive()  # pyright: ignore[reportPrivateUsage]
+    finally:
+        server.close()
+        b.close()
+
+
+def test_the_accept_loop_ends_on_a_closed_listener_and_on_close() -> None:
+    server, _ = serve_scripted([OSError(errno.EBADF, "closed")], [])
+    server._loop.join(2.0)  # pyright: ignore[reportPrivateUsage]
+    assert not server._loop.is_alive()  # pyright: ignore[reportPrivateUsage]
+    server.close()
+    again, _ = serve_scripted([OSError(errno.EMFILE, "x")] * 50, [])
+    began = time.monotonic()
+    again.close()  # stop-aware: the back-off does not hold the close
+    assert time.monotonic() - began < 2.0
+    assert not again._loop.is_alive()  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_thread_that_cannot_start_closes_its_connection_and_the_loop_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    starts: list[int] = []
+
+    class Flaky(threading.Thread):
+        def start(self) -> None:
+            starts.append(1)
+            if len(starts) == 1:
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    a, a_peer = socket.socketpair(socket.AF_UNIX)
+    b, b_peer = socket.socketpair(socket.AF_UNIX)
+    handled: list[int] = []
+    server, _ = serve_scripted([a, b], handled)
+    shim = types.SimpleNamespace(
+        Thread=Flaky,
+        Lock=threading.Lock,
+        Event=threading.Event,
+        BoundedSemaphore=threading.Semaphore,
+    )
+    monkeypatch.setattr(netgateway, "threading", shim)
+    try:
+        assert wait_for(lambda: handled == [1])
+        a_peer.settimeout(2)
+        assert a_peer.recv(1) == b""  # the first connection was closed
+        assert wait_for(lambda: server.active() == 0)
+        assert server._loop.is_alive()  # pyright: ignore[reportPrivateUsage]
+    finally:
+        monkeypatch.undo()
+        server.close()
+        a_peer.close()
+        b_peer.close()
+
+
+# -- connect checks the peer ---------------------------------------------------------------------
+
+
+class FakeTcp:
+    def __init__(self, peer: str) -> None:
+        self.peer = peer
+        self.closed = False
+
+    def settimeout(self, value: float) -> None:
+        pass
+
+    def connect(self, target: tuple[str, int]) -> None:
+        pass
+
+    def getpeername(self) -> tuple[str, int]:
+        return (self.peer, 443)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_connect_refuses_a_socket_whose_peer_is_not_the_checked_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes: list[FakeTcp] = []
+
+    def make(peer: str) -> types.SimpleNamespace:
+        def factory(family: int, kind: int) -> FakeTcp:
+            fakes.append(FakeTcp(peer))
+            return fakes[-1]
+
+        return types.SimpleNamespace(
+            socket=factory, AF_INET=socket.AF_INET, AF_INET6=socket.AF_INET6,
+            SOCK_STREAM=socket.SOCK_STREAM,
+        )  # fmt: skip
+
+    monkeypatch.setattr(netgateway, "socket", make("10.9.9.9"))
+    with pytest.raises(netgateway.NetError) as caught:
+        netgateway.connect("93.184.216.34", 443, 1.0)
+    assert caught.value.code == "connect_failed" and fakes[0].closed
+    monkeypatch.setattr(netgateway, "socket", make("93.184.216.34"))
+    assert netgateway.connect("93.184.216.34", 443, 1.0) is fakes[1]
+
+
+# -- the proxy against a differential fuzz -------------------------------------------------------
+
+
+HOSTS = [
+    "pypi.org", "pypi.org", "files.pythonhosted.org", "PyPI.ORG", "pypi.org.", "evil.example",
+    "a@pypi.org", "pypi.org@evil.example", "[::1]", "127.0.0.1", "2130706433", "0x7f.1",
+    "pypi%2eorg", "pypi.org\\x", "pypi.org ", "xn--bcher-kva.example", "localhost",
+    "files.pythonhosted.org.",
+]  # fmt: skip
+PORTS = [
+    ":443", ":443", ":443", ":0443", ":80", ":", "", ":443:443", ":4430", ":65536", ":+443",
+]  # fmt: skip
+
+
+def fuzz_head(rng: random.Random) -> bytes:
+    authority = rng.choice(HOSTS) + rng.choice(PORTS)
+    extra = rng.sample(["User-Agent: pip", "Accept: */*", "Proxy-Connection: Keep-Alive"], 2)
+    blob = bytearray(head(authority, *extra))
+    if rng.random() < 0.4:
+        for _ in range(rng.randint(1, 3)):
+            op = rng.choice(["flip", "ins", "del", "dup", "crlf"])
+            at = rng.randrange(len(blob))
+            if op == "flip":
+                blob[at] = rng.choice(b"abcxyz.:@[]%\x00\r\n \t0123456789-")
+            elif op == "ins":
+                blob.insert(at, rng.choice(b".:@ \r\n[]%a"))
+            elif op == "del":
+                del blob[at]
+            elif op == "dup":
+                blob[at:at] = blob[at : at + rng.randint(1, 6)]
+            else:
+                blob[at:at] = b"\r\n\r\n"
+    return bytes(blob)
+
+
+def expected_host(raw: bytes, allow: set[str]) -> str | None:
+    """What the proxy must resolve and connect to for ``raw``: the host ``parse_authority`` gives
+    for the one well-formed head with nothing after it, if that host is allowed; else None."""
+    end = raw.find(b"\r\n\r\n")
+    if end == -1 or end + 4 != len(raw):
+        return None
+    try:
+        host, _ = hostnames.parse_authority(parse_head(raw))
+    except Refused:
+        return None
+    return host if host in allow else None
+
+
+def test_judged_host_equals_resolved_host_equals_connected_host(
+    private: Path, started: Callable[..., Proxy], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allow = ["pypi.org", "files.pythonhosted.org"]
+    resolved: list[str] = []
+    connected: list[str] = []
+    address_of: dict[str, str] = {}
+    peers: list[socket.socket] = []
+
+    def resolve(host: str, port: int, timeout: float) -> list[str]:
+        resolved.append(host)
+        return [address_of.setdefault(host, f"198.51.{len(address_of) + 1}.7")]
+
+    def connect(address: str, port: int, timeout: float) -> socket.socket:
+        connected.append(address)
+        ours, theirs = socket.socketpair()
+        theirs.close()  # the "upstream" ends at once: the tunnel closes when the client does
+        peers.append(ours)
+        return ours
+
+    monkeypatch.setattr(netgateway, "connect", connect)
+    hooks = UnsafeTestHooks(resolve=resolve, address_ok=lambda a: True)
+    proxy = started(
+        private, hosts=allow, limits=ProxyLimits(max_connections=10**6), test_hooks=hooks
+    )
+    rng = random.Random(55)
+    tunnels = 0
+    for _ in range(2500):
+        raw = fuzz_head(rng)
+        want = expected_host(raw, set(allow))
+        resolved.clear()
+        connected.clear()
+        client = socket.socket(socket.AF_UNIX)
+        client.settimeout(5)
+        client.connect(str(proxy.socket_path))
+        client.sendall(raw)
+        client.shutdown(socket.SHUT_WR)
+        reply = b""
+        while block := client.recv(4096):
+            reply += block
+        client.close()
+        if want is None:
+            assert resolved == [] and connected == [], raw
+            assert not reply.startswith(b"HTTP/1.1 200 "), raw
+        else:
+            tunnels += 1
+            assert resolved == [want], raw
+            assert connected == [address_of[want]], raw
+            assert reply.startswith(b"HTTP/1.1 200 "), raw
+    assert tunnels > 100  # the generator reaches the allowed path often enough to mean something
+    assert len(set(address_of)) == len(allow)
 
 
 def test_the_real_resolver_gives_up_at_its_deadline() -> None:
@@ -616,16 +973,22 @@ def test_a_peer_with_another_uid_is_closed_unread(tmp_path: Path) -> None:
 
 
 def test_a_test_hook_name_is_never_passed_by_production_code() -> None:
-    """``UnsafeTestHooks`` and the proxy's ``test_hooks`` and ``resolver`` arguments are for tests:
-    no module under ``src`` outside ``installproxy.py`` mentions them, and nothing reads them
-    from the config or the environment."""
+    """``UnsafeTestHooks`` and the ``test_hooks``, ``resolver`` and ``proxy_factory`` arguments are
+    for tests: no call under ``src`` passes them as a keyword, no module outside the one that
+    defines ``UnsafeTestHooks`` names it, and nothing reads them from the config or the
+    environment."""
+    banned = {"test_hooks", "resolver", "proxy_factory"}
     for path in sorted(SRC.rglob("*.py")):
-        if path.name == "installproxy.py":
-            continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
+            if isinstance(node, ast.keyword):
+                assert node.arg not in banned, (path, node.arg)
+            if path.name == "installproxy.py":
+                continue  # the defining module
             if isinstance(node, ast.Name | ast.Attribute):
                 name = node.id if isinstance(node, ast.Name) else node.attr
                 assert name != "UnsafeTestHooks", path
-            if isinstance(node, ast.keyword):
-                assert node.arg not in ("test_hooks",), path
+            if isinstance(node, ast.alias):
+                assert node.name.split(".")[-1] != "UnsafeTestHooks", path
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert "UnsafeTestHooks" not in node.value, path

@@ -12,7 +12,8 @@ in the allow list cannot be requested either. Everything is strict (refuse rathe
   (``127.1``, ``2130706433``, ``0x7f.0.0.1`` and ``0177.0.0.1`` are all read as an IPv4 address by
   ``inet_aton`` and the like, so none of them is a host name here);
 * an address is public only when no special-purpose block of IANA contains it, an IPv4-mapped
-  IPv6 address counting as the IPv4 address inside it.
+  IPv6 address (``::ffff:a.b.c.d``) counting as the IPv4 address inside it; the rest of ``::/8``
+  (IPv4-compatible ``::/96``, SIIT ``::ffff:0:0:0/96``) is refused whole.
 
 ``Refused.code`` is a closed word (``REASONS``); no text of the request ever reaches it.
 """
@@ -39,13 +40,11 @@ REASONS: Final = (
     "address_refused",  # an address of the name is not public
     "connect_failed",  # the pinned address cannot be reached
     "cap_connections",  # the connection budget is spent
-    "cap_bytes",  # the byte budget is spent
     "busy",  # too many tunnels at once
 )
 
 MAX_HOST: Final = 253
 MAX_LABEL: Final = 63
-MAX_ENTRIES: Final = 32
 _LABEL_RE: Final = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
 _NUMERIC_LAST: Final = re.compile(r"[0-9]+|0x[0-9a-f]*", re.ASCII)
 _PORT_RE: Final = re.compile(r"[1-9][0-9]{0,4}", re.ASCII)
@@ -140,7 +139,7 @@ _DENY: Final = _nets(
     "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16",
     "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
     "255.255.255.255/32",
-    "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64",
+    "::/8", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64",
     "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20", "5f00::/16", "fc00::/7",
     "fe80::/10", "fec0::/10", "ff00::/8",
 )  # fmt: skip
@@ -162,7 +161,6 @@ def address_is_public(text: str) -> bool:
 
 
 __all__ = [
-    "MAX_ENTRIES",
     "REASONS",
     "Refused",
     "address_is_public",

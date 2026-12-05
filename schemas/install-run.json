@@ -193,7 +193,6 @@
             "address_refused",
             "connect_failed",
             "cap_connections",
-            "cap_bytes",
             "busy",
             null
           ]

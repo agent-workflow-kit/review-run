@@ -9,7 +9,9 @@ included, so every request is judged here, alone:
 1. The head is read under a size cap and a time cap and parsed strictly: ``CONNECT host:port
    HTTP/1.x`` and headers that are plain tokens; a bare LF, a control or non-ASCII byte, a folded
    line, a ``Content-Length`` or ``Transfer-Encoding`` header or any other method is refused.
-   After the 200 the connection is an opaque byte pipe: no header is forwarded and no response
+   Nothing may follow the head before the 200 (in the same read or already waiting when the 200
+   would be sent): that is refused, so a client waits for the 200. After the 200 the connection is
+   an opaque byte pipe: no header is forwarded and no response
    is parsed, so there is nothing to smuggle into.
 2. The authority is ``hostnames.parse_authority`` (exact name, port 443) and the name must be in
    the allow list (exact match after the same normalization; no wildcard, no suffix).
@@ -78,7 +80,6 @@ _REFUSAL_STATUS: Final = {
     "resolve_failed": 502,
     "connect_failed": 502,
     "cap_connections": 429,
-    "cap_bytes": 429,
     "busy": 503,
 }
 
@@ -338,6 +339,9 @@ class Proxy:
         except NetError as err:
             self._deny(conn, "invalid", 0, err.code)
             return
+        if extra:  # a client must wait for the 200: nothing may follow the head
+            self._deny(conn, "invalid", 0, "malformed")
+            return
         text: str | None = None
         try:
             text = parse_head(head)
@@ -352,6 +356,10 @@ class Proxy:
         upstream = self._open(conn, host, port)
         if upstream is None:
             return
+        if netgateway.has_pending_bytes(conn):  # sent before the 200: refuse, forward nothing
+            upstream.close()
+            self._deny(conn, host, port, "malformed")
+            return
         try:
             conn.settimeout(2.0)
             conn.sendall(ESTABLISHED)
@@ -363,7 +371,6 @@ class Proxy:
             done = netgateway.relay(
                 conn,
                 upstream,
-                first=extra,
                 reserve_up=self.ledger.reserve_up,
                 reserve_down=self.ledger.reserve_down,
                 idle=lim.idle_timeout,
@@ -406,7 +413,9 @@ def _port_of(text: str | None) -> int:
     if text is None:
         return 0
     port = text.rpartition(":")[2]
-    return int(port) if port.isdigit() and 0 < int(port) <= 65535 else 0
+    if not (port.isascii() and port.isdigit() and len(port) <= 5):  # never int() a long run
+        return 0
+    return int(port) if 0 < int(port) <= 65535 else 0
 
 
 __all__ = [

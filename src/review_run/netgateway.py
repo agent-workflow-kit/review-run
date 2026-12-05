@@ -20,6 +20,7 @@ per connection with a hard cap, in the standard library only.
 
 from __future__ import annotations
 
+import errno
 import os
 import select
 import selectors
@@ -34,6 +35,8 @@ from typing import Final
 TERMINATOR: Final = b"\r\n\r\n"
 CHUNK: Final = 16 * 1024
 FORWARDER_NAME: Final = "forward_program.py"
+#: How long the accept loop waits after an error that may pass (no descriptors left, ...).
+ACCEPT_BACKOFF: Final = 0.05
 
 
 class NetError(Exception):
@@ -119,15 +122,21 @@ class Server:
                 conn, _ = self._listener.accept()
             except TimeoutError:
                 continue
-            except OSError:
-                return
+            except OSError as err:
+                if self._stop.is_set() or err.errno == errno.EBADF or self._listener.fileno() < 0:
+                    return  # closed: the phase is over
+                # no descriptors or memory left, an aborted connection, ...: it may pass; one
+                # failure must not end the listener for the rest of the phase
+                self._stop.wait(ACCEPT_BACKOFF)
+                continue
             if self._stop.is_set() or peer_uid(conn) != self._uid:
                 _close(conn)
                 continue
+            key = conn.fileno()
             with self._lock:
                 busy = len(self._live) >= self._max
                 if not busy:
-                    self._live[conn.fileno()] = conn
+                    self._live[key] = conn
             if busy:
                 try:
                     self._on_busy(conn)
@@ -138,7 +147,15 @@ class Server:
             with self._lock:
                 self._threads = [t for t in self._threads if t.is_alive()]
                 self._threads.append(thread)
-            thread.start()
+            try:
+                thread.start()
+            except (RuntimeError, OSError):  # no thread to be had: refuse this one, go on
+                with self._lock:
+                    self._live.pop(key, None)
+                    if thread in self._threads:
+                        self._threads.remove(thread)
+                _close(conn)
+                self._stop.wait(ACCEPT_BACKOFF)
 
     def _run(self, conn: socket.socket) -> None:
         key = conn.fileno()
@@ -216,6 +233,17 @@ def read_head(
         buf += block
 
 
+def has_pending_bytes(conn: socket.socket) -> bool:
+    """Whether the peer has already sent data that nobody read (never blocks, never consumes)."""
+    try:
+        if not select.select([conn], [], [], 0)[0]:
+            return False
+        conn.settimeout(0.0)  # a read that would wait raises instead
+        return len(conn.recv(1, socket.MSG_PEEK)) > 0
+    except OSError:  # a reset, or nothing after all: no data
+        return False
+
+
 # -- resolving and connecting ----------------------------------------------------------------------
 
 
@@ -241,7 +269,7 @@ class Resolver:
             try:
                 infos = self._call(host, port, type=socket.SOCK_STREAM)
                 box.append([str(info[4][0]) for info in infos])  # pyright: ignore[reportIndexIssue]
-            except Exception as exc:  # noqa: BLE001
+            except BaseException as exc:  # noqa: BLE001 - whatever it was, the caller must hear it
                 box.append(exc)
             finally:
                 self._slots.release()
@@ -250,7 +278,7 @@ class Resolver:
         threading.Thread(target=work, daemon=True).start()
         if not done.wait(timeout):
             raise NetError("timeout")
-        result = box[0]
+        result = box[0] if box else None
         if isinstance(result, list) and result:
             seen: list[str] = []
             for address in result:  # pyright: ignore[reportUnknownVariableType]
