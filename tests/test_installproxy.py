@@ -417,6 +417,10 @@ def test_the_name_is_resolved_once_and_the_connection_goes_to_that_answer(
         reply += client.recv(1024)
     assert reply.startswith(b"HTTP/1.1 200 ")
     assert len(calls) == 1
+    for _ in range(50):  # the upstream counts in its own thread
+        if up.accepted:
+            break
+        time.sleep(0.02)
     assert up.accepted == 1
     client.close()
     # the next request resolves again and now meets the private answer: refused

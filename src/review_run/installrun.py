@@ -10,7 +10,7 @@ has no proxy socket and no proxy variables. The command's own phase is not chang
 The install phase's only way out is the filtered proxy of ``installproxy`` (when
 ``install_allow_hosts`` is not empty): ``--unshare-net`` stays, the proxy listens on a unix socket
 in a private directory outside the sandbox, the socket is bind-mounted read-only to
-``/rr/proxy.sock`` and a review-run program (``forward_program``, run by the same ``bwrap`` call
+``/rr/proxy.sock`` and a review-run program (the forwarder, run by the same ``bwrap`` call
 before the command, never trusted) listens on ``127.0.0.1:3128`` inside the network namespace and
 forwards to it. ``HTTPS_PROXY`` and friends point at that port. With no hosts there is no proxy,
 no forwarder and no socket: the phase runs like the command, offline.

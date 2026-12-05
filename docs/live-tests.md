@@ -32,6 +32,7 @@ The suite skips, saying why, when `bwrap` is missing, when `prlimit` is missing,
 | `tests/live/test_profile.py` | flag semantics, descriptors, mounts, isolation, limits, process ends |
 | `tests/live/test_output.py` | output floods, a secret straddling the cap, the unsandboxed paths |
 | `tests/live/test_seccomp.py` | the seccomp filter (issue #46, D-47): every denied call on the real kernel, the argument rules, inheritance, foreign ABIs, ordinary workloads, fail-closed paths |
+| `tests/live/test_install.py` | the install phase and its filtered proxy (issue #47, D-55): a local fake registry, no real network (below) |
 | `tests/live/test_headless_cases.py` | more headless cases of #31 and #42 (below): needs-input then `resume`, the report-resume recovery, a second plugin's skill, partial coverage, the code run end to end, SIGKILL of the runner, deferred scheduling tools |
 | `tests/live/test_roundtrip_deny_probe.py` | how deny rules act on the tool list: `mcp__*` against the MCP resource tools, wildcard match, `ToolSearch` visibility (issue #127; billed, Claude login only) |
 | `tests/live/test_nomodel_cases.py` | cases that need no model: real wtctl throwaways, `draft check` at the size bounds, lease contention between real processes (second pass, below) |
@@ -293,7 +294,27 @@ Run 2026-12-05 on the same host (bubblewrap 0.13.1, Linux 5.15.0-179, x86_64; th
 
 The whole real-bubblewrap suite (`make live-bwrap`) on the final tree: 108 passed, 3 skipped, 111 selected (the same three as before: the heavy 2.4 GB test, the core-pattern test, the pytest-of-a-small-project test). The filter-less control of the nested-namespace test now passes the descriptors of the plan to `bwrap` (the synthetic files are bound by descriptor). The seccomp filter is unchanged. The unit tests (`tests/test_sandbox.py`, the last block) pin the argv, the content, that no host `/etc` file for names is bound and that the descriptors are closed.
 
-## Round trip (issue #25)
+## Install phase and filtered proxy (issue #47, D-55)
+
+Run 2026-12-05 on the same host (bubblewrap 0.13.1, Linux 5.15.0-179, x86_64; the sandbox's `python3` is 3.10.12). `tests/live/test_install.py` (26 tests, about 13 s) runs `installrun.run_install` against the real `bwrap`, the real seccomp filter and the real proxy; the "registry" is a TCP server on `127.0.0.1` in the test process. **No real network is used and none is needed**: the production policy refuses loopback, so the tests that need a successful tunnel give the proxy `UnsafeTestHooks` (one allowed name resolves to the local server, the address check is off, the port 443 is mapped to the server's port); every refusal test either leaves the hooks out or leaves the production address check on, and each asserts that the registry accepted **no** connection. The install commands are two-line programs of the sandbox's own `python3`.
+
+| Check | Result |
+|---|---|
+| the install command CONNECTs to the allowed name, sends `ping`, gets `pong` | `200`, the registry saw one connection; `install-run.json` has `network: proxy`, one `allowed` event with 4 bytes each way, no denial |
+| a name that is not allowed, a subdomain of an allowed name, port 80, `127.0.0.1`, `169.254.169.254`, `[::1]`, `10.0.0.1`, `192.168.0.1`, `2130706433`, `0x7f.0.0.1`, `localhost`, `user@pypi.org` | each answered with a status other than `200`; the registry accepted 0 connections; one denial recorded, no `allowed` event |
+| the allowed name resolves (fake resolver) to `169.254.169.254`, `127.0.0.1`, `10.1.2.3` or `::1`, production address check | refused with reason `address_refused` each time; 0 connections to the registry |
+| from the install command: connect to the registry's loopback port directly, to a public address, to the metadata address, resolve `pypi.org`, send a UDP datagram | all fail (`ECONNREFUSED` for the host's loopback port, which is a different namespace's `lo`; `ENETUNREACH` for the rest; no resolution) |
+| no hosts configured | no proxy variables, no `/rr`, nothing listening on 3128, no proxy directory left; `network: none` |
+| the command's own sandbox call after an install | the install's file is there; no proxy variable, no `/rr`, no listener on 3128, no network |
+| after the phase | the proxy directory and socket are gone, no process whose command line holds the test's marker or `forward.py` is left (a `setsid` child started by the install included) |
+| an install that sleeps past `install_timeout: 1s` with a `setsid` child | `failed`, `timed_out`, ended well inside the test's 30 s bound, the child gone |
+| output of 2 MB with `install_max_output_bytes: 4096` | `truncated`, at most 4096 bytes stored |
+| `install_max_download_bytes: 65536` against a 1 MiB payload | the client received at most the budget plus the `200` line; `limit_hit: download` |
+| the install kills the forwarder | `127.0.0.1:3128` refuses afterwards: the install is cut off, nothing else changes |
+| the install connects to `/rr/proxy.sock` itself and asks for `127.0.0.1:443` | `403`, judged like any other client; `unlink` of the socket fails |
+| no `python3` on the host (patched) | the code run is skipped, `sandbox_unavailable` |
+
+@@RESULTS@@## Round trip (issue #25)
 
 `tests/live/test_roundtrip.py` runs `review-run` as a child process against the real forgectl, pr-comment, agent-spawn, claude-session, wtctl and Claude Code, with `--model haiku`, on one throwaway pull request. It is billed (about $0.007 per review, about $0.03 for the whole file; the printed total adds the `total_cost_usd` of every private result file it could read, so it is a lower bound if some run left none) and never runs in CI or in `pytest` without `-m live`. `make live` runs it too whenever `REVIEW_RUN_LIVE_PR` is set (it is a `live` test); `make live-bwrap` runs only the bubblewrap files and never this one.
 

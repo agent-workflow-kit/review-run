@@ -69,13 +69,17 @@ def listen_unix(dir_fd: int, name: str, backlog: int = 32) -> socket.socket:
 
 
 def peer_uid(conn: socket.socket) -> int | None:
-    """The uid of the process on the other end of a unix socket (Linux ``SO_PEERCRED``)."""
+    """The uid of the process on the other end of a unix socket (Linux ``SO_PEERCRED``); None
+    where the option does not exist or cannot be read (the caller then refuses the peer)."""
     import struct
 
+    option = getattr(socket, "SO_PEERCRED", None)
+    if option is None:
+        return None
     try:
-        raw = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        raw = conn.getsockopt(socket.SOL_SOCKET, option, struct.calcsize("3i"))
         return struct.unpack("3i", raw)[1]
-    except (OSError, AttributeError):
+    except OSError:
         return None
 
 
