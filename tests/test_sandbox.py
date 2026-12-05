@@ -821,7 +821,7 @@ def test_prepare_builds_the_plan_and_closes_descriptors(
         cfg(ro_binds=[str(rt)]), str(work), probe_fn=lambda: OK, host_env=host
     ) as plan:
         assert plan.argv is not None and plan.argv[0] == BWRAP
-        fd, filter_fd = plan.pass_fds
+        fd, _hosts, _nss, filter_fd = plan.pass_fds
         assert ["--ro-bind-fd", str(fd), str(rt)] == plan.argv[plan.argv.index("--ro-bind-fd") :][
             :3
         ]
@@ -1125,3 +1125,123 @@ def test_prepare_never_yields_an_argv_without_the_filter(
         assert plan.argv is not None
         assert plan.argv.count("--seccomp") == 1
         assert int(plan.argv[plan.argv.index("--seccomp") + 1]) in plan.pass_fds
+
+
+# -- the synthetic /etc/hosts and /etc/nsswitch.conf (issue #166, D-54) --------------------------
+
+HOSTS_TEXT = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"
+NSSWITCH_TEXT = "passwd: files\ngroup: files\nhosts: files\n"
+
+
+def read_all(fd: int) -> str:
+    """Everything up to EOF (the write end is closed); a pipe, so it can be read once."""
+    return os.read(fd, 65536).decode()
+
+
+def test_the_synthetic_files_have_exactly_the_documented_content() -> None:
+    assert sandbox.HOSTS_TEXT == HOSTS_TEXT
+    assert sandbox.NSSWITCH_TEXT == NSSWITCH_TEXT
+    opened = sandbox.open_synthetic_etc()
+    try:
+        assert [dest for _, dest in opened.binds] == ["/etc/hosts", "/etc/nsswitch.conf"]
+        assert [read_all(fd) for fd, _ in opened.binds] == [HOSTS_TEXT, NSSWITCH_TEXT]
+    finally:
+        opened.close()
+
+
+def test_the_synthetic_files_are_pipes_not_host_files() -> None:
+    opened = sandbox.open_synthetic_etc()
+    try:
+        for fd, _ in opened.binds:
+            assert os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:")  # no path anywhere
+            assert fd >= 3
+            assert os.get_inheritable(fd) is False  # only the child's pass_fds makes it visible
+    finally:
+        opened.close()
+
+
+def test_the_synthetic_hosts_names_no_host_address_or_name() -> None:
+    host = os.uname().nodename
+    for line in sandbox.HOSTS_TEXT.splitlines():
+        assert line.split()[0] in ("127.0.0.1", "::1")
+    assert host == "localhost" or host not in sandbox.HOSTS_TEXT + sandbox.NSSWITCH_TEXT
+
+
+def test_the_synthetic_files_are_closed_on_close() -> None:
+    before = open_fds()
+    opened = sandbox.open_synthetic_etc()
+    assert open_fds() != before
+    opened.close()
+    assert open_fds() == before
+
+
+def test_the_argv_binds_the_synthetic_files_read_only_by_descriptor() -> None:
+    argv = sandbox.build_argv(
+        BWRAP, WORKDIR, ["make"], [(7, "/opt/rt")], seccomp_fd=FD,
+        etc_fds=[(8, "/etc/hosts"), (9, "/etc/nsswitch.conf")],
+    )  # fmt: skip
+    assert argv == [
+        BWRAP, *system_part(),
+        "--perms", "0444", "--ro-bind-data", "8", "/etc/hosts",
+        "--perms", "0444", "--ro-bind-data", "9", "/etc/nsswitch.conf",
+        "--ro-bind-fd", "7", "/opt/rt",
+        "--bind", WORKDIR, WORKDIR, *ROOT_RO, "--chdir", WORKDIR,
+        "--seccomp", str(FD), "--", "make",
+    ]  # fmt: skip
+
+
+def test_no_host_etc_file_for_names_is_ever_bound() -> None:
+    argv = sandbox.build_argv(
+        BWRAP, WORKDIR, ["x"], seccomp_fd=FD, etc_fds=[(8, "/etc/hosts"), (9, "/etc/nsswitch.conf")]
+    )
+    for name in ("hosts", "nsswitch.conf", "resolv.conf", "host.conf", "gai.conf", "hostname"):
+        path = f"/etc/{name}"
+        for flag in ("--ro-bind", "--ro-bind-try", "--bind", "--ro-bind-fd", "--symlink"):
+            assert all(
+                not (a == flag and path in argv[i + 1 : i + 3]) for i, a in enumerate(argv)
+            ), (flag, path)
+        assert "/etc/resolv.conf" not in argv
+
+
+@pytest.mark.parametrize("bad", [-1, 0, 2, True, "8", None, 3.0])
+def test_a_bad_synthetic_descriptor_is_refused(bad: Any) -> None:
+    with pytest.raises(ValueError):
+        sandbox.build_argv(BWRAP, WORKDIR, ["x"], seccomp_fd=FD, etc_fds=[(bad, "/etc/hosts")])
+
+
+@pytest.mark.parametrize("dest", ["etc/hosts", "/etc/ho\nsts", "", "/etc/\x00"])
+def test_a_bad_synthetic_destination_is_refused(dest: str) -> None:
+    with pytest.raises(ValueError):
+        sandbox.build_argv(BWRAP, WORKDIR, ["x"], seccomp_fd=FD, etc_fds=[(8, dest)])
+
+
+def test_the_synthetic_descriptor_cannot_also_be_the_filter_or_a_bind() -> None:
+    with pytest.raises(ValueError):
+        sandbox.build_argv(BWRAP, WORKDIR, ["x"], seccomp_fd=FD, etc_fds=[(FD, "/etc/hosts")])
+    with pytest.raises(ValueError):
+        sandbox.build_argv(
+            BWRAP, WORKDIR, ["x"], [(8, "/opt/a")], seccomp_fd=FD, etc_fds=[(8, "/etc/hosts")]
+        )
+
+
+def test_prepare_passes_the_synthetic_files_to_the_child_and_closes_them(
+    tmp_path: Path, host: dict[str, str]
+) -> None:
+    work = tmp_path / "wt"
+    work.mkdir()
+    before = open_fds()
+    with sandbox.prepare(cfg(), str(work), probe_fn=lambda: OK, host_env=host) as plan:
+        assert plan.argv is not None
+        hosts_fd, nss_fd, filter_fd = plan.pass_fds
+        i = plan.argv.index("--ro-bind-data")
+        assert plan.argv[i - 2 : i + 3] == [
+            "--perms",
+            "0444",
+            "--ro-bind-data",
+            str(hosts_fd),
+            "/etc/hosts",
+        ]
+        assert plan.argv[i + 3 : i + 8] == ["--perms", "0444", "--ro-bind-data", str(nss_fd), "/etc/nsswitch.conf"]  # fmt: skip
+        assert read_all(hosts_fd) == HOSTS_TEXT and read_all(nss_fd) == NSSWITCH_TEXT
+        assert plan.argv.count("--ro-bind-data") == 2
+    assert open_fds() == before

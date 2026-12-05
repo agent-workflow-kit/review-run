@@ -29,6 +29,7 @@ The runner (``codeexec``, #34) passes ``SandboxPlan.pass_fds`` to the child at t
 
 from __future__ import annotations
 
+import fcntl
 import os
 import re
 import sys
@@ -65,6 +66,14 @@ SYSTEM_BINDS: Final = (
     "/usr/include", "/usr/local", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/ssl",
     "/etc/ca-certificates", "/etc/alternatives", "/etc/passwd", "/etc/group",
 )  # fmt: skip
+
+#: The synthetic ``/etc/hosts`` and ``/etc/nsswitch.conf`` (issue #166, D-54): the host's own are
+#: never bound (they can name internal hosts and addresses, and the host's nsswitch can load NSS
+#: plugins). Without them ``localhost`` fails with ``EAI_AGAIN``: glibc's default is ``hosts: dns
+#: [!UNAVAIL=return] files``, the lookup stops at the failing resolver and never reads a hosts file.
+HOSTS_TEXT: Final = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"
+NSSWITCH_TEXT: Final = "passwd: files\ngroup: files\nhosts: files\n"
+SYNTHETIC_ETC: Final = (("/etc/hosts", HOSTS_TEXT), ("/etc/nsswitch.conf", NSSWITCH_TEXT))
 
 #: Where a throwaway can never be bound (it would shadow or sit inside system or pseudo mounts).
 _FORBIDDEN_WORKDIRS: Final = (
@@ -449,6 +458,35 @@ class OpenedBinds:
         self.binds = []
 
 
+def open_synthetic_etc() -> OpenedBinds:
+    """One pipe per ``SYNTHETIC_ETC`` entry, as ``(read fd, destination)`` pairs: the text is
+    written whole and the write end closed (EOF after it), like the seccomp program. No path on
+    any file system, nothing to clean up or to swap. Each descriptor is at least 3 and
+    close-on-exec (the runner passes them to bubblewrap, which copies the data into its own
+    read-only file). Close when done."""
+    opened = OpenedBinds()
+    try:
+        for dest, text in SYNTHETIC_ETC:
+            data = text.encode("ascii")
+            read_fd, write_fd = os.pipe()
+            try:
+                if os.write(write_fd, data) != len(data):  # far below the pipe capacity
+                    raise OSError("short write of a synthetic file")
+            except BaseException:
+                os.close(read_fd)
+                raise
+            finally:
+                os.close(write_fd)
+            try:
+                opened.binds.append((fcntl.fcntl(read_fd, fcntl.F_DUPFD_CLOEXEC, 3), dest))
+            finally:
+                os.close(read_fd)
+    except BaseException:
+        opened.close()
+        raise
+    return opened
+
+
 def open_ro_binds(
     entries: Sequence[str],
     host_env: Mapping[str, str] | None = None,
@@ -574,11 +612,13 @@ def build_argv(
     seccomp_fd: int,
     wsl_dir: bool = False,
     readlink: Callable[[str], str] | None = None,
+    etc_fds: Sequence[tuple[int, str]] = (),
 ) -> list[str]:
     """The complete bubblewrap argv (pure). ``ro_bind_fds`` are ``(fd, destination)``; the
     throwaway is bound read-write at its own path and is the working directory. ``seccomp_fd`` (a
     number from 3, required: an argv without the filter cannot be built) holds the program
-    (``seccomp.open_fd``) and is loaded with ``--seccomp``."""
+    (``seccomp.open_fd``) and is loaded with ``--seccomp``. ``etc_fds`` are ``(fd, destination)``
+    of the synthetic files (``open_synthetic_etc``), bound read-only with ``--ro-bind-data``."""
     check_workdir(workdir)
     if isinstance(seccomp_fd, bool) or not isinstance(seccomp_fd, int) or seccomp_fd < 3:  # pyright: ignore[reportUnnecessaryIsInstance]
         raise ValueError("the seccomp descriptor is a number from 3")
@@ -588,6 +628,14 @@ def build_argv(
     if not os.path.isabs(bwrap):
         raise ValueError("bwrap must be an absolute path")
     argv = [bwrap, *_system_flags(wsl_dir, readlink)]
+    taken = {seccomp_fd, *(fd for fd, _ in ro_bind_fds)}
+    for fd, dest in etc_fds:
+        if isinstance(fd, bool) or not isinstance(fd, int) or fd < 3 or fd in taken:  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError("a synthetic file descriptor is a number from 3, used once")
+        if not dest.startswith("/") or has_control_char(dest):
+            raise ValueError("unusable synthetic file destination")
+        taken.add(fd)
+        argv += ["--perms", "0444", "--ro-bind-data", str(fd), dest]
     for fd, dest in ro_bind_fds:
         if isinstance(fd, bool) or not isinstance(fd, int) or fd < 3:
             raise ValueError("a bind descriptor is a number from 3")
@@ -690,7 +738,13 @@ def prepare(
     except RoBindRefused:
         raise SandboxSkip("ro_bind_refused") from None
     filter_fd = -1
+    etc = OpenedBinds()
     try:
+        try:
+            with signals.deferred(raise_on_exit=False):  # the descriptors reach the finally below
+                etc = open_synthetic_etc()
+        except OSError:
+            raise SandboxSkip("throwaway_failed") from None
         try:
             with signals.deferred(raise_on_exit=False):  # the descriptor reaches the finally below
                 filter_fd = seccomp.open_fd()
@@ -706,6 +760,7 @@ def prepare(
             opened.binds,
             seccomp_fd=filter_fd,
             wsl_dir=os.path.isdir(WSL_DIR),
+            etc_fds=etc.binds,
         )
         yield SandboxPlan(
             decision,
@@ -713,10 +768,11 @@ def prepare(
             tuple(command),
             argv,
             env,
-            (*(fd for fd, _ in opened.binds), filter_fd),
+            (*(fd for fd, _ in opened.binds), *(fd for fd, _ in etc.binds), filter_fd),
         )
     finally:
         opened.close()
+        etc.close()
         if filter_fd >= 0:
             try:
                 os.close(filter_fd)

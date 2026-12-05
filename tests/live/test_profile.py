@@ -17,6 +17,7 @@ import sys
 import textwrap
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -335,6 +336,8 @@ def test_only_the_documented_paths_exist(lab: Lab) -> None:
     } - ({name for name in ("lib64",) if not os.path.exists("/lib64")})
     assert home.split() == ["sandbox"]
     assert set(etc.split()) <= {
+        "hosts",
+        "nsswitch.conf",
         "ld.so.cache",
         "ssl",
         "ca-certificates",
@@ -825,3 +828,131 @@ def test_nothing_of_the_runner_is_left_behind(lab: Lab) -> None:
     assert holding(lab.work) == []
     assert sorted(p.name for p in lab.work.iterdir()) == ["made"]
     assert sorted(p.name for p in lab.run_dir.iterdir()) == ["code-run.json", "code-run.txt"]
+
+
+# -- name resolution: the synthetic /etc/hosts and /etc/nsswitch.conf (issue #166, D-54) --------
+
+RESOLVE = (
+    "import ctypes, ctypes.util, json, socket, time\n"
+    "out = {}\n"
+    "def go(label, fn):\n"
+    "    t = time.monotonic()\n"
+    "    try: r = fn()\n"
+    "    except socket.gaierror as e: r = ['gaierror', e.errno]\n"
+    "    out[label] = [r, round(time.monotonic() - t, 3)]\n"
+    "def addrs(host, family=0, flags=0):\n"
+    "    return sorted({a[4][0] for a in socket.getaddrinfo(host, 80, family, socket.SOCK_STREAM, 0, flags)})\n"
+    "go('localhost', lambda: addrs('localhost'))\n"
+    "go('localhost4', lambda: addrs('localhost', socket.AF_INET))\n"
+    "go('localhost6', lambda: addrs('localhost', socket.AF_INET6))\n"
+    "go('localhost_addrconfig', lambda: addrs('localhost', 0, socket.AI_ADDRCONFIG))\n"
+    "go('gethostbyname', lambda: socket.gethostbyname('localhost'))\n"
+    "go('numeric', lambda: addrs('127.0.0.1'))\n"
+    "go('ip6_localhost', lambda: addrs('ip6-localhost', socket.AF_INET6))\n"
+    "libc = ctypes.CDLL(ctypes.util.find_library('c') or 'libc.so.6')\n"
+    "for name in ('localhost', 'example.com'):\n"
+    "    res = ctypes.c_void_p()\n"
+    "    t = time.monotonic()\n"
+    "    rc = libc.getaddrinfo(name.encode(), None, None, ctypes.byref(res))\n"
+    "    out['c_' + name] = [rc, round(time.monotonic() - t, 3)]\n"
+    "go('external', lambda: addrs('example.com'))\n"
+    "go('external_addrconfig', lambda: addrs('example.com', 0, socket.AI_ADDRCONFIG))\n"
+    "go('external_ghbn', lambda: socket.gethostbyname('example.com'))\n"
+    "out['gethostname'] = socket.gethostname()\n"
+    "print(json.dumps(out))\n"
+)
+
+
+def resolve(lab: Lab, extra: str = "") -> dict[str, Any]:
+    result = lab.run([PY, "-c", RESOLVE + extra])
+    return json.loads(result.out.strip().splitlines()[-1])
+
+
+def test_localhost_resolves_to_loopback_in_python_and_c(lab: Lab) -> None:
+    out = resolve(lab)
+    # without a family glibc's files lookup stops at the first matching line (no ``multi on``): the
+    # IPv4 one, as on a stock Debian host; each family on its own gets its loopback address
+    assert out["localhost"][0] == ["127.0.0.1"], out
+    assert out["localhost4"][0] == ["127.0.0.1"], out
+    assert out["localhost6"][0] == ["::1"], out
+    assert out["localhost_addrconfig"][0] == ["127.0.0.1"], out
+    assert out["gethostbyname"][0] == "127.0.0.1", out
+    assert out["numeric"][0] == ["127.0.0.1"], out
+    assert out["ip6_localhost"][0] == ["::1"], out
+    assert out["c_localhost"][0] == 0, out  # the C getaddrinfo, rc 0
+
+
+def test_a_loopback_tcp_connection_by_the_name_localhost_works(lab: Lab) -> None:
+    code = (
+        "import socket, threading\n"
+        "srv = socket.socket(); srv.bind(('127.0.0.1', 0)); srv.listen(1)\n"
+        "port = srv.getsockname()[1]\n"
+        "def serve():\n"
+        "    c, _ = srv.accept(); c.sendall(c.recv(16).upper()); c.close()\n"
+        "threading.Thread(target=serve, daemon=True).start()\n"
+        "c = socket.create_connection(('localhost', port), timeout=5)\n"
+        "c.sendall(b'ping'); print('GOT', c.recv(16).decode())\n"
+        "import http.client\n"
+        "srv2 = socket.socket(); srv2.bind(('localhost', 0)); print('BOUND', srv2.getsockname()[0])\n"
+    )
+    result = lab.run([PY, "-c", code])
+    assert "GOT PING" in result.out and "BOUND 127.0.0.1" in result.out, result.out
+
+
+def test_gethostname_still_works(lab: Lab) -> None:
+    assert resolve(lab)["gethostname"] == socket.gethostname()
+
+
+def test_the_synthetic_files_are_exactly_what_is_documented_and_read_only(lab: Lab) -> None:
+    code = (
+        "import os, stat\n"
+        "for p in ('/etc/hosts', '/etc/nsswitch.conf'):\n"
+        "    print('FILE', p, oct(stat.S_IMODE(os.stat(p).st_mode)), repr(open(p).read()))\n"
+        "    try: open(p, 'a'); print('WRITABLE', p)\n"
+        "    except OSError as e: print('RO', p, e.errno)\n"
+        "for p in ('/etc/resolv.conf', '/etc/host.conf', '/etc/gai.conf', '/etc/hostname', '/etc/services'):\n"
+        "    print('EXISTS' if os.path.exists(p) else 'ABSENT', p)\n"
+        "print(sorted(os.listdir('/etc')))\n"
+    )
+    result = lab.run([PY, "-c", code])
+    assert f"FILE /etc/hosts 0o444 {sandbox.HOSTS_TEXT!r}" in result.out, result.out
+    assert f"FILE /etc/nsswitch.conf 0o444 {sandbox.NSSWITCH_TEXT!r}" in result.out, result.out
+    assert "WRITABLE" not in result.out and result.out.count("RO /etc/") == 2, result.out
+    for name in ("resolv.conf", "host.conf", "gai.conf", "hostname", "services"):
+        assert f"ABSENT /etc/{name}" in result.out, result.out
+
+
+def test_no_host_hosts_content_is_visible_and_a_host_only_name_does_not_resolve(lab: Lab) -> None:
+    names: set[str] = set()
+    try:
+        with open("/etc/hosts", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                names.update(line.split("#")[0].split()[1:])
+    except OSError:
+        pass
+    names -= {"localhost", "ip6-localhost", "ip6-loopback"}
+    names.add(socket.gethostname())
+    names = {n for n in names if n and n != "localhost"}
+    code = (
+        "import socket, sys\n"
+        "for name in sys.argv[1:]:\n"
+        "    try: print('RESOLVED', name, socket.gethostbyname(name))\n"
+        "    except socket.gaierror as e: print('NO', name, e.errno)\n"
+        "print('HOSTS<<' + open('/etc/hosts').read())\n"
+    )
+    result = lab.run([PY, "-c", code, *sorted(names)])
+    assert "RESOLVED" not in result.out, result.out
+    assert result.out.count("\nNO ") + result.out.startswith("NO ") == len(names), result.out
+    shown = result.out.split("HOSTS<<", 1)[1]
+    assert shown == sandbox.HOSTS_TEXT + "\n", shown
+    assert not any(name in shown for name in names), shown
+
+
+def test_external_names_fail_fast_without_a_resolver(lab: Lab) -> None:
+    out = resolve(lab)
+    for key in ("external", "external_addrconfig", "external_ghbn"):
+        value, seconds = out[key]
+        assert value[0] == "gaierror" and value[1] in (-2, -3), out  # EAI_NONAME / EAI_AGAIN
+        assert seconds < 1.0, out  # measured 0.000 s: no timeout loop, no resolver address needed
+    code, seconds = out["c_example.com"]
+    assert code in (-2, -3) and seconds < 1.0, out
