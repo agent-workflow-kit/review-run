@@ -338,6 +338,7 @@ def test_only_the_documented_paths_exist(lab: Lab) -> None:
     assert set(etc.split()) <= {
         "hosts",
         "nsswitch.conf",
+        "host.conf",
         "ld.so.cache",
         "ssl",
         "ca-certificates",
@@ -830,7 +831,7 @@ def test_nothing_of_the_runner_is_left_behind(lab: Lab) -> None:
     assert sorted(p.name for p in lab.run_dir.iterdir()) == ["code-run.json", "code-run.txt"]
 
 
-# -- name resolution: the synthetic /etc/hosts and /etc/nsswitch.conf (issue #166, D-54) --------
+# -- name resolution: the synthetic /etc/hosts, nsswitch.conf, host.conf (issue #166, D-54) --------
 
 RESOLVE = (
     "import ctypes, ctypes.util, json, socket, time\n"
@@ -870,12 +871,12 @@ def resolve(lab: Lab, extra: str = "") -> dict[str, Any]:
 
 def test_localhost_resolves_to_loopback_in_python_and_c(lab: Lab) -> None:
     out = resolve(lab)
-    # without a family glibc's files lookup stops at the first matching line (no ``multi on``): the
-    # IPv4 one, as on a stock Debian host; each family on its own gets its loopback address
-    assert out["localhost"][0] == ["127.0.0.1"], out
+    # the synthetic host.conf has ``multi on``: a family-less lookup returns both loopback
+    # addresses (as on a stock Debian host); each family on its own gets its loopback address
+    assert out["localhost"][0] == ["127.0.0.1", "::1"], out
     assert out["localhost4"][0] == ["127.0.0.1"], out
     assert out["localhost6"][0] == ["::1"], out
-    assert out["localhost_addrconfig"][0] == ["127.0.0.1"], out
+    assert out["localhost_addrconfig"][0] == ["127.0.0.1", "::1"], out
     assert out["gethostbyname"][0] == "127.0.0.1", out
     assert out["numeric"][0] == ["127.0.0.1"], out
     assert out["ip6_localhost"][0] == ["::1"], out
@@ -899,6 +900,21 @@ def test_a_loopback_tcp_connection_by_the_name_localhost_works(lab: Lab) -> None
     assert "GOT PING" in result.out and "BOUND 127.0.0.1" in result.out, result.out
 
 
+def test_a_server_bound_only_to_ipv6_loopback_is_reachable_by_the_name_localhost(lab: Lab) -> None:
+    code = (
+        "import socket, threading\n"
+        "srv = socket.socket(socket.AF_INET6); srv.bind(('::1', 0)); srv.listen(1)\n"
+        "port = srv.getsockname()[1]\n"
+        "def serve():\n"
+        "    c, _ = srv.accept(); c.sendall(c.recv(16).upper()); c.close()\n"
+        "threading.Thread(target=serve, daemon=True).start()\n"
+        "c = socket.create_connection(('localhost', port), timeout=5)\n"
+        "c.sendall(b'ping'); print('GOT6', c.recv(16).decode())\n"
+    )
+    result = lab.run([PY, "-c", code])
+    assert "GOT6 PING" in result.out, result.out
+
+
 def test_gethostname_still_works(lab: Lab) -> None:
     assert resolve(lab)["gethostname"] == socket.gethostname()
 
@@ -906,19 +922,24 @@ def test_gethostname_still_works(lab: Lab) -> None:
 def test_the_synthetic_files_are_exactly_what_is_documented_and_read_only(lab: Lab) -> None:
     code = (
         "import os, stat\n"
-        "for p in ('/etc/hosts', '/etc/nsswitch.conf'):\n"
+        "for p in ('/etc/hosts', '/etc/nsswitch.conf', '/etc/host.conf'):\n"
         "    print('FILE', p, oct(stat.S_IMODE(os.stat(p).st_mode)), repr(open(p).read()))\n"
         "    try: open(p, 'a'); print('WRITABLE', p)\n"
         "    except OSError as e: print('RO', p, e.errno)\n"
-        "for p in ('/etc/resolv.conf', '/etc/host.conf', '/etc/gai.conf', '/etc/hostname', '/etc/services'):\n"
+        "for p in ('/etc/resolv.conf', '/etc/gai.conf', '/etc/hostname', '/etc/services'):\n"
         "    print('EXISTS' if os.path.exists(p) else 'ABSENT', p)\n"
         "print(sorted(os.listdir('/etc')))\n"
     )
     result = lab.run([PY, "-c", code])
-    assert f"FILE /etc/hosts 0o444 {sandbox.HOSTS_TEXT!r}" in result.out, result.out
-    assert f"FILE /etc/nsswitch.conf 0o444 {sandbox.NSSWITCH_TEXT!r}" in result.out, result.out
-    assert "WRITABLE" not in result.out and result.out.count("RO /etc/") == 2, result.out
-    for name in ("resolv.conf", "host.conf", "gai.conf", "hostname", "services"):
+    # literal expected texts, so the test pins the content independently of the constants
+    hosts = "'127.0.0.1 localhost\\n::1 localhost ip6-localhost ip6-loopback\\n'"
+    nsswitch = "'passwd: files\\ngroup: files\\nhosts: files\\n'"
+    host_conf = "'multi on\\n'"
+    assert f"FILE /etc/hosts 0o444 {hosts}" in result.out, result.out
+    assert f"FILE /etc/nsswitch.conf 0o444 {nsswitch}" in result.out, result.out
+    assert f"FILE /etc/host.conf 0o444 {host_conf}" in result.out, result.out
+    assert "WRITABLE" not in result.out and result.out.count("RO /etc/") == 3, result.out
+    for name in ("resolv.conf", "gai.conf", "hostname", "services"):
         assert f"ABSENT /etc/{name}" in result.out, result.out
 
 
@@ -944,7 +965,7 @@ def test_no_host_hosts_content_is_visible_and_a_host_only_name_does_not_resolve(
     assert "RESOLVED" not in result.out, result.out
     assert result.out.count("\nNO ") + result.out.startswith("NO ") == len(names), result.out
     shown = result.out.split("HOSTS<<", 1)[1]
-    assert shown == sandbox.HOSTS_TEXT + "\n", shown
+    assert shown == "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n\n", shown
     assert not any(name in shown for name in names), shown
 
 
@@ -952,7 +973,7 @@ def test_external_names_fail_fast_without_a_resolver(lab: Lab) -> None:
     out = resolve(lab)
     for key in ("external", "external_addrconfig", "external_ghbn"):
         value, seconds = out[key]
-        assert value[0] == "gaierror" and value[1] in (-2, -3), out  # EAI_NONAME / EAI_AGAIN
+        assert value[0] == "gaierror" and value[1] == -2, out  # EAI_NONAME
         assert seconds < 1.0, out  # measured 0.000 s: no timeout loop, no resolver address needed
     code, seconds = out["c_example.com"]
-    assert code in (-2, -3) and seconds < 1.0, out
+    assert code == -2 and seconds < 1.0, out  # EAI_NONAME

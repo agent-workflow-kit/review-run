@@ -6,7 +6,8 @@ from-scratch environment and the bubblewrap argument list. Needs bubblewrap 0.10
 Containment of attacker code, so everything here is default-deny:
 
 * ``build_argv`` is a pure function. Nothing of the host is visible except the fixed read-only
-  system list, the user's ``ro_binds`` and the throwaway (the only writable path besides three
+  system list, the three synthetic ``/etc`` files (``hosts``, ``nsswitch.conf``, ``host.conf``;
+  D-54), the user's ``ro_binds`` and the throwaway (the only writable path besides three
   64 MiB tmpfs: ``/home/sandbox``, ``/tmp`` and ``/dev/shm``; the root and ``/dev`` are remounted
   read-only). No network, new pid/ipc/uts/user namespaces, no nested user namespaces, no
   capabilities, a new session, ``--die-with-parent``. The configured command is the only
@@ -60,20 +61,30 @@ ENV_DENY_NAMES: Final = frozenset(
 )  # fmt: skip
 
 #: Read-only host paths, in this order (``--ro-bind-try``: a missing one is skipped). Never all of
-#: ``/usr``; no home, no ``/etc`` beyond these entries, no ``/run``, ``/var``, ``/mnt``, ``/sys``.
+#: ``/usr``; no home, no ``/etc`` beyond these entries and the synthetic files below, no ``/run``,
+#: ``/var``, ``/mnt``, ``/sys``.
 SYSTEM_BINDS: Final = (
     "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share",
     "/usr/include", "/usr/local", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/ssl",
     "/etc/ca-certificates", "/etc/alternatives", "/etc/passwd", "/etc/group",
 )  # fmt: skip
 
-#: The synthetic ``/etc/hosts`` and ``/etc/nsswitch.conf`` (issue #166, D-54): the host's own are
-#: never bound (they can name internal hosts and addresses, and the host's nsswitch can load NSS
-#: plugins). Without them ``localhost`` fails with ``EAI_AGAIN``: glibc's default is ``hosts: dns
-#: [!UNAVAIL=return] files``, the lookup stops at the failing resolver and never reads a hosts file.
+#: The synthetic ``/etc/hosts``, ``/etc/nsswitch.conf`` and ``/etc/host.conf`` (issue #166, D-54).
+#: The host's own are never bound (they can name internal hosts and addresses, and the host's
+#: nsswitch can load NSS plugins). Without them ``localhost`` fails with ``EAI_AGAIN``: glibc's
+#: default is ``hosts: dns [!UNAVAIL=return] files``, the lookup stops at the failing resolver and
+#: never reads a hosts file. ``multi on`` (glibc reads ``host.conf`` only for ``multi``, ``order``
+#: and ``trim``) makes a family-less lookup of ``localhost`` return both loopback addresses, as on
+#: a stock Debian host. A user ``ro_binds`` of ``/etc`` or an ancestor is bound later and shadows
+#: these files: user-trusted configuration.
 HOSTS_TEXT: Final = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"
 NSSWITCH_TEXT: Final = "passwd: files\ngroup: files\nhosts: files\n"
-SYNTHETIC_ETC: Final = (("/etc/hosts", HOSTS_TEXT), ("/etc/nsswitch.conf", NSSWITCH_TEXT))
+HOST_CONF_TEXT: Final = "multi on\n"
+SYNTHETIC_ETC: Final = (
+    ("/etc/hosts", HOSTS_TEXT),
+    ("/etc/nsswitch.conf", NSSWITCH_TEXT),
+    ("/etc/host.conf", HOST_CONF_TEXT),
+)
 
 #: Where a throwaway can never be bound (it would shadow or sit inside system or pseudo mounts).
 _FORBIDDEN_WORKDIRS: Final = (

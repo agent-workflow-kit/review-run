@@ -21,7 +21,7 @@ import sys
 import textwrap
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +51,7 @@ class Env:
         self.run_dir.mkdir(mode=0o700)
         self.started = 0
         self.logged: list[tuple[str, str]] = []
+        self.plans = ExitStack()  # keeps the descriptors of a ``sandboxed`` plan open for the test
 
     def plan_off(self, command: list[str], mode: str = "off") -> sandbox.SandboxPlan:
         env = sandbox.build_env({}, [])
@@ -82,8 +83,10 @@ class Env:
 
 
 @pytest.fixture
-def env(tmp_path: Path) -> Env:
-    return Env(tmp_path)
+def env(tmp_path: Path) -> Iterator[Env]:
+    e = Env(tmp_path)
+    with e.plans:
+        yield e
 
 
 def wait_for(path: Path, seconds: float = 10.0) -> str:
@@ -480,10 +483,10 @@ def sandboxed(
     host: dict[str, str] = {"PATH": str(fakebin.bin)}
     probe = sandbox.Probe("ok", path, "0.10.0")
     cfg = {"command": command, "sandbox": "required"}
-    # the plan is used after the ``with`` ends, so its descriptors are closed: a test that starts
-    # the argv itself needs ``open_sandboxed`` (the synthetic /etc files are bound by descriptor)
-    with sandbox.prepare(cfg, str(env.work), probe_fn=lambda: probe, host_env=host) as plan:
-        return plan
+    # the descriptors (the filter, the synthetic /etc files) stay open until the test ends
+    return env.plans.enter_context(
+        sandbox.prepare(cfg, str(env.work), probe_fn=lambda: probe, host_env=host)
+    )
 
 
 @contextmanager

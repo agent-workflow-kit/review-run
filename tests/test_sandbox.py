@@ -11,6 +11,7 @@ grammar and says what the interface says.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import os
 from pathlib import Path
 from typing import Any
@@ -821,7 +822,7 @@ def test_prepare_builds_the_plan_and_closes_descriptors(
         cfg(ro_binds=[str(rt)]), str(work), probe_fn=lambda: OK, host_env=host
     ) as plan:
         assert plan.argv is not None and plan.argv[0] == BWRAP
-        fd, _hosts, _nss, filter_fd = plan.pass_fds
+        fd, _hosts, _nss, _conf, filter_fd = plan.pass_fds
         assert ["--ro-bind-fd", str(fd), str(rt)] == plan.argv[plan.argv.index("--ro-bind-fd") :][
             :3
         ]
@@ -1131,6 +1132,8 @@ def test_prepare_never_yields_an_argv_without_the_filter(
 
 HOSTS_TEXT = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"
 NSSWITCH_TEXT = "passwd: files\ngroup: files\nhosts: files\n"
+HOST_CONF_TEXT = "multi on\n"
+ETC_FDS = [(8, "/etc/hosts"), (9, "/etc/nsswitch.conf"), (10, "/etc/host.conf")]
 
 
 def read_all(fd: int) -> str:
@@ -1141,10 +1144,15 @@ def read_all(fd: int) -> str:
 def test_the_synthetic_files_have_exactly_the_documented_content() -> None:
     assert sandbox.HOSTS_TEXT == HOSTS_TEXT
     assert sandbox.NSSWITCH_TEXT == NSSWITCH_TEXT
+    assert sandbox.HOST_CONF_TEXT == HOST_CONF_TEXT
     opened = sandbox.open_synthetic_etc()
     try:
-        assert [dest for _, dest in opened.binds] == ["/etc/hosts", "/etc/nsswitch.conf"]
-        assert [read_all(fd) for fd, _ in opened.binds] == [HOSTS_TEXT, NSSWITCH_TEXT]
+        assert [dest for _, dest in opened.binds] == [
+            "/etc/hosts",
+            "/etc/nsswitch.conf",
+            "/etc/host.conf",
+        ]
+        assert [read_all(fd) for fd, _ in opened.binds] == [HOSTS_TEXT, NSSWITCH_TEXT, HOST_CONF_TEXT]  # fmt: skip
     finally:
         opened.close()
 
@@ -1178,12 +1186,13 @@ def test_the_synthetic_files_are_closed_on_close() -> None:
 def test_the_argv_binds_the_synthetic_files_read_only_by_descriptor() -> None:
     argv = sandbox.build_argv(
         BWRAP, WORKDIR, ["make"], [(7, "/opt/rt")], seccomp_fd=FD,
-        etc_fds=[(8, "/etc/hosts"), (9, "/etc/nsswitch.conf")],
+        etc_fds=ETC_FDS,
     )  # fmt: skip
     assert argv == [
         BWRAP, *system_part(),
         "--perms", "0444", "--ro-bind-data", "8", "/etc/hosts",
         "--perms", "0444", "--ro-bind-data", "9", "/etc/nsswitch.conf",
+        "--perms", "0444", "--ro-bind-data", "10", "/etc/host.conf",
         "--ro-bind-fd", "7", "/opt/rt",
         "--bind", WORKDIR, WORKDIR, *ROOT_RO, "--chdir", WORKDIR,
         "--seccomp", str(FD), "--", "make",
@@ -1191,9 +1200,7 @@ def test_the_argv_binds_the_synthetic_files_read_only_by_descriptor() -> None:
 
 
 def test_no_host_etc_file_for_names_is_ever_bound() -> None:
-    argv = sandbox.build_argv(
-        BWRAP, WORKDIR, ["x"], seccomp_fd=FD, etc_fds=[(8, "/etc/hosts"), (9, "/etc/nsswitch.conf")]
-    )
+    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], seccomp_fd=FD, etc_fds=ETC_FDS)
     for name in ("hosts", "nsswitch.conf", "resolv.conf", "host.conf", "gai.conf", "hostname"):
         path = f"/etc/{name}"
         for flag in ("--ro-bind", "--ro-bind-try", "--bind", "--ro-bind-fd", "--symlink"):
@@ -1232,7 +1239,7 @@ def test_prepare_passes_the_synthetic_files_to_the_child_and_closes_them(
     before = open_fds()
     with sandbox.prepare(cfg(), str(work), probe_fn=lambda: OK, host_env=host) as plan:
         assert plan.argv is not None
-        hosts_fd, nss_fd, filter_fd = plan.pass_fds
+        hosts_fd, nss_fd, conf_fd, filter_fd = plan.pass_fds
         i = plan.argv.index("--ro-bind-data")
         assert plan.argv[i - 2 : i + 3] == [
             "--perms",
@@ -1242,6 +1249,71 @@ def test_prepare_passes_the_synthetic_files_to_the_child_and_closes_them(
             "/etc/hosts",
         ]
         assert plan.argv[i + 3 : i + 8] == ["--perms", "0444", "--ro-bind-data", str(nss_fd), "/etc/nsswitch.conf"]  # fmt: skip
+        assert plan.argv[i + 8 : i + 13] == ["--perms", "0444", "--ro-bind-data", str(conf_fd), "/etc/host.conf"]  # fmt: skip
         assert read_all(hosts_fd) == HOSTS_TEXT and read_all(nss_fd) == NSSWITCH_TEXT
-        assert plan.argv.count("--ro-bind-data") == 2
+        assert read_all(conf_fd) == HOST_CONF_TEXT
+        assert plan.argv.count("--ro-bind-data") == 3
+    assert open_fds() == before
+
+
+def test_every_synthetic_bind_is_preceded_by_perms_0444() -> None:
+    argv = sandbox.build_argv(BWRAP, WORKDIR, ["x"], seccomp_fd=FD, etc_fds=ETC_FDS)
+    idx = [i for i, a in enumerate(argv) if a == "--ro-bind-data"]
+    assert len(idx) == 3
+    for i in idx:
+        assert argv[i - 2 : i] == ["--perms", "0444"], argv[i - 2 : i + 3]
+    assert argv.count("--perms") == 3
+
+
+# -- a failure while opening the synthetic files is throwaway_failed (review round 1) ------------
+
+
+def _fail_pipe_on(monkeypatch: pytest.MonkeyPatch, call: int) -> None:
+    real = os.pipe
+    count = {"n": 0}
+
+    def pipe() -> tuple[int, int]:
+        count["n"] += 1
+        if count["n"] == call:
+            raise OSError(errno.EMFILE, "too many open files")
+        return real()
+
+    monkeypatch.setattr(sandbox.os, "pipe", pipe)
+
+
+def _fail_write_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = os.write
+    count = {"n": 0}
+
+    def write(fd: int, data: Any) -> int:
+        count["n"] += 1
+        if count["n"] == 1:
+            raise OSError(errno.EIO, "input/output error")
+        return real(fd, data)
+
+    monkeypatch.setattr(sandbox.os, "write", write)
+
+
+@pytest.mark.parametrize("mode", ["pipe1", "pipe2", "write1"])
+@pytest.mark.parametrize("setting", ["required", "preferred"])
+def test_a_failure_opening_the_synthetic_files_is_throwaway_failed_and_leaks_nothing(
+    tmp_path: Path,
+    host: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    setting: str,
+) -> None:
+    work = tmp_path / "wt"
+    work.mkdir()
+    before = open_fds()
+    if mode == "pipe1":
+        _fail_pipe_on(monkeypatch, 1)
+    elif mode == "pipe2":
+        _fail_pipe_on(monkeypatch, 2)
+    else:
+        _fail_write_once(monkeypatch)
+    with pytest.raises(sandbox.SandboxSkip) as err:
+        with sandbox.prepare(cfg(sandbox=setting), str(work), probe_fn=lambda: OK, host_env=host):
+            raise AssertionError("no plan may be yielded")
+    assert err.value.reason == "throwaway_failed"
     assert open_fds() == before
