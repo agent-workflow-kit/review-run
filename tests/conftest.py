@@ -208,6 +208,19 @@ def no_real_bwrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         return found if found is not None and found.startswith(str(tmp_path) + os.sep) else None
 
     monkeypatch.setattr(sandbox, "_which", only_fakes)
+    # a Mac's real /usr/bin/sandbox-exec is never found either (the macOS probe answers
+    # ``unsupported`` as before D-52); tests of it pass their own ``exists`` and gateway
+    monkeypatch.setattr(sandbox, "_exists", lambda _path: False)
+
+
+@pytest.fixture(autouse=True)
+def linux_sandbox_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sandbox's platform seam says Linux by default, on any host: the unit tests describe the
+    ``bwrap`` paths (a code run under the default ``sandbox: required`` is skipped on macOS, D-52),
+    so they must not depend on the machine they run on. A test of the macOS behavior sets its own
+    seam (``monkeypatch.setattr(sandbox, "sys", ...)``) after this fixture ran. On Linux this sets
+    what the platform already is."""
+    monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "linux"}))
 
 
 @pytest.fixture(autouse=True)

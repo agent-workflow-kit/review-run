@@ -16,8 +16,11 @@ Checks, in order; the first failure ends the command with its error envelope:
 
 What is not a failure is a closed warning code: ``wtctl_missing`` (the code run would be skipped),
 ``sandbox_unavailable`` and ``sandbox_unsupported`` (a ``required`` code run would be skipped, and
-a ``preferred`` one too when bwrap works but the seccomp filter cannot be made or loaded),
-``sandbox_lowered`` (a ``preferred`` code run would run unsandboxed: no usable bwrap),
+a ``preferred`` one too when bwrap works but the seccomp filter cannot be made or loaded; on
+macOS ``required`` always warns ``sandbox_unsupported``, since Seatbelt is weaker than bwrap and
+only ``preferred`` uses it),
+``sandbox_lowered`` (a ``preferred`` code run would run unsandboxed: no usable bwrap, or on macOS
+no usable Seatbelt),
 ``tool_version_unknown``.
 
 The only processes are the ``--version`` calls and, when a code run is configured with a sandbox
@@ -172,7 +175,11 @@ def validate(
     if _wtctl(modes):
         warnings.add("wtctl_missing")
     probe_state = "not_applicable"
-    if any(mode != "off" for mode in modes):
+    # `off` never probes, and `required` on macOS always skips (D-52), whatever a probe says
+    if any(
+        mode == "preferred" or (mode != "off" and not sandbox.required_unsupported())
+        for mode in modes
+    ):
         found = sandbox.probe()
         probe_state = found.state
         if probe_state != "ok":
@@ -180,10 +187,12 @@ def validate(
                 "sandbox_unsupported" if probe_state == "unsupported" else "sandbox_unavailable"
             )
             filter_missing = found.filter_missing
-            if "required" in modes:
+            if "required" in modes and not sandbox.required_unsupported():
                 warnings.add(skip_reason)
             if "preferred" in modes:
                 warnings.add(skip_reason if filter_missing else "sandbox_lowered")
+    if "required" in modes and sandbox.required_unsupported():
+        warnings.add("sandbox_unsupported")  # macOS: Seatbelt is weaker; `required` skips (D-52)
     tools = tuple(
         (name, _dotted(versions[name]), _dotted(preflight.MIN_VERSIONS.get(name)))
         for name in sorted(versions)

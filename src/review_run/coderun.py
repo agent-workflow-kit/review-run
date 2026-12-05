@@ -274,6 +274,9 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
 
     if deps.store.leaked_throwaway_count() >= LEAK_LIMIT:
         return finish_skip("throwaway_leaks", None, attempted=False)
+    if config.get("sandbox") == "required" and sandbox.required_unsupported():
+        # no throwaway is made for a run that cannot happen (``decide`` stays as the backstop)
+        return finish_skip("sandbox_unsupported", None, attempted=True)
     made: Throwaway | None = None
     try:
         if not deps.store.set_throwaway(run.run_id, PENDING, lease=deps.lease):
@@ -325,7 +328,7 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
                             deps,
                             run.run_id,
                             "warning",
-                            "code run not sandboxed (preferred: no usable bwrap)",
+                            f"code run not sandboxed (preferred: no usable {sandbox.host_tool()})",
                             level="warn",
                             code="sandbox_lowered",
                         )

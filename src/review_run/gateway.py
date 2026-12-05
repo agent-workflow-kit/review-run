@@ -291,11 +291,15 @@ class CommandGateway(Protocol):
         supervised: bool = False,
         limits: bool = False,
         grace: float = 5.0,
+        own_session: bool = False,
     ) -> CommandHandle:
         """Start ``argv`` with ``env`` as its complete environment, stdin ``/dev/null`` and
         stdout and stderr ``out_fd``. ``supervised`` runs it under the subreaper supervisor (the
         unsandboxed code run; ``limits`` lowers its ``RLIMIT_FSIZE``, ``RLIMIT_NOFILE`` and
-        ``RLIMIT_CORE`` there; ``grace`` is the supervisor's SIGTERM-to-SIGKILL time);
+        ``RLIMIT_CORE`` there; ``grace`` is the supervisor's SIGTERM-to-SIGKILL time;
+        ``own_session`` (the macOS supervisor only; the Linux one ignores it) starts the command
+        in a session of its own, so that the supervisor and the runner are processes "other" than
+        its own);
         otherwise ``argv[0]`` leads and is stopped by its exact PID."""
         ...
 
@@ -686,6 +690,7 @@ class SystemGateway:
         supervised: bool = False,
         limits: bool = False,
         grace: float = 5.0,
+        own_session: bool = False,
     ) -> CommandHandle:
         return _start_command(
             argv,
@@ -696,6 +701,7 @@ class SystemGateway:
             supervised=supervised,
             limits=limits,
             grace=grace,
+            own_session=own_session,
         )
 
 
@@ -977,6 +983,13 @@ def _supervisor_program(platform: str) -> list[str]:
     return [sys.executable, "-I", "-c", _COMMAND_SUPERVISOR]
 
 
+def _supervisor_flags(limits: bool, own_session: bool) -> str:
+    """The macOS supervisor's flag argument; without ``own_session`` it is the old ``limits``/``-``
+    (the Linux supervisor only ever gets those two)."""
+    flags = [name for name, on in (("limits", limits), ("session", own_session)) if on]
+    return ",".join(flags) or "-"
+
+
 def _wait_exited(proc: subprocess.Popen[bytes], seconds: float) -> bool:
     """Wait until the leader exited (not reaped) for at most ``seconds``."""
     end = time.monotonic() + seconds
@@ -1094,6 +1107,7 @@ def _start_command(
     supervised: bool,
     limits: bool,
     grace: float,
+    own_session: bool = False,
 ) -> CommandHandle:
     check_call(argv, 1.0, env=env, cwd=cwd)
     args = list(argv)
@@ -1114,9 +1128,10 @@ def _start_command(
     try:
         if supervised:
             read_end, write_end = os.pipe()
+            session = own_session and _PLATFORM == "darwin"
             args = [
                 *_supervisor_program(_PLATFORM), str(write_end), repr(float(grace)),
-                str(os.getpid()), "limits" if limits else "-", *args,
+                str(os.getpid()), _supervisor_flags(limits, session), *args,
             ]  # fmt: skip
             fds += (write_end,)
         try:
@@ -1238,6 +1253,7 @@ def start_command(
     supervised: bool = False,
     limits: bool = False,
     grace: float = 5.0,
+    own_session: bool = False,
 ) -> CommandHandle:
     """``get_gateway().start_command(...)`` (the code run's one entry point to a process)."""
     current = get_gateway()
@@ -1252,4 +1268,5 @@ def start_command(
         supervised=supervised,
         limits=limits,
         grace=grace,
+        own_session=own_session,
     )

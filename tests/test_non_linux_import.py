@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 import pytest
 
-from review_run import prune, sandbox
+from review_run import prune, sandbox, seatbelt
 from tests import non_linux_harness as harness
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -487,6 +487,7 @@ def test_the_dry_run_never_opens_ro_binds_off_linux(
         raise Opened
 
     on_platform(monkeypatch, sandbox, "darwin")
+    monkeypatch.setattr(seatbelt, "SANDBOX_EXEC", "/nonexistent/sandbox-exec")  # a Mac without it
     monkeypatch.setattr(sandbox, "open_ro_binds", refuse)
     config = {"sandbox": mode, "ro_binds": [str(tmp_path)]}
     _probe, reason = dryrun._sandbox_facts(config, {"PATH": "/usr/bin"})  # noqa: SLF001
@@ -495,7 +496,9 @@ def test_the_dry_run_never_opens_ro_binds_off_linux(
 
 @pytest.mark.parametrize("mode", ["preferred", "required"])
 def test_the_sandbox_is_unsupported_off_linux(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """A Mac without ``sandbox-exec`` (D-52): unsupported, as before the Seatbelt profile."""
     on_platform(monkeypatch, sandbox, "darwin")
+    monkeypatch.setattr(seatbelt, "SANDBOX_EXEC", "/nonexistent/sandbox-exec")
     assert sandbox.probe().state == "unsupported"
     if mode == "preferred":
         decision = sandbox.decide(mode)

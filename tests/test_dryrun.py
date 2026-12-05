@@ -515,6 +515,57 @@ def test_no_bwrap_at_all_is_unavailable_with_a_null_tool(
     assert {"name": "bwrap", "path": None, "version": None} in doc["tools"]
 
 
+def test_required_on_macos_would_skip_with_sandbox_unsupported(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    from review_run import sandbox
+
+    world.config_text += CODE
+    world.config()
+    monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "darwin"}))
+    probed: list[int] = []
+
+    def probe(**kw: object) -> sandbox.Probe:
+        probed.append(1)
+        return sandbox.Probe("ok", "/usr/bin/sandbox-exec", mechanism="seatbelt")
+
+    monkeypatch.setattr(sandbox, "probe", probe)
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["sandbox"] == "required"
+    assert doc["code_run_plan"]["would_skip"] == "sandbox_unsupported"
+    assert doc["code_run_plan"]["sandbox_probe"] == "not_applicable"
+    assert probed == []  # the answer does not depend on a probe
+    assert "sandbox-exec" not in [t["name"] for t in doc["tools"]]
+    assert doc["would_exit"] == 0
+
+
+def test_preferred_on_macos_shows_sandbox_exec_in_use(
+    world: World,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    from review_run import sandbox
+
+    world.config_text += CODE + "      sandbox: preferred\n"
+    world.config()
+    monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "darwin"}))
+    monkeypatch.setattr(
+        sandbox,
+        "probe",
+        lambda **kw: sandbox.Probe("ok", "/usr/bin/sandbox-exec", mechanism="seatbelt"),
+    )
+    doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
+    validate_against("cli/run-dry-run.json", doc)
+    assert doc["code_run_plan"]["sandbox_probe"] == "ok"
+    assert doc["code_run_plan"]["would_skip"] is None
+    assert {"name": "sandbox-exec", "path": "/usr/bin/sandbox-exec", "version": None} in doc[
+        "tools"
+    ]
+
+
 def test_preferred_with_no_sandbox_would_not_skip(
     world: World,
     cli,
@@ -554,7 +605,7 @@ def test_a_non_linux_host_is_unsupported(
 
     with_bwrap(world, monkeypatch)
     real = sandbox.probe  # the probe's own platform argument, not the process-wide sys.platform
-    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: real("darwin", **k))
+    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: real("freebsd14", **k))
     doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
     validate_against("cli/run-dry-run.json", doc)
     assert doc["code_run_plan"]["sandbox_probe"] == "unsupported"

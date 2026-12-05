@@ -7,7 +7,9 @@ of these, so this one uses what is portable:
 
 * **Process group.** The command runs in the supervisor's own group (the supervisor leads its own
   session), so the runner's group kill and the guardian's reach every member that did not call
-  ``setsid`` or ``setpgid``, even after the supervisor itself was killed.
+  ``setsid`` or ``setpgid``, even after the supervisor itself was killed. With ``session`` the
+  command leads a group of its own; the supervisor sends that group to the guardian, which kills it
+  too (the runner's fallback group kill only reaches the supervisor's group).
 * **Process table samples.** ``ps`` is read every ``SAMPLE`` seconds and every process below the
   supervisor is recorded with its start time. A recorded process is still ours after it was
   re-parented to ``launchd`` (its parent ended), as long as the same pid still has the same start
@@ -30,7 +32,9 @@ daemon that double-forks and calls ``setsid`` between two samples and clears its
 one that cannot be signaled, is not found; one that is found and cannot be ended is reported as
 ``leaked``, and so is a final clean-up whose environment scan never succeeded.
 
-Arguments: status fd, SIGTERM grace, the parent's pid, ``limits`` or ``-``, then the command.
+Arguments: status fd, SIGTERM grace, the parent's pid, the flags (``limits`` and ``session``,
+comma-separated, or ``-``; ``session`` starts the command in a session of its own and has this
+process signal and track its group), then the command.
 SIGTERM: SIGTERM to the group, SIGKILL for every recorded process after the grace; SIGUSR1: SIGKILL
 at once. The status is ``{"code": n}`` or ``{"signal": n}``, plus ``"leaked": true`` when processes
 remained after the bound. No dependencies beyond the standard library.
@@ -199,7 +203,7 @@ class Tracker:
 
     def __init__(self, me: int, group: int, exclude: Iterable[int] = ()) -> None:
         self.me = me
-        self.group = group
+        self.groups = {group}
         self.exclude = set(exclude) | {me}
         self.known: dict[int, str] = {}
 
@@ -232,7 +236,7 @@ class Tracker:
                     continue
             add(pid)
         for pid, p in live.items():
-            if p.pgid == self.group:
+            if p.pgid in self.groups:
                 add(pid)
         while todo:
             for child in kids.get(todo.pop(), ()):
@@ -281,6 +285,28 @@ def end_all(
     return False
 
 
+def record(token: str, known: dict[int, str], groups: Iterable[int]) -> str:
+    """One lifeline record; ``groups`` (the command's own process group) only when there is one."""
+    doc: dict[str, object] = {"token": token, "known": known}
+    if groups:
+        doc["groups"] = sorted(groups)
+    return json.dumps(doc)
+
+
+def valid_groups(groups: object, never: Iterable[int]) -> list[int]:
+    """The process group ids of a record that may be signaled: ints above 1 (never 0, 1 or a
+    negative one, never a bool) that are not one of ``never`` (the guardian's and the supervisor's
+    own groups)."""
+    if not isinstance(groups, list):
+        return []
+    skip = set(never)
+    return [
+        g
+        for g in groups  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(g, int) and not isinstance(g, bool) and g > 1 and g not in skip
+    ]
+
+
 def guard(lifeline: int, supervisor: int) -> None:
     """The guardian (a forked process, never returns): reads the supervisor's records from the
     lifeline; on ``done`` it just ends, on end of file without it the supervisor is gone and the
@@ -308,12 +334,18 @@ def guard(lifeline: int, supervisor: int) -> None:
                 doc = json.loads(line)
                 token = str(doc["token"])
                 tracker.known = {int(k): str(v) for k, v in doc["known"].items()}
+                tracker.groups |= set(
+                    valid_groups(doc.get("groups"), {supervisor, os.getpid(), os.getpgrp()})
+                )
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
-    try:
-        os.killpg(supervisor, signal.SIGKILL)
-    except OSError:
-        pass
+    # The supervisor's group, and the command's own group when it leads one (``session``).
+    for group in sorted(tracker.groups):
+        if group > 1:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except OSError:
+                pass
     if token:
         end_all(tracker, token)
     os._exit(0)
@@ -348,7 +380,8 @@ def main(argv: list[str]) -> None:
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     if os.getppid() != parent:
         os._exit(1)
-    if lim == "limits":
+    flags = set(lim.split(","))
+    if "limits" in flags:
         for res, want in (
             (resource.RLIMIT_FSIZE, 256 << 20),
             (resource.RLIMIT_CORE, 0),
@@ -369,18 +402,36 @@ def main(argv: list[str]) -> None:
     os.close(lifeline_r)
     # The token first, so that a supervisor killed before its first record still lets the guardian
     # find the run's processes by the marker.
-    _tell(lifeline_w, json.dumps({"token": token, "known": {}}))
+    _tell(lifeline_w, record(token, {}, []))
     env = dict(os.environ)
     env[MARKER] = token
     try:
         # The command stays in this process's group: a group signal reaches it and its descendants
         # that did not leave the group, even from the runner after this process was killed.
-        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, close_fds=True, env=env)
+        # With the ``session`` flag (the Seatbelt run) it leads a session of its own instead, so
+        # that this process and the runner are "other" processes for its profile; this process
+        # then signals that group itself, and the tracker follows it. The runner's fallback group
+        # kill reaches only this process's group then, so the command's group is sent to the
+        # guardian in the lifeline record, and the guardian kills it as well.
+        proc = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            close_fds=True,
+            env=env,
+            start_new_session="session" in flags,
+        )
     except OSError:
         os.write(fd, b'{"code": 127}')
         _tell(lifeline_w, "done")
         os._exit(0)
     tracker = Tracker(me, me, exclude={guardian})
+    own: list[int] = []
+    if "session" in flags:
+        tracker.groups.add(proc.pid)
+        own = [proc.pid]
+        # At once: the guardian can then end the command's group (the command is its leader) even
+        # when this process is killed before its first sample.
+        _tell(lifeline_w, record(token, {}, own))
     sent: dict[int, str] = {}
 
     def refresh(*, marked: bool) -> None:
@@ -393,7 +444,7 @@ def main(argv: list[str]) -> None:
         tracker.update(table, found or (), began)
         if tracker.known != sent:
             sent = dict(tracker.known)
-            _tell(lifeline_w, json.dumps({"token": token, "known": sent}))
+            _tell(lifeline_w, record(token, sent, own))
 
     term_at: float | None = None
     next_sample, samples = 0.0, 0
@@ -406,6 +457,11 @@ def main(argv: list[str]) -> None:
                 os.killpg(me, signal.SIGTERM)  # this process handles it (on_term)
             except OSError:
                 pass
+            if "session" in flags:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)  # the command's own group
+                except OSError:
+                    pass
             term_at = time.monotonic()  # the grace starts when the signal was sent
             now = term_at
             refresh(marked=True)

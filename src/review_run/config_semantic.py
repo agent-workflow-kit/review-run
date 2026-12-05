@@ -225,9 +225,15 @@ _CREDENTIAL_HOME_PATHS: Final = (
     ".git-credentials", ".local/state", ".local/share/keyrings", ".cargo/credentials",
     ".cargo/credentials.toml", ".gem/credentials", ".gradle/gradle.properties",
     ".m2/settings.xml", ".m2/settings-security.xml",
+    "Library",  # macOS: Keychains, Application Support, Cookies, Mail, Messages, Safari, ...
 )  # fmt: skip
 _CREDENTIAL_GLOBS: Final = (".cargo/credentials*", ".m2/settings*.xml")
 _SYSTEM_PREFIXES: Final = ("/proc", "/sys", "/dev", "/run", "/var/run", "/root", "/media")
+#: macOS: ``/Users`` (refused when equal, inside it under another user's home or ``Shared``, or an
+#: ancestor; the user's own home subtree is judged by the home rules) and the per-user temporary
+#: root (refused only when equal or an ancestor; a directory below it is fine). Harmless on Linux.
+_MACOS_USERS: Final = "/Users"
+_MACOS_TEMP_ROOT: Final = "/private/var/folders"
 _WSL_DRIVE_RE: Final = re.compile(r"/mnt/[A-Za-z](?:/|\Z)")
 #: A real path that equals, contains or lies inside one of these is refused: they hold host sockets
 #: (tmux, ssh-agent, runtime directories) or WSL's driver store. ``/`` is refused on its own.
@@ -284,6 +290,14 @@ def _bind_refusal(
         return "the home directory and its ancestors are refused"
     if real in ("/mnt", "/media", "/root") or _WSL_DRIVE_RE.match(real):
         return "a system or drive-mount location is refused"
+    if _inside(_MACOS_USERS, real):
+        return "/Users and its ancestors are refused"
+    if _inside(real, _MACOS_USERS) and not any(
+        _inside(real, h) or _inside(h, real) for h in homes if _inside(h, _MACOS_USERS)
+    ):
+        return "another user's home or /Users/Shared is refused"
+    if _inside(_MACOS_TEMP_ROOT, real):
+        return "the per-user temporary root and its ancestors are refused"
     for root in (*_RESERVED_BIND_ROOTS, *_TEMP_BIND_ROOTS):
         for form in {root, os.path.realpath(root)}:
             if _inside(real, form) or _inside(form, real):

@@ -149,6 +149,7 @@ class FakeGateway:
         supervised: bool = False,
         limits: bool = False,
         grace: float = 5.0,
+        own_session: bool = False,
     ) -> gw.CommandHandle:
         raise AssertionError(f"unscripted start_command: {argv[0]!r}")
 

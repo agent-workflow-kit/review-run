@@ -69,6 +69,10 @@ NEEDS_O_PATH_AND_PROC_FD: Final = (
     "tests/test_sandbox.py::test_duplicates_are_bound_once_and_the_count_is_bounded",
     "tests/test_sandbox.py::test_prepare_builds_the_plan_and_closes_descriptors",
     "tests/test_sandbox.py::test_prepare_skips_for_a_refused_bind_and_closes_everything",
+    "tests/test_sandbox.py::test_a_symlinked_credential_directory_is_refused_by_where_it_leads",
+    "tests/test_sandbox.py::test_a_link_in_an_earlier_component_is_judged_by_where_it_led",
+    "tests/test_sandbox.py::test_a_child_of_tmp_and_a_symlink_to_tmp_are_refused",
+    "tests/test_sandbox.py::test_prepare_refuses_a_bind_containing_the_throwaway",
 )
 
 LINUX_ONLY: Final[dict[str, str]] = {
