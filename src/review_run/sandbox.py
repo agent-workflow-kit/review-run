@@ -145,7 +145,7 @@ class Probe:
     version: str | None = None
     filter_missing: bool = False
     mechanism: str = (
-        "bwrap"  # "seatbelt" on macOS (``seatbelt.py``, D-51); ``path`` is then sandbox-exec
+        "bwrap"  # "seatbelt" on macOS (``seatbelt.py``, D-52); ``path`` is then sandbox-exec
     )
 
 
@@ -369,7 +369,7 @@ def build_env(
     *,
     private: str | None = None,
 ) -> dict[str, str]:
-    """The command's complete environment, built from scratch. ``private`` (macOS, D-51) is a
+    """The command's complete environment, built from scratch. ``private`` (macOS, D-52) is a
     directory that holds empty ``home``, ``tmp``, ``gh`` and ``glab`` directories: ``HOME``,
     ``TMPDIR`` and the two config directories point there and ``PATH`` is the system one."""
     env = {
@@ -490,7 +490,7 @@ def resolve_ro_binds_darwin(
     *,
     getpath: Callable[[int], str] | None = None,
 ) -> list[str]:
-    """macOS (D-51): the real paths of the ``ro_binds`` entries, or ``RoBindRefused``. Each entry
+    """macOS (D-52): the real paths of the ``ro_binds`` entries, or ``RoBindRefused``. Each entry
     is opened once (``O_DIRECTORY|O_NOFOLLOW``), its real path is asked of the descriptor
     (``F_GETPATH``) and judged by the same refusals as on Linux; the profile then allows reading
     that path. The profile matches the resolved path of every access, so a link swapped in
@@ -606,7 +606,7 @@ def _seatbelt_plan(
     environ: Mapping[str, str],
     allow: Sequence[str],
 ) -> SandboxPlan:
-    """The macOS plan (D-51): ``ro_binds`` resolved, a private ``home``/``tmp`` made inside the
+    """The macOS plan (D-52): ``ro_binds`` resolved, a private ``home``/``tmp`` made inside the
     throwaway (so the workspace limits cover them), the ``sandbox-exec`` argv."""
     assert decision.bwrap is not None
     try:

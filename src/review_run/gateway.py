@@ -68,7 +68,8 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import Any, Protocol, runtime_checkable
+from pathlib import Path
+from typing import Any, Final, Protocol, runtime_checkable
 
 from . import signals
 
@@ -965,6 +966,17 @@ os._exit(0)
 """
 
 
+#: The macOS supervisor is a script of this package (issue #156); Linux keeps the program above.
+_DARWIN_SUPERVISOR: Final = Path(__file__).with_name("supervisor_darwin.py")
+
+
+def _supervisor_program(platform: str) -> list[str]:
+    """The interpreter and program of the supervisor for ``platform`` (before its arguments)."""
+    if platform == "darwin":
+        return [sys.executable, "-I", str(_DARWIN_SUPERVISOR)]
+    return [sys.executable, "-I", "-c", _COMMAND_SUPERVISOR]
+
+
 def _wait_exited(proc: subprocess.Popen[bytes], seconds: float) -> bool:
     """Wait until the leader exited (not reaped) for at most ``seconds``."""
     end = time.monotonic() + seconds
@@ -1103,7 +1115,7 @@ def _start_command(
         if supervised:
             read_end, write_end = os.pipe()
             args = [
-                sys.executable, "-I", "-c", _COMMAND_SUPERVISOR, str(write_end), repr(float(grace)),
+                *_supervisor_program(_PLATFORM), str(write_end), repr(float(grace)),
                 str(os.getpid()), "limits" if limits else "-", *args,
             ]  # fmt: skip
             fds += (write_end,)

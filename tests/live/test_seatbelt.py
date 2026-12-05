@@ -1,4 +1,4 @@
-"""The macOS Seatbelt attack table and workloads (issue #48, D-51), against the real
+"""The macOS Seatbelt attack table and workloads (issue #48, D-52), against the real
 ``/usr/bin/sandbox-exec``. Run on a GitHub-hosted macOS runner by the ``macos-checklist`` workflow
 (``pytest -m live_seatbelt tests/live/test_seatbelt.py -rA``) or by hand on a Mac.
 

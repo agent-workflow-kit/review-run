@@ -1,4 +1,4 @@
-"""Find what a Seatbelt profile has to allow for a workload (issue #48, D-51): a development tool,
+"""Find what a Seatbelt profile has to allow for a workload (issue #48, D-52): a development tool,
 run by hand or by the ``macos-checklist`` workflow on a macOS host; not a test.
 
 It runs a few harmless workloads under the product's own profile, reads the Seatbelt denials of

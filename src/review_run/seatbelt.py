@@ -1,4 +1,4 @@
-"""The macOS code-run sandbox (issue #48, D-51): a Seatbelt profile run by ``sandbox-exec``.
+"""The macOS code-run sandbox (issue #48, D-52): a Seatbelt profile run by ``sandbox-exec``.
 
 Everything here is a pure function of its arguments (the probe aside, which goes through the
 gateway), so the profile can be tested on any host; whether the kernel enforces it was observed

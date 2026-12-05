@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from review_run import codeexec, coderun, gateway, prompt, sandbox, signals
+from review_run import codeexec, coderun, gateway, prompt, sandbox, signals, supervisor_darwin
 from review_run.coderun import RunContext
 from review_run.errors import ReviewRunError
 from review_run.meta import code_run_of
@@ -132,6 +132,15 @@ def supervised(env: Env, cmd: list[str], out_fd: int) -> gateway.CommandHandle:
     return gateway.start_command(
         cmd, env={"PATH": "/usr/bin"}, out_fd=out_fd, cwd=str(env.work), supervised=True
     )
+
+
+@pytest.fixture(params=["native"] if sys.platform == "darwin" else ["native", "portable"])
+def supervisor(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The supervisor program in use: the platform's own, and on Linux also the portable one macOS
+    uses (issue #156: ``supervisor_darwin.py``, which needs only ``ps``), so Linux runs both."""
+    if request.param == "portable":  # only parametrized off macOS, where native is portable
+        monkeypatch.setattr(gateway, "_PLATFORM", "darwin")
+    return str(request.param)
 
 
 def run(env: Env, plan: sandbox.SandboxPlan | None, **kw: Any) -> CodeRunInput:
@@ -287,6 +296,7 @@ def test_output_exactly_at_the_cap_is_not_truncated(env: Env) -> None:
     assert not result.truncated and code_run_of(env.doc())["bytes"] == 1000
 
 
+@pytest.mark.usefixtures("supervisor")
 def test_a_timeout_ends_a_sigterm_ignoring_setsid_grandchild(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -316,6 +326,7 @@ def test_a_timeout_ends_a_sigterm_ignoring_setsid_grandchild(
     assert code_run_of(env.doc())["status"] == "failed"
 
 
+@pytest.mark.usefixtures("supervisor")
 def test_a_process_left_behind_by_a_normal_exit_is_ended(env: Env) -> None:
     pids = env.tmp / "pids"
     cmd = script(
@@ -872,6 +883,7 @@ def test_a_supervisor_whose_runner_is_already_dead_never_starts_the_command(env:
     assert not marker.exists()
 
 
+@pytest.mark.usefixtures("supervisor")
 def test_a_killed_supervisor_takes_the_command_with_it_and_is_reported_lost(env: Env) -> None:
     pidfile = env.tmp / "pid"
     cmd = script(
@@ -919,6 +931,7 @@ def test_a_clean_end_logs_nothing_and_removes_the_home(env: Env) -> None:
     assert not list(env.run_dir.glob(".code-run-home-*"))
 
 
+@pytest.mark.usefixtures("supervisor")
 def test_a_killed_runner_takes_the_supervisor_and_the_command_with_it(env: Env) -> None:
     pidfile, runner = env.tmp / "pid", env.tmp / "runner.py"
     command = script(
@@ -964,12 +977,20 @@ def test_a_killed_runner_takes_the_supervisor_and_the_command_with_it(env: Env) 
 def test_descendants_that_cannot_be_ended_are_reported_not_hidden(env: Env) -> None:
     """Without a usable pidfd nothing is signaled (never ``os.kill``): the supervisor must say so."""
     pids = env.tmp / "pids"
-    source = (
-        gateway._COMMAND_SUPERVISOR.replace('hasattr(os, "pidfd_open")', "False")  # pyright: ignore[reportPrivateUsage]
-        .replace("elif libc is not None:\n            pfd", "elif False:\n            pfd")
-        .replace("range(500)", "range(5)")
-    )
-    assert "elif False" in source and "if False" in source
+    if sys.platform == "darwin":
+        # macOS has no pidfd: its supervisor is switched to "cannot signal" at its one kill function
+        source = Path(supervisor_darwin.__file__).read_text(encoding="utf-8")
+        assert "os.kill(pid, signal.SIGKILL)" in source and "ROUNDS = 100" in source
+        source = source.replace("os.kill(pid, signal.SIGKILL)", "pass").replace(
+            "ROUNDS = 100", "ROUNDS = 5"
+        )
+    else:
+        source = (
+            gateway._COMMAND_SUPERVISOR.replace('hasattr(os, "pidfd_open")', "False")  # pyright: ignore[reportPrivateUsage]
+            .replace("elif libc is not None:\n            pfd", "elif False:\n            pfd")
+            .replace("range(500)", "range(5)")
+        )
+        assert "elif False" in source and "if False" in source
     cmd = script(
         env.tmp,
         f"""

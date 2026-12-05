@@ -496,7 +496,7 @@ def test_the_dry_run_never_opens_ro_binds_off_linux(
 
 @pytest.mark.parametrize("mode", ["preferred", "required"])
 def test_the_sandbox_is_unsupported_off_linux(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
-    """A Mac without ``sandbox-exec`` (D-51): unsupported, as before the Seatbelt profile."""
+    """A Mac without ``sandbox-exec`` (D-52): unsupported, as before the Seatbelt profile."""
     on_platform(monkeypatch, sandbox, "darwin")
     monkeypatch.setattr(seatbelt, "SANDBOX_EXEC", "/nonexistent/sandbox-exec")
     assert sandbox.probe().state == "unsupported"

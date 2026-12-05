@@ -137,7 +137,7 @@ jobs:
           PY
 
   seatbelt:
-    # The macOS code-run sandbox (docs/design.md D-51): the attack table and the workloads run
+    # The macOS code-run sandbox (docs/design.md D-52): the attack table and the workloads run
     # against the real sandbox-exec; every row prints a SEATBELT-OBSERVED line (docs/live-tests.md).
     name: seatbelt attack table (${{ inputs.runner }})
     runs-on: ${{ inputs.runner }}

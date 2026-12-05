@@ -1,4 +1,4 @@
-"""The macOS Seatbelt profile (issue #48, D-51), on any host: profile text, parameters, hostile
+"""The macOS Seatbelt profile (issue #48, D-52), on any host: profile text, parameters, hostile
 paths, argv, the probe against a fake gateway, the decision and the plan.
 
 What these tests prove is that the profile is the one the interface describes and that nothing a
