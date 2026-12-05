@@ -144,7 +144,9 @@ class Probe:
     path: str | None = None  # the absolute path of bwrap, when found
     version: str | None = None
     filter_missing: bool = False
-    mechanism: str = "bwrap"  # "seatbelt" on macOS (``seatbelt.py``, D-51); ``path`` is then sandbox-exec
+    mechanism: str = (
+        "bwrap"  # "seatbelt" on macOS (``seatbelt.py``, D-51); ``path`` is then sandbox-exec
+    )
 
 
 def _host_readlink(path: str) -> str:
@@ -609,7 +611,9 @@ def _seatbelt_plan(
     assert decision.bwrap is not None
     try:
         seatbelt.check_workdir(workdir)
-        ro = resolve_ro_binds_darwin([str(e) for e in config.get("ro_binds") or []], environ, workdir)
+        ro = resolve_ro_binds_darwin(
+            [str(e) for e in config.get("ro_binds") or []], environ, workdir
+        )
     except RoBindRefused:
         raise SandboxSkip("ro_bind_refused") from None
     except seatbelt.SeatbeltRefused:
@@ -622,9 +626,7 @@ def _seatbelt_plan(
     except OSError:
         raise SandboxSkip("throwaway_failed") from None
     try:
-        argv = seatbelt.build_argv(
-            decision.bwrap, workdir, command, ro, seatbelt.toolchain_dir()
-        )
+        argv = seatbelt.build_argv(decision.bwrap, workdir, command, ro, seatbelt.toolchain_dir())
     except seatbelt.SeatbeltRefused:
         raise SandboxSkip("throwaway_failed") from None
     return SandboxPlan(

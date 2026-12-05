@@ -65,7 +65,17 @@ def test_no_home_or_credential_location_is_named_in_the_profile(home_part: str) 
 def test_the_profile_text_holds_only_fixed_strings_and_parameter_names() -> None:
     text = seatbelt.build_profile(3, 4, True)
     names = set(re.findall(r'\(param "([A-Za-z0-9]+)"\)', text))
-    assert names == {"WORKDIR", "TOOLCHAIN", "RO0", "RO1", "RO2", "PARENT0", "PARENT1", "PARENT2", "PARENT3"}
+    assert names == {
+        "WORKDIR",
+        "TOOLCHAIN",
+        "RO0",
+        "RO1",
+        "RO2",
+        "PARENT0",
+        "PARENT1",
+        "PARENT2",
+        "PARENT3",
+    }
     # every quoted string is a fixed path, a service name, a sysctl prefix or a parameter name
     for quoted in re.findall(r'"([^"]*)"', text):
         assert quoted in names or quoted.startswith(("/", "com.apple.", "kern.")), quoted
@@ -224,7 +234,7 @@ class Calls:
         if isinstance(answer, Exception):
             raise answer
         out = "canary\n" if self.canary_leak and len(self.calls) == 2 else ""
-        return gateway.CompletedRun(argv=list(argv), returncode=answer, stdout=out, stderr="")
+        return gateway.CompletedRun(argv=tuple(argv), returncode=answer, stdout=out, stderr="")
 
 
 def exists(path: str) -> bool:
@@ -250,13 +260,21 @@ def test_no_sandbox_exec_is_unsupported_and_nothing_is_run() -> None:
 
 @pytest.mark.parametrize(
     "answers",
-    [(71,), (0, 0), (gateway.GatewayError("x"),), (0, gateway.GatewayError("x")), (0, ValueError())],
+    [
+        (71,),
+        (0, 0),
+        (gateway.GatewayError("x"),),
+        (0, gateway.GatewayError("x")),
+        (0, ValueError()),
+    ],
 )
 def test_a_failed_trial_or_an_unenforced_profile_is_unavailable(answers: tuple[Any, ...]) -> None:
     assert seatbelt.probe(Calls(*answers), exists) == ("unavailable", SBX)
 
 
-def test_a_canary_that_shows_up_in_the_output_is_unavailable_even_when_the_exit_is_non_zero() -> None:
+def test_a_canary_that_shows_up_in_the_output_is_unavailable_even_when_the_exit_is_non_zero() -> (
+    None
+):
     assert seatbelt.probe(Calls(0, 1, canary_leak=True), exists) == ("unavailable", SBX)
 
 
@@ -289,7 +307,10 @@ def test_required_runs_under_seatbelt_when_the_probe_is_ok() -> None:
     assert decision.audit_sandbox == "required"
 
 
-@pytest.mark.parametrize(("state", "reason"), [("unsupported", "sandbox_unsupported"), ("unavailable", "sandbox_unavailable")])
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [("unsupported", "sandbox_unsupported"), ("unavailable", "sandbox_unavailable")],
+)
 def test_required_skips_when_the_probe_fails_and_preferred_lowers(state: str, reason: str) -> None:
     found = Probe(state, SBX if state == "unavailable" else None, mechanism="seatbelt")
     with pytest.raises(SandboxSkip) as skip:
@@ -301,7 +322,10 @@ def test_required_skips_when_the_probe_fails_and_preferred_lowers(state: str, re
 
 
 def test_the_linux_decision_is_still_bwrap() -> None:
-    assert sandbox.decide("required", lambda: Probe("ok", "/usr/bin/bwrap", "0.10.0")).mechanism == "bwrap"
+    assert (
+        sandbox.decide("required", lambda: Probe("ok", "/usr/bin/bwrap", "0.10.0")).mechanism
+        == "bwrap"
+    )
 
 
 def test_the_host_tool_names_the_mechanism(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -338,7 +362,9 @@ def test_a_symlink_as_the_final_component_is_refused(tmp_path: Path) -> None:
     (tmp_path / "real").mkdir()
     (tmp_path / "link").symlink_to(tmp_path / "real")
     with pytest.raises(RoBindRefused):
-        sandbox.resolve_ro_binds_darwin([str(tmp_path / "link")], {}, None, getpath=lambda _fd: "/x")
+        sandbox.resolve_ro_binds_darwin(
+            [str(tmp_path / "link")], {}, None, getpath=lambda _fd: "/x"
+        )
 
 
 @pytest.mark.parametrize("real", ['/a"b', "/a\\b", "/a\nb", "relative", "/a/../b"])
@@ -347,12 +373,16 @@ def test_a_resolved_path_that_is_not_plain_is_refused(tmp_path: Path, real: str)
         sandbox.resolve_ro_binds_darwin([str(tmp_path)], {}, None, getpath=lambda _fd: real)
 
 
-def test_a_resolved_path_in_the_throwaway_or_a_credential_location_is_refused(tmp_path: Path) -> None:
+def test_a_resolved_path_in_the_throwaway_or_a_credential_location_is_refused(
+    tmp_path: Path,
+) -> None:
     work = tmp_path / "wt"
     work.mkdir()
     (work / "inner").mkdir()
     with pytest.raises(RoBindRefused):
-        sandbox.resolve_ro_binds_darwin([str(work / "inner")], {}, str(work), getpath=lambda _fd: str(work / "inner"))
+        sandbox.resolve_ro_binds_darwin(
+            [str(work / "inner")], {}, str(work), getpath=lambda _fd: str(work / "inner")
+        )
     home = tmp_path / "home"
     (home / ".ssh").mkdir(parents=True)
     with pytest.raises(RoBindRefused):
@@ -384,13 +414,18 @@ def test_prepare_builds_a_seatbelt_plan(work: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(seatbelt, "toolchain_dir", lambda: None)
     host = {"PATH": "/usr/bin", "SECRET": "s3cr3t-value", "KEEP": "kept-value"}
     with sandbox.prepare(
-        mac_config(["make", "test"], env_allow=["KEEP"]), str(work), probe_fn=lambda: OK, host_env=host
+        mac_config(["make", "test"], env_allow=["KEEP"]),
+        str(work),
+        probe_fn=lambda: OK,
+        host_env=host,
     ) as plan:
         assert plan.decision.mechanism == "seatbelt" and plan.pass_fds == ()
         assert plan.argv is not None and plan.argv[0] == SBX and plan.argv[-2:] == ["make", "test"]
         assert f"WORKDIR={work}" in plan.argv
         private = plan.env["HOME"].rsplit("/", 1)[0]
-        assert os.path.dirname(private) == str(work) and os.path.basename(private).startswith(".rr-sandbox-")
+        assert os.path.dirname(private) == str(work) and os.path.basename(private).startswith(
+            ".rr-sandbox-"
+        )
         assert plan.env == {
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "LANG": "C.UTF-8",
@@ -411,7 +446,9 @@ def test_the_private_directory_name_is_random_and_cannot_be_a_planted_link(work:
     (work / ".rr-sandbox-evil").symlink_to("/Users")
     dirs = []
     for _ in range(2):
-        with sandbox.prepare(mac_config(["x"]), str(work), probe_fn=lambda: OK, host_env={}) as plan:
+        with sandbox.prepare(
+            mac_config(["x"]), str(work), probe_fn=lambda: OK, host_env={}
+        ) as plan:
             dirs.append(plan.env["HOME"])
     assert dirs[0] != dirs[1] and all("evil" not in d for d in dirs)
 
@@ -419,7 +456,10 @@ def test_the_private_directory_name_is_random_and_cannot_be_a_planted_link(work:
 def test_env_allow_cannot_move_the_private_directories(work: Path) -> None:
     host = {"HOME": "/Users/dev", "TMPDIR": "/tmp/x", "PATH": "/opt/homebrew/bin:/usr/bin"}
     with sandbox.prepare(
-        mac_config(["x"], env_allow=["HOME", "TMPDIR", "PATH"]), str(work), probe_fn=lambda: OK, host_env=host
+        mac_config(["x"], env_allow=["HOME", "TMPDIR", "PATH"]),
+        str(work),
+        probe_fn=lambda: OK,
+        host_env=host,
     ) as plan:
         assert plan.env["HOME"].startswith(str(work)) and plan.env["TMPDIR"].startswith(str(work))
         assert plan.env["PATH"] == "/opt/homebrew/bin:/usr/bin"  # only PATH and LANG are replaced
@@ -435,7 +475,10 @@ def test_prepare_refuses_a_reserved_throwaway_as_throwaway_failed() -> None:
 def test_prepare_refuses_a_bad_ro_bind_before_making_anything(work: Path) -> None:
     with pytest.raises(SandboxSkip) as skip:
         with sandbox.prepare(
-            mac_config(["x"], ro_binds=["/nonexistent-dir-for-test"]), str(work), probe_fn=lambda: OK, host_env={}
+            mac_config(["x"], ro_binds=["/nonexistent-dir-for-test"]),
+            str(work),
+            probe_fn=lambda: OK,
+            host_env={},
         ):
             pass
     assert skip.value.reason == "ro_bind_refused" and list(work.iterdir()) == []

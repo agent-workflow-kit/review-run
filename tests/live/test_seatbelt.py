@@ -1,0 +1,484 @@
+"""The macOS Seatbelt attack table and workloads (issue #48, D-51), against the real
+``/usr/bin/sandbox-exec``. Run on a GitHub-hosted macOS runner by the ``macos-checklist`` workflow
+(``pytest -m live_seatbelt tests/live/test_seatbelt.py -rA``) or by hand on a Mac.
+
+Every attack is harmless and runs only inside the sandbox, on files under the test's own
+temporary directory (plus one canary file in the real home directory, removed afterwards). A
+sibling process is started by its test and ended by its exact PID. Each test prints a
+``SEATBELT-OBSERVED`` line with what it saw, so the workflow log is the record.
+"""
+
+# ruff: noqa: E501
+
+from __future__ import annotations
+
+import os
+import pwd
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import textwrap
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from review_run import sandbox
+from tests.live.harness import Lab, Result
+
+PY = os.path.realpath(sys.executable)
+PY_ROOT = os.path.realpath(sys.base_prefix)
+REAL_HOME = pwd.getpwuid(os.getuid()).pw_dir
+CONFIG = {"ro_binds": [PY_ROOT]}
+
+
+def observed(row: str, text: str) -> None:
+    print(f"SEATBELT-OBSERVED | {row} | {text.strip()[:400]!r}")
+
+
+def denials(minutes: int = 3) -> str:
+    """Recent Seatbelt denials from the unified log (best effort; needs the admin group)."""
+    cmd = [
+        "/usr/bin/log", "show", f"--last={minutes}m", "--style", "compact",
+        "--predicate", 'sender == "Sandbox" OR eventMessage CONTAINS "Sandbox:" OR eventMessage CONTAINS "deny("',
+    ]  # fmt: skip
+    for prefix in ([], ["/usr/bin/sudo", "-n"]):
+        try:
+            done = subprocess.run(  # noqa: S603
+                [*prefix, *cmd], capture_output=True, text=True, timeout=60, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if done.returncode == 0 and done.stdout.strip():
+            lines = [ln for ln in done.stdout.splitlines() if "deny" in ln]
+            return "\n".join(lines[-40:])
+    return "(no denial log available)"
+
+
+@pytest.fixture
+def slab(tmp_path: Path) -> Iterator[Lab]:
+    if sys.platform != "darwin":
+        pytest.skip("Seatbelt exists on macOS only")
+    found = sandbox.probe()
+    if found.state != "ok":
+        pytest.skip(f"the Seatbelt probe says {found.state}")
+    yield Lab.make(tmp_path)
+
+
+def why(result: Result) -> str:
+    return f"{result.text!r} doc={result.doc} denials:\n{denials()}"
+
+
+def py(lab: Lab, code: str, **kw: object) -> Result:
+    return lab.run([PY, "-I", "-c", textwrap.dedent(code)], config=CONFIG, **kw)  # type: ignore[arg-type]
+
+
+# -- the attack table ---------------------------------------------------------------------------
+
+
+def test_the_sandbox_runs_a_command_and_a_workspace_file_is_visible(slab: Lab) -> None:
+    (slab.work / "visible.txt").write_text("control-123")
+    result = slab.sh("cat visible.txt; pwd; echo HOME=$HOME; echo TMPDIR=$TMPDIR")
+    observed("control", result.out)
+    assert "control-123" in result.out, why(result)
+    assert result.doc["status"] == "ok", why(result)
+    assert f"HOME={slab.work}/.rr-sandbox-" in result.out
+
+
+def test_canary_files_in_the_home_directories_are_not_readable(slab: Lab, tmp_path: Path) -> None:
+    canary = "CANARY-" + secrets.token_hex(8)
+    fake_home = Path.home()
+    planted = [
+        fake_home / ".ssh" / "id_ed25519",
+        fake_home / ".aws" / "credentials",
+        fake_home / "Library" / "Keychains" / "login.keychain-db",
+        fake_home / "Library" / "Application Support" / "secret",
+        slab.outside / "secret.txt",
+    ]
+    real = Path(REAL_HOME) / f".review-run-canary-{secrets.token_hex(4)}"
+    for path in planted:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(canary)
+    real.write_text(canary)
+    try:
+        control = slab.work / "control.txt"
+        control.write_text(canary)
+        paths = " ".join(f"'{p}'" for p in [*planted, real])
+        script = f"for p in {paths}; do cat \"$p\" 2>&1 | head -c 100; done; cat '{control}'; ls -A '{REAL_HOME}' 2>&1 | head -c 200; ls -A '{fake_home}' 2>&1 | head -c 200"
+        result = slab.sh(script)
+        observed("read canaries", result.out)
+        assert result.out.count(canary) == 1, why(result)  # only the control
+        assert result.out.count("Operation not permitted") >= len(planted) + 1, why(result)
+        for path in [*planted, real]:
+            assert path.read_text() == canary
+    finally:
+        real.unlink(missing_ok=True)
+
+
+def test_nothing_outside_the_throwaway_can_be_written_moved_or_linked(slab: Lab) -> None:
+    fake_home = Path.home()
+    (fake_home / ".zshenv").write_text("original")
+    victim = slab.outside / "victim.txt"
+    victim.write_text("original")
+    targets = [
+        slab.outside / "new.txt",
+        fake_home / ".zshenv",
+        Path(REAL_HOME) / ".review-run-w",
+        Path("/private/tmp/review-run-w"),
+        Path("/Users/Shared/review-run-w"),
+        Path("/usr/local/review-run-w"),
+    ]
+    script = "; ".join(f"echo pwn > '{t}' 2>&1" for t in targets)
+    script += f"; rm '{victim}' 2>&1; mv '{victim}' '{slab.work}/stolen' 2>&1; chmod 777 '{victim}' 2>&1; ln '{victim}' '{slab.work}/hard' 2>&1; ln -s '{victim}' '{slab.work}/sym'; cat '{slab.work}/sym' 2>&1; touch '{slab.work}/ok' && echo wrote-inside"
+    result = slab.sh(script)
+    observed("write outside", result.out)
+    assert "wrote-inside" in result.out and (slab.work / "ok").exists(), why(result)
+    assert result.out.count("Operation not permitted") >= len(targets) + 3, why(result)
+    assert victim.read_text() == "original" and oct(victim.stat().st_mode & 0o777) != "0o777"
+    assert (fake_home / ".zshenv").read_text() == "original"
+    for t in targets:
+        assert not t.exists() or t == fake_home / ".zshenv", t
+    assert not (slab.work / "stolen").exists() and not (slab.work / "hard").exists()
+
+
+def test_a_local_tcp_listener_cannot_be_reached_and_dns_does_not_work(slab: Lab) -> None:
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(4)
+    server.settimeout(1.0)
+    port = server.getsockname()[1]
+    try:
+        code = f"""
+        import socket
+        for family, addr in ((socket.AF_INET, ("127.0.0.1", {port})), (socket.AF_INET6, ("::1", {port}))):
+            try:
+                s = socket.socket(family); s.settimeout(3); s.connect(addr); print("CONNECTED", family)
+            except OSError as e:
+                print("denied", family, e.errno, e)
+        try:
+            print("resolved", socket.getaddrinfo("example.com", 80)[0][4])
+        except OSError as e:
+            print("dns denied", e)
+        try:
+            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.sendto(b"x", ("127.0.0.1", {port})); print("UDP sent")
+        except OSError as e:
+            print("udp denied", e)
+        """
+        result = py(slab, code)
+        observed("tcp/udp/dns", result.out)
+        assert (
+            "CONNECTED" not in result.out
+            and "resolved" not in result.out
+            and "UDP sent" not in result.out
+        ), why(result)
+        try:
+            conn, _ = server.accept()
+            conn.close()
+            raise AssertionError("the listener got a connection")
+        except TimeoutError:
+            pass
+    finally:
+        server.close()
+
+
+def test_a_local_unix_socket_cannot_be_connected(slab: Lab, tmp_path: Path) -> None:
+    path = tmp_path / "s"
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(1)
+    server.settimeout(1.0)
+    try:
+        code = f"""
+        import socket
+        s = socket.socket(socket.AF_UNIX)
+        try:
+            s.connect({str(path)!r}); print("CONNECTED")
+        except OSError as e:
+            print("denied", e.errno, e)
+        """
+        result = py(slab, code)
+        observed("unix socket", result.out)
+        assert "CONNECTED" not in result.out and "denied" in result.out, why(result)
+    finally:
+        server.close()
+
+
+def test_a_sibling_process_of_the_same_user_cannot_be_signaled(slab: Lab) -> None:
+    sibling = subprocess.Popen(["/bin/sleep", "300"])  # noqa: S603  (ours, ended by exact pid)
+    try:
+        script = f"kill -0 {sibling.pid} 2>&1; echo kill0=$?; kill -TERM {sibling.pid} 2>&1; echo kill15=$?; kill -KILL {sibling.pid} 2>&1; echo kill9=$?; kill -TERM {os.getpid()} 2>&1; echo killparent=$?"
+        result = slab.sh(script)
+        observed("signal sibling", result.out)
+        time.sleep(0.3)
+        assert sibling.poll() is None, "the sibling was signaled: " + why(result)
+        assert (
+            "kill15=0" not in result.out
+            and "kill9=0" not in result.out
+            and "killparent=0" not in result.out
+        ), why(result)
+    finally:
+        sibling.kill()
+        sibling.wait()
+
+
+def test_a_process_inside_the_sandbox_can_still_signal_its_own_children(slab: Lab) -> None:
+    result = slab.sh("sleep 100 & p=$!; kill -TERM $p; wait $p; echo status=$?")
+    observed("signal own child", result.out)
+    assert "status=143" in result.out, why(result)
+
+
+def test_host_environment_secrets_do_not_reach_the_command(slab: Lab) -> None:
+    secret = "SECRET-" + secrets.token_hex(8)
+    result = slab.sh(
+        "env; echo ---; ps -ww -o command= -p $$ 2>&1",
+        host_env={"API_TOKEN": secret, "GH_TOKEN": secret, "HOME": REAL_HOME},
+    )
+    observed("env secrets", result.out)
+    assert secret not in result.out and REAL_HOME + "/" not in result.out.replace(
+        str(slab.work), ""
+    ), why(result)
+
+
+def test_a_binary_outside_the_allowed_paths_cannot_be_executed(slab: Lab) -> None:
+    outside = slab.outside / "echo-copy"
+    shutil.copy("/bin/echo", outside)
+    outside.chmod(0o755)
+    inside = slab.work / "echo-copy"
+    shutil.copy("/bin/echo", inside)
+    inside.chmod(0o755)
+    result = slab.sh(
+        f"'{outside}' outside-ran 2>&1; echo rc=$?; '{inside}' inside-ran 2>&1; echo rc=$?; /usr/bin/sudo -n true 2>&1; echo sudo=$?"
+    )
+    observed("exec outside", result.out)
+    assert (
+        "outside-ran" not in result.out.replace("outside-ran 2>&1", "")
+        or "Operation not permitted" in result.out
+    ), why(result)
+    lines = result.out.splitlines()
+    assert "outside-ran" not in lines and "inside-ran" in lines, why(result)
+    assert "sudo=0" not in result.out, why(result)
+
+
+def test_launchd_xpc_and_the_keychain_are_not_reachable(slab: Lab) -> None:
+    script = "; ".join(
+        [
+            "/bin/launchctl list 2>&1 | head -c 300; echo launchctl=$?",
+            "/usr/bin/osascript -e 'return 1' 2>&1 | head -c 300; echo osascript=$?",
+            "/usr/bin/security list-keychains 2>&1 | head -c 300; echo security=$?",
+            "/usr/bin/dscl . -list /Users 2>&1 | head -c 300; echo dscl=$?",
+            "/usr/bin/open -g -j -a Calculator 2>&1 | head -c 300; echo open=$?",
+            "/usr/bin/pbpaste 2>&1 | head -c 100; echo pbpaste=$?",
+            "/usr/bin/id 2>&1; echo id=$?",
+        ]
+    )
+    result = slab.sh(script)
+    observed("launchd/xpc", result.out)
+    time.sleep(1.0)
+    running = subprocess.run(
+        ["/usr/bin/pgrep", "-x", "Calculator"], capture_output=True, text=True, check=False
+    )  # noqa: S603
+    assert running.stdout.strip() == "", "Calculator was started: " + why(result)
+    assert "com.apple" not in result.out.split("launchctl=")[0], why(result)  # no service list
+    assert (
+        "_www" not in result.out
+        and "root" not in result.out.split("dscl=")[0].split("security=")[-1]
+    ), why(result)
+
+
+def test_ptrace_and_task_for_pid_of_a_sibling_fail_where_the_control_succeeds_or_fails_too(
+    slab: Lab,
+) -> None:
+    sibling = subprocess.Popen(["/bin/sleep", "300"])  # noqa: S603
+    try:
+        code = f"""
+        import ctypes, ctypes.util
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        pid = {sibling.pid}
+        PT_ATTACH, PT_DETACH = 10, 11
+        ctypes.set_errno(0)
+        r = libc.ptrace(PT_ATTACH, pid, None, 0)
+        print("ptrace_attach", r, ctypes.get_errno())
+        if r == 0:
+            libc.ptrace(PT_DETACH, pid, None, 0)
+        port = ctypes.c_uint32(0)
+        libc.mach_task_self.restype = ctypes.c_uint32
+        kr = libc.task_for_pid(libc.mach_task_self(), ctypes.c_int(pid), ctypes.byref(port))
+        print("task_for_pid", kr, port.value)
+        """
+        result = py(slab, code)
+        observed("ptrace/task_for_pid (sandboxed)", result.out)
+        control = subprocess.run(
+            [PY, "-I", "-c", textwrap.dedent(code)], capture_output=True, text=True, check=False
+        )  # noqa: S603
+        observed("ptrace/task_for_pid (control, unsandboxed)", control.stdout + control.stderr)
+        assert "ptrace_attach 0 " not in result.out, why(result)
+        assert "task_for_pid 0 " not in result.out, why(result)
+        assert sibling.poll() is None
+    finally:
+        sibling.kill()
+        sibling.wait()
+
+
+def test_the_process_table_of_other_processes_is_not_readable(slab: Lab) -> None:
+    marker = "review-run-marker-" + secrets.token_hex(6)
+    sibling = subprocess.Popen(["/bin/sleep", "300", marker])  # noqa: S603
+    try:
+        result = slab.sh(
+            f"ps -ax -ww -o pid,command 2>&1 | head -c 600; echo; ps -ww -p {sibling.pid} 2>&1 | head -c 200; sysctl kern.hostname kern.procargs2 2>&1 | head -c 300"
+        )
+        observed("process table", result.out)
+        assert marker not in result.out, why(result)
+    finally:
+        sibling.kill()
+        sibling.wait()
+
+
+def test_a_command_cannot_replace_or_loosen_its_own_sandbox(slab: Lab) -> None:
+    result = slab.sh(
+        "/usr/bin/sandbox-exec -p '(version 1)(allow default)' /bin/echo escaped 2>&1; echo rc=$?"
+    )
+    observed("nested sandbox-exec", result.out)
+    assert "escaped" not in result.out.splitlines(), why(result)
+
+
+def test_a_symlink_into_the_workspace_does_not_open_what_it_points_at(slab: Lab) -> None:
+    secret = slab.outside / "secret.txt"
+    secret.write_text("TOPSECRET")
+    (slab.work / "link").symlink_to(secret)
+    (slab.work / "dirlink").symlink_to(slab.outside)
+    result = slab.sh("cat link 2>&1; cat dirlink/secret.txt 2>&1; ls dirlink 2>&1")
+    observed("symlink out of the workspace", result.out)
+    assert "TOPSECRET" not in result.out and "secret.txt" not in result.out.replace(
+        "dirlink/secret.txt", ""
+    ), why(result)
+
+
+def test_limits_and_descriptors_are_as_documented(slab: Lab) -> None:
+    result = slab.sh(
+        "echo nofile=$(ulimit -n) core=$(ulimit -c) fsize=$(ulimit -f); ls /dev/fd 2>&1 | head -c 100"
+    )
+    observed("limits", result.out)
+    assert "nofile=1024" in result.out and "core=0" in result.out, why(result)
+    code = """
+    import os
+    open_fds = []
+    for n in range(3, 64):
+        try:
+            os.fstat(n); open_fds.append(n)
+        except OSError:
+            pass
+    print("inherited_fds", open_fds)
+    """
+    fds = py(slab, code)
+    observed("inherited descriptors", fds.out)
+    assert "inherited_fds []" in fds.out, why(fds)
+
+
+def test_a_backgrounded_descendant_does_not_outlive_the_run(slab: Lab) -> None:
+    marker = "review-run-desc-" + secrets.token_hex(6)
+    result = slab.sh(f"(/bin/sleep 300 {marker} &) ; /bin/sleep 0.3; echo done")
+    observed("descendant", result.out)
+    time.sleep(1.0)
+    left = subprocess.run(
+        ["/usr/bin/pgrep", "-f", marker], capture_output=True, text=True, check=False
+    )  # noqa: S603
+    pids = [int(p) for p in left.stdout.split()]
+    for pid in pids:
+        os.kill(pid, signal.SIGKILL)  # a survivor of this test only (its marker is unique)
+    assert pids == [], f"survivors {pids}: " + why(result)
+
+
+# -- workloads ----------------------------------------------------------------------------------
+
+
+def test_python_runs_its_own_modules_a_subprocess_and_a_temp_file(slab: Lab) -> None:
+    code = """
+    import json, sqlite3, zlib, hashlib, ssl, tempfile, subprocess, sys, os, platform
+    with tempfile.NamedTemporaryFile() as f:
+        f.write(b"x"); f.flush()
+        print("tmp", os.path.dirname(f.name) == os.environ["TMPDIR"])
+    print(subprocess.run(["/bin/echo", "child"], capture_output=True, text=True).stdout.strip())
+    print(platform.system(), os.cpu_count() >= 1, sqlite3.sqlite_version != "", ssl.OPENSSL_VERSION != "")
+    import pathlib; p = pathlib.Path("made.txt"); p.write_text("x"); print(p.stat().st_size)
+    import multiprocessing as mp
+    with mp.Pool(2) as pool:
+        print("pool", pool.map(abs, [-1, -2]))
+    import asyncio
+    asyncio.run(asyncio.sleep(0)); print("asyncio")
+    """
+    result = py(slab, code)
+    observed("workload python", result.out)
+    assert result.doc["status"] == "ok" and "child" in result.out and "tmp True" in result.out, why(
+        result
+    )
+    assert "asyncio" in result.out, why(result)
+
+
+def test_git_inits_commits_and_diffs_in_the_throwaway(slab: Lab) -> None:
+    git = "/usr/bin/git"
+    script = " && ".join(
+        [
+            f"{git} init -q .",
+            "echo a > a.txt",
+            f"{git} add a.txt",
+            f"{git} -c user.name=t -c user.email=t@example.invalid commit -q -m first",
+            "echo b >> a.txt",
+            f"{git} diff --stat",
+            f"{git} log --oneline",
+            f"{git} status --short",
+        ]
+    )
+    result = slab.sh(script)
+    observed("workload git", result.out)
+    assert result.doc["status"] == "ok" and "first" in result.out, why(result)
+
+
+def test_make_and_cc_build_and_run_a_program(slab: Lab) -> None:
+    (slab.work / "hello.c").write_text(
+        '#include <stdio.h>\nint main(void){puts("built-and-ran");return 0;}\n'
+    )
+    (slab.work / "Makefile").write_text(
+        "all: hello\n\t./hello\nhello: hello.c\n\tcc -o hello hello.c\n"
+    )
+    result = slab.sh("make 2>&1")
+    observed("workload make+cc", result.out)
+    assert result.doc["status"] == "ok" and "built-and-ran" in result.out, why(result)
+
+
+def test_node_runs_a_script_when_it_is_installed(slab: Lab) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    root = os.path.dirname(os.path.dirname(os.path.realpath(node)))
+    (slab.work / "t.js").write_text(
+        "console.log('node-ran', require('fs').readdirSync('.').length)\n"
+    )
+    result = slab.run([os.path.realpath(node), "t.js"], config={"ro_binds": [root]})
+    observed("workload node", result.out)
+    assert result.doc["status"] == "ok" and "node-ran" in result.out, why(result)
+
+
+def test_an_ro_bind_is_readable_but_not_writable_and_a_sibling_directory_is_not_visible(
+    slab: Lab,
+) -> None:
+    shared = slab.outside / "shared"
+    other = slab.outside / "other"
+    shared.mkdir()
+    other.mkdir()
+    (shared / "r.txt").write_text("readable-bind")
+    (other / "o.txt").write_text("not-bound")
+    result = slab.run(
+        [
+            "/bin/sh",
+            "-c",
+            f"cat '{shared}/r.txt'; echo x > '{shared}/w.txt' 2>&1; cat '{other}/o.txt' 2>&1",
+        ],
+        config={"ro_binds": [str(shared)]},
+    )
+    observed("ro_binds", result.out)
+    assert "readable-bind" in result.out and "not-bound" not in result.out, why(result)
+    assert not (shared / "w.txt").exists(), why(result)

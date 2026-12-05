@@ -33,6 +33,8 @@ HERE = Path(__file__).resolve().parent
 # The files that need the real bubblewrap (they use the ``lab`` fixture). Every other file under
 # tests/live is billed or mutating and carries ``live`` only, so ``make live-bwrap`` never runs it.
 BWRAP_FILES = frozenset({"test_attacks.py", "test_profile.py", "test_output.py", "test_seccomp.py"})
+#: The macOS Seatbelt suite (issue #48): ``live_seatbelt``, run on macOS only (it skips elsewhere).
+SEATBELT_FILES = frozenset({"test_seatbelt.py"})
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -41,6 +43,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.live)
             if Path(str(item.fspath)).name in BWRAP_FILES:
                 item.add_marker(pytest.mark.live_bwrap)
+            if Path(str(item.fspath)).name in SEATBELT_FILES:
+                item.add_marker(pytest.mark.live_seatbelt)
 
 
 def pytest_terminal_summary(terminalreporter: Any) -> None:

@@ -233,7 +233,9 @@ def build_params(
     return params
 
 
-def parent_dirs(workdir: str, ro_paths: Sequence[str] = (), toolchain: str | None = None) -> list[str]:
+def parent_dirs(
+    workdir: str, ro_paths: Sequence[str] = (), toolchain: str | None = None
+) -> list[str]:
     """The parents of the throwaway, the ``ro_binds`` trees and the toolchain directory."""
     return parents([workdir, *ro_paths, *([toolchain] if toolchain else [])])
 

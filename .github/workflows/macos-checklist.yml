@@ -13,6 +13,10 @@ on:
         options:
           - macos-latest
           - macos-15-intel
+      seatbelt_only:
+        description: Run only the Seatbelt attack table (issue 48), not the model-free checklist
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +24,7 @@ permissions:
 jobs:
   macos:
     name: model-free checks (${{ inputs.runner }})
+    if: ${{ !inputs.seatbelt_only }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 35
     permissions:
@@ -130,3 +135,51 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
               fh.write("\n".join(out) + "\n")
           PY
+
+  seatbelt:
+    # The macOS code-run sandbox (docs/design.md D-51): the attack table and the workloads run
+    # against the real sandbox-exec; every row prints a SEATBELT-OBSERVED line (docs/live-tests.md).
+    name: seatbelt attack table (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      UV_PYTHON: "3.13"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - name: uv sync
+        run: uv sync --python "$UV_PYTHON"
+
+      - name: Probe
+        run: |
+          set -uo pipefail
+          sw_vers; uname -m; ls -l /usr/bin/sandbox-exec; readlink /var/db/xcode_select_link || true
+          uv run python -c "from review_run import sandbox, seatbelt; print(sandbox.probe()); print(seatbelt.toolchain_dir())"
+          # the raw trial, so a probe failure shows the program's own words
+          uv run python - <<'PY'
+          import subprocess
+          from review_run import seatbelt
+          argv = seatbelt.build_argv("/usr/bin/sandbox-exec", "/private/var/empty", ["/usr/bin/true"])
+          done = subprocess.run(argv, capture_output=True, text=True, check=False)
+          print("trial rc", done.returncode, repr(done.stdout), repr(done.stderr))
+          PY
+
+      - name: Attack table and workloads
+        run: |
+          set -uo pipefail
+          uv run pytest -p no:cacheprovider -m live_seatbelt tests/live/test_seatbelt.py -rA -s -q 2>&1 | tee "$RUNNER_TEMP/seatbelt.log"
+          rc=${PIPESTATUS[0]}
+          { echo "### Seatbelt observed"; echo '```'; grep -h 'SEATBELT-OBSERVED' "$RUNNER_TEMP/seatbelt.log" | cut -c1-300; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Sandbox denials from the unified log
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          sudo -n /usr/bin/log show --last 30m --style compact --predicate 'sender == "Sandbox" OR eventMessage CONTAINS "Sandbox:" OR eventMessage CONTAINS "deny("' 2>&1 \
+            | grep -i deny | sed -E 's/^[0-9: .+-]+ +[A-Za-z]+ +[0-9]+ +[0-9]+ +//' | sort | uniq -c | sort -rn | head -150 || true
