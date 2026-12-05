@@ -12,7 +12,7 @@ L3 (workflow)
 
 ## What it does
 
-- Skill-wrapper: runs a review skill (default `review-run:review-pr`; `review-run:review-security` is a bundled, opt-in security-only skill) on a PR, headless by default, and blocks until the review is `done`, `escalated` or `failed`.
+- Skill-wrapper: runs a review skill (default `review-run:review-pr`; `review-run:review-security` is a bundled, opt-in security-only skill and `review-run:review-deep` a bundled, opt-in multi-pass one) on a PR, headless by default, and blocks until the review is `done`, `escalated` or `failed`.
 - Pre-fetches the PR through forgectl and pr-comment into a fenced prompt, a manifest and one patch file per changed file, so the session needs no git-host credentials and never has a checkout (kind `review`, sandbox required, no setting sources, cwd in the session directory).
 - Optionally (per repo, in your own config) runs a command on the PR's code first, in a no-network bubblewrap sandbox in a throwaway checkout, and passes its sanitized output to the session as untrusted text.
 - Optionally (opt-in, `install_command` in the same repo entry) runs an install step first, offline or with HTTPS to an exact allow list of host names through review-run's own filtered proxy; with allowed hosts it needs a host `python3` (`/usr/bin/python3` or `/bin/python3`) for the forwarder inside the sandbox, and `review-run validate` warns `sandbox_unavailable` when it is missing (docs/interface.md, install phase).

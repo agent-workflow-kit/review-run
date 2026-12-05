@@ -1,5 +1,5 @@
 {
   "name": "review-run",
   "version": "0.40.0",
-  "description": "Default skills for review-run: review-pr."
+  "description": "Bundled skills for review-run: review-pr, review-security, review-deep."
 }

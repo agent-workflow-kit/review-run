@@ -6,7 +6,8 @@
 
 # The skill run on every pull request, as <plugin>:<skill>: the bundled default, or a skill of a
 # plugin listed in plugin_dirs.
-# Bundled skills: review-run:review-pr (default) or review-run:review-security (security defects only).
+# Bundled skills: review-run:review-pr (default), review-run:review-security (security defects only)
+# or review-run:review-deep (a four-pass general review: slower, not shown to find more).
 skill: "review-run:review-pr"
 
 # Absolute directories of plugins holding other review skills. Each needs the placeholder
