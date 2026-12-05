@@ -518,6 +518,7 @@ def test_skill_version_is_for_the_bundled_skills_only() -> None:
     assert version != "0.0.0"
     assert meta.skill_version("review-run:review-pr") == version
     assert meta.skill_version("review-run:review-security") == version  # issue #52
+    assert meta.skill_version("review-run:review-deep") == version  # issue #53
     for other in ("review-run:other", "review-run:", "review-run", "other:review-pr", ""):
         assert meta.skill_version(other) is None
 

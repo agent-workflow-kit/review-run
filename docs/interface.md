@@ -272,7 +272,7 @@ The draft's `meta` object holds exactly one key, `review_run`, always rebuilt by
 | Field | Source |
 |---|---|
 | `version` | review-run (1) |
-| `run_id`, `skill`, `skill_version`, `mode` | review-run (`skill_version` is the bundled plugin's `plugin.json` version for a bundled skill (`review-run:review-pr` or `review-run:review-security`) (the release stamps it with the package version), read when the run is finalized, not recorded at launch, so a run finalized by `show`, `wait` or `reconcile` after an upgrade records the version then installed; `null` for a skill of another plugin and when `plugin.json` is missing, unreadable or invalid; at most 64 characters) |
+| `run_id`, `skill`, `skill_version`, `mode` | review-run (`skill_version` is the bundled plugin's `plugin.json` version for a bundled skill (`review-run:review-pr`, `review-run:review-security` or `review-run:review-deep`) (the release stamps it with the package version), read when the run is finalized, not recorded at launch, so a run finalized by `show`, `wait` or `reconcile` after an upgrade records the version then installed; `null` for a skill of another plugin and when `plugin.json` is missing, unreadable or invalid; at most 64 characters) |
 | `skill_checked` | review-run: `true` when the skill check ran (headless), `false` when it did not (interactive, also a headless run answered interactively) |
 | `session` | review-run: `{sandbox: required\|preferred\|off, profile: bundled\|variant\|custom, profile_sha256, tools_checked, tools_unexpected}` from `settings.json`, `permission-profile.json` and finalize step 5 (`tools_unexpected` is a count, 0 when the tools were not checked) |
 | `verdict` | the session's `approve`, `comment` or `request_changes`; stored as given, never used by review-run to act |
@@ -603,8 +603,11 @@ The bundled plugin `review-run` ships these skills. They share the header (`plug
 |---|---|---|
 | `review-run:review-pr` (default) | a general review: wrong behavior, missing error handling, security, data loss, broken tests, API breaks | few findings the reviewer is sure of; style only as nits when `nits` is on |
 | `review-run:review-security` (opt-in) | a focused security pass | only security defects the diff introduces or exposes (injection, authorization, secrets, unsafe deserialization, path handling, requests to an input-controlled address, weak crypto or disabled checks, dependency, install and workflow permission changes); each finding names the untrusted input, its dangerous use and the missing check; other defects are out of scope and at most one summary sentence |
+| `review-run:review-deep` (opt-in) | a slower, more thorough general review | one agent in four passes over the same input, each with its own focus (correctness; security; tests and contracts), then a consolidation pass that keeps one finding per root cause and drops what the diff does not show; the output schema and every rule of the header are unchanged |
 
 `review-security` is narrower on purpose: on a PR whose defect is not a security defect it reports nothing, and a review with no finding says what was checked and is not a statement that the code is secure. `meta.review_run.skill_version` is the bundled plugin's version for both, so it does not tell them apart; the run's `skill` does. Measured differences are in [evals.md](evals.md#bundled-skills-compared-issue-52).
+
+`review-deep` is a multi-pass skill, not a multi-agent one: the same single session reads the input again for each focus and consolidates, with no tool, permission, key or profile change (the `subagents` key stays what it is, and the skill never mentions delegation). It costs more turns than the default and is not shown to find more; the numbers and the reasons a delegating skill is not shipped are in [design D-55](design.md) and [evals.md](evals.md#multi-pass-skill-compared-issue-53).
 
 ## Slot contract
 

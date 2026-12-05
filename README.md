@@ -12,7 +12,7 @@ L3 (workflow)
 
 ## What it does
 
-- Skill-wrapper: runs a review skill (default `review-run:review-pr`; `review-run:review-security` is a bundled, opt-in security-only skill) on a PR, headless by default, and blocks until the review is `done`, `escalated` or `failed`.
+- Skill-wrapper: runs a review skill (default `review-run:review-pr`; `review-run:review-security` is a bundled, opt-in security-only skill and `review-run:review-deep` a bundled, opt-in multi-pass one) on a PR, headless by default, and blocks until the review is `done`, `escalated` or `failed`.
 - Pre-fetches the PR through forgectl and pr-comment into a fenced prompt, a manifest and one patch file per changed file, so the session needs no git-host credentials and never has a checkout (kind `review`, sandbox required, no setting sources, cwd in the session directory).
 - Optionally (per repo, in your own config) runs a command on the PR's code first, in a no-network bubblewrap sandbox in a throwaway checkout, and passes its sanitized output to the session as untrusted text.
 - Validates the review the session reports: lossless normalization, then `pr-comment draft check`. Stores its own immutable copy as a pr-comment review draft whose `meta.review_run` carries the verdict, severity counts, model-reported risk, coverage (full or partial), PR facts and the code-run summary.

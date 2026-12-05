@@ -42,7 +42,7 @@ Implements [interface.md](interface.md) and [design.md](design.md). Issues are e
 | `signals` | 2 | the signal guard and the per-phase signal handling (`runner._interrupted`) |
 | `finalize` | 2 | artifact checks, normalization, meta derivation, teardown |
 | `hooks` | 2 | hook execution and payloads |
-| `plugin/` | 2 | bundled skills (`review-pr`, `review-security`) and permission profile |
+| `plugin/` | 2 | bundled skills (`review-pr`, `review-security`, `review-deep`) and permission profile |
 | `labels` | 3 | `label add` and `label remove`: one store transaction, the audit record (issue #50) |
 | `runs` | 3 | `resume`, `wait`, the refresh of `show`, `cancel`, `reconcile` (finalization by another process, expiry, the label recovery, outbox redelivery), `prune`, `cron` |
 | `coderun` | 4 | throwaway, sandboxed runner, output descriptor, removal (output through `sanitizer`) |
