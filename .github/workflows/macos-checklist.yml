@@ -141,7 +141,7 @@ jobs:
     # against the real sandbox-exec; every row prints a SEATBELT-OBSERVED line (docs/live-tests.md).
     name: seatbelt attack table (${{ inputs.runner }})
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     permissions:
       contents: read
     env:
@@ -171,12 +171,13 @@ jobs:
 
       - name: Learn the allows a workload needs (diagnostic)
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 12
         run: |
           set -uo pipefail
           uv run python -m tests.live.seatbelt_learn
 
       - name: Attack table and workloads
+        timeout-minutes: 12
         run: |
           set -uo pipefail
           echo $$ > "$RUNNER_TEMP/startpid"

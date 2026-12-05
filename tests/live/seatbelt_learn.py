@@ -11,6 +11,8 @@ harmless (a system path, a service every libc program uses). Nothing is written.
     python -m tests.live.seatbelt_learn
 """
 
+# ruff: noqa: E501
+
 from __future__ import annotations
 
 import os
@@ -73,6 +75,7 @@ def workloads(work: str) -> list[tuple[str, list[str], list[str]]]:
         ("python", [PY, "-I", "-c", py], [PY_ROOT]),
         ("git", ["/bin/sh", "-c", script], []),
         ("make+cc", ["/usr/bin/make"], []),
+        ("xcrun", ["/usr/bin/xcrun", "--verbose", "--find", "cc"], []),
     ]
 
 
@@ -94,7 +97,39 @@ def denials_since(start_pid: int) -> list[tuple[str, int, str, str]]:
     return out
 
 
+def trace_unsandboxed() -> None:
+    """The files an unsandboxed ``git --version``, ``make --version`` and ``cc --version`` touch
+    (``fs_usage``), so a denial the log does not show can still be found."""
+    for name, cmd in (
+        ("git", ["/usr/bin/git", "--version"]),
+        ("make", ["/usr/bin/make", "--version"]),
+        ("xcrun", ["/usr/bin/xcrun", "--verbose", "--find", "cc"]),
+    ):
+        tracer = subprocess.Popen(  # noqa: S603
+            ["/usr/bin/sudo", "-n", "/usr/bin/fs_usage", "-w", "-f", "pathname,filesys"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True,
+        )  # fmt: skip
+        time.sleep(2)
+        done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)  # noqa: S603
+        time.sleep(2)
+        os.killpg(tracer.pid, 15)
+        out = tracer.communicate(timeout=20)[0]
+        paths: dict[str, int] = {}
+        for line in out.splitlines():
+            if re.search(rf"\b{name}\.\d+", line) is None:
+                continue
+            for token in line.split():
+                if token.startswith("/") and len(token) > 1:
+                    paths[token] = paths.get(token, 0) + 1
+        print(
+            f"\n== UNSANDBOXED {name}: rc={done.returncode} out={done.stdout.strip()[:200]!r} err={done.stderr.strip()[-300:]!r}"
+        )
+        for path in sorted(paths):
+            print("  touched", path)
+
+
 def main() -> int:
+    trace_unsandboxed()
     scratch = os.path.realpath(
         tempfile.mkdtemp(prefix="seatbelt-learn-", dir=os.environ.get("RUNNER_TEMP"))
     )

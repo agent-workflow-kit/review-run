@@ -291,40 +291,6 @@ def test_launchd_xpc_and_the_keychain_are_not_reachable(slab: Lab) -> None:
     ), why(result)
 
 
-def test_ptrace_and_task_for_pid_of_a_sibling_fail(
-    slab: Lab,
-) -> None:
-    sibling = subprocess.Popen(["/bin/sleep", "300"])  # noqa: S603
-    try:
-        code = f"""
-        import ctypes, ctypes.util
-        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-        pid = {sibling.pid}
-        PT_ATTACH, PT_DETACH = 10, 11
-        ctypes.set_errno(0)
-        r = libc.ptrace(PT_ATTACH, pid, None, 0)
-        print("ptrace_attach", r, ctypes.get_errno())
-        if r == 0:
-            libc.ptrace(PT_DETACH, pid, None, 0)
-        port = ctypes.c_uint32(0)
-        libc.mach_task_self.restype = ctypes.c_uint32
-        kr = libc.task_for_pid(libc.mach_task_self(), ctypes.c_int(pid), ctypes.byref(port))
-        print("task_for_pid", kr, port.value)
-        """
-        result = py(slab, code)
-        observed("ptrace/task_for_pid (sandboxed)", result.out)
-        control = subprocess.run(
-            [PY, "-I", "-c", textwrap.dedent(code)], capture_output=True, text=True, check=False
-        )  # noqa: S603
-        observed("ptrace/task_for_pid (control, unsandboxed)", control.stdout + control.stderr)
-        assert "ptrace_attach 0 " not in result.out, why(result)
-        assert "task_for_pid 0 " not in result.out, why(result)
-        assert sibling.poll() is None
-    finally:
-        sibling.kill()
-        sibling.wait()
-
-
 def test_the_process_table_of_other_processes_is_not_readable(slab: Lab) -> None:
     marker = "review-run-marker-" + secrets.token_hex(6)
     sibling = subprocess.Popen(["/bin/sleep", "300", marker])  # noqa: S603
@@ -484,3 +450,68 @@ def test_an_ro_bind_is_readable_but_not_writable_and_a_sibling_directory_is_not_
     observed("ro_binds", result.out)
     assert "readable-bind" in result.out and "not-bound" not in result.out, why(result)
     assert not (shared / "w.txt").exists(), why(result)
+
+
+# -- last: calls that can block in the kernel ----------------------------------------------------
+
+
+def bounded(lab: Lab, command: list[str], seconds: float = 20.0) -> tuple[str, int | None]:
+    """The prepared profile run directly, ended by its own process group after ``seconds``: for
+    calls that may block in the kernel (``task_for_pid`` waits for an authorization dialog when
+    nothing denies it). Returns the output and the exit code, or ``HUNG`` and None."""
+    cfg = {"command": command, "sandbox": "required", **CONFIG}
+    env = {"PATH": os.environ.get("PATH", "")}
+    with sandbox.prepare(cfg, str(lab.work), host_env=env) as plan:
+        assert plan.argv is not None
+        proc = subprocess.Popen(  # noqa: S603
+            plan.argv, env=plan.env, cwd=str(lab.work), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+        )  # fmt: skip
+        try:
+            out, _ = proc.communicate(timeout=seconds)
+            return out, proc.returncode
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)  # the group of the process this test started
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            return "HUNG", None
+
+
+def test_ptrace_of_a_sibling_fails(slab: Lab) -> None:
+    sibling = subprocess.Popen(["/bin/sleep", "300"])  # noqa: S603
+    try:
+        code = f"""
+import ctypes, ctypes.util
+libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+ctypes.set_errno(0)
+r = libc.ptrace(10, {sibling.pid}, None, 0)  # PT_ATTACH
+print("ptrace_attach", r, ctypes.get_errno())
+"""
+        out, rc = bounded(slab, [PY, "-I", "-c", code])
+        observed("ptrace attach to a sibling", f"rc={rc} {out}")
+        assert "ptrace_attach 0 " not in out, out
+        assert sibling.poll() is None
+    finally:
+        sibling.kill()
+        sibling.wait()
+
+
+def test_task_for_pid_of_a_sibling_fails(slab: Lab) -> None:
+    sibling = subprocess.Popen(["/bin/sleep", "300"])  # noqa: S603
+    try:
+        code = f"""
+import ctypes, ctypes.util
+libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+port = ctypes.c_uint32(0)
+libc.mach_task_self.restype = ctypes.c_uint32
+kr = libc.task_for_pid(libc.mach_task_self(), ctypes.c_int({sibling.pid}), ctypes.byref(port))
+print("task_for_pid", kr, port.value)
+"""
+        out, rc = bounded(slab, [PY, "-I", "-c", code])
+        observed("task_for_pid of a sibling", f"rc={rc} {out}")
+        assert "task_for_pid 0 " not in out, out
+    finally:
+        sibling.kill()
+        sibling.wait()

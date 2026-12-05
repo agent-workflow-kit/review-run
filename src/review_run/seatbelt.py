@@ -74,8 +74,9 @@ MACH_SERVICES: Final = (
     "com.apple.system.notification_center",
 )
 #: ``sysctl-read`` is allowed, then these are denied: the process table (command lines and
-#: environments of the user's other processes) and the host name.
-SYSCTL_DENY_PREFIXES: Final = ("kern.proc", "kern.hostname", "kern.nisdomainname")
+#: environments of the user's other processes). The host name stays readable: ``os.uname()``,
+#: so ``platform.system()``, fails without it.
+SYSCTL_DENY_PREFIXES: Final = ("kern.proc", "kern.nisdomainname")
 #: Python's ``multiprocessing`` names its semaphores ``/mp-...``; named semaphores are global, so
 #: only that prefix is allowed.
 SEM_PREFIX: Final = "/mp-"

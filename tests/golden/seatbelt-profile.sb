@@ -29,5 +29,5 @@
 (allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))
 (allow ipc-posix-sem* (ipc-posix-name-prefix "/mp-"))
 (allow sysctl-read)
-(deny sysctl-read (sysctl-name-prefix "kern.proc") (sysctl-name-prefix "kern.hostname") (sysctl-name-prefix "kern.nisdomainname"))
+(deny sysctl-read (sysctl-name-prefix "kern.proc") (sysctl-name-prefix "kern.nisdomainname"))
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.bsd.dirhelper") (global-name "com.apple.logd") (global-name "com.apple.system.notification_center"))
