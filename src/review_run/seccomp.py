@@ -34,7 +34,9 @@ import os
 import struct
 from typing import Final
 
-__all__ = ["DENIED", "MAX_KNOWN_SYSCALL", "NUMBERS", "UnsupportedArch", "arch_of", "build", "open_fd"]
+__all__ = [
+    "DENIED", "MAX_KNOWN_SYSCALL", "NUMBERS", "UnsupportedArch", "arch_of", "build", "open_fd",
+]  # fmt: skip
 
 # EM_* | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE (linux/audit.h)
 AUDIT_ARCH: Final = {
@@ -114,7 +116,8 @@ DENIED: Final = (
 #: Syscall numbers of every name the filter mentions, per architecture, from the kernel headers.
 NUMBERS: Final = {
     "x86_64": {
-        "socket": 41, "socketpair": 53, "clone": 56, "ptrace": 101, "syslog": 103, "uselib": 134, "personality": 135,
+        "socket": 41, "socketpair": 53, "clone": 56, "ptrace": 101, "syslog": 103, "uselib": 134,
+        "personality": 135,
         "modify_ldt": 154, "pivot_root": 155, "_sysctl": 156, "chroot": 161, "acct": 163,
         "mount": 165, "umount2": 166, "swapon": 167, "swapoff": 168, "reboot": 169, "iopl": 172,
         "ioperm": 173, "create_module": 174, "init_module": 175, "delete_module": 176,
@@ -129,7 +132,8 @@ NUMBERS: Final = {
         "pidfd_getfd": 438, "process_madvise": 440, "mount_setattr": 442, "quotactl_fd": 443,
     },
     "aarch64": {
-        "lookup_dcookie": 18, "socket": 198, "socketpair": 199, "umount2": 39, "mount": 40, "pivot_root": 41, "nfsservctl": 42,
+        "lookup_dcookie": 18, "socket": 198, "socketpair": 199, "umount2": 39, "mount": 40,
+        "pivot_root": 41, "nfsservctl": 42,
         "chroot": 51, "quotactl": 60, "acct": 89, "personality": 92, "unshare": 97,
         "kexec_load": 104, "init_module": 105, "delete_module": 106, "syslog": 116,
         "ptrace": 117, "reboot": 142, "add_key": 217, "request_key": 218, "keyctl": 219,

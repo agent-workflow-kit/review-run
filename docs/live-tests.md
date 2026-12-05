@@ -161,6 +161,31 @@ Run 2026-12-03 on the same host as above (bubblewrap 0.13.1, Linux 5.15.0-179, x
 - Tools that do use a denied call and were not run: `strace`, `gdb`, `rr`, `valgrind`, `perf`. (LeakSanitizer's leak check is now covered: it fails under the filter, see the table.) A reviewer ran Node 24 `child_process`, `worker_threads` and an `http` listen under the filter without trouble; that run is not part of the suite.
 - The billed headless code-run case with the filter on.
 
+## Socket families and newer syscalls (issue #150, D-53)
+
+Run 2026-12-05 on the same host (bubblewrap 0.13.1, Linux 5.15.0-179, x86_64). `tests/live/test_seccomp.py` gained 10 tests (37 in all: 36 pass and 1 skips, the pytest-of-a-small-project test, as before). Method as for D-47: each call is made through the product, with the product's program in which `EPERM` (and for the newer numbers also `ENOSYS`) is replaced by `ERRNO(131)`, and without a filter.
+
+| Check | Result |
+|---|---|
+| `socket` with `AF_NETLINK` (protocols generic, netfilter, audit, crypto, sock_diag), `AF_PACKET`, `AF_KEY`, `AF_ALG`, `AF_VSOCK`, `AF_BLUETOOTH`, `AF_RDS`, `AF_TIPC`, `AF_X25`, `AF_PPPOX`, `AF_SMC`, `AF_QIPCRTR`, `AF_CAN`, `AF_UNSPEC`, a number past the defined ones and `0xffffffff` | `EPERM` through the product, 131 with the marked filter |
+| `socketpair` with `AF_INET`, `AF_NETLINK`, `AF_ALG` | `EPERM` through the product, 131 marked; without a filter the kernel answers `EOPNOTSUPP` (95) for `AF_INET` and `ESOCKTNOSUPPORT` (94) for the other two |
+| the same families without a filter | reachable: raw netlink (audit, generic), `AF_ALG`, `AF_VSOCK` and `AF_QIPCRTR` create a socket in the sandbox's own network namespace (`AF_RDS`, `AF_TIPC`, `AF_X25` and `AF_BLUETOOTH` answer `EAFNOSUPPORT` here for lack of a module, `AF_PACKET` and `AF_KEY` need capabilities), so the allow-list closes what the control shows open |
+| `socket` with `AF_UNIX` (stream, dgram, seqpacket), `AF_INET` (stream, dgram), `AF_INET6`, `AF_NETLINK` with `NETLINK_ROUTE`; `socketpair` with `AF_UNIX` | succeed; none answered by the filter (never 131 in the marked run) |
+| Python: `AF_ALG`, `AF_VSOCK`, `AF_PACKET`, netlink protocol 12 | `PermissionError`; `NETLINK_ROUTE` creates |
+| a network workload of build and test tools: `ThreadingTCPServer`, `http.server` with `urllib`, UDP, IPv6 loopback, a unix socket in the file system and an abstract one, `getaddrinfo` with `AI_ADDRCONFIG`, `if_nameindex`, `gethostname`, `asyncio` server and client, `multiprocessing` `Pool` and a `Listener` connection | all work |
+| `getifaddrs` of the C library | returns 0; with netlink denied altogether (an experiment, not a product path) `getifaddrs` and `if_nameindex` fail with `EPERM`, `getaddrinfo` still works, which is why `NETLINK_ROUTE` is kept |
+| an `RTM_NEWLINK` request on the allowed route socket | refused with `EPERM`: the socket cannot change the network without `CAP_NET_ADMIN` |
+| an abstract unix socket bound by the test process in the host's network namespace, connected to from the sandbox | `ECONNREFUSED` with the filter and without it (the network namespace hides it); the test process connects to its own listener, so the refusal is not a dead socket |
+| syscall numbers 449, 467 (`open_tree_attr`), 1000 and `0x3fffffff` | `ENOSYS` through the product; 131 with `ENOSYS` marked, so the filter answered (a 5.15 kernel answers `ENOSYS` itself, which is why the marked run is the evidence); number 448 (`process_mrelease`) is not answered by the filter |
+
+The whole real-bubblewrap suite (`make live-bwrap`) on the final tree: 101 passed, 3 skipped (the heavy 2.4 GB attack test, the core-pattern test, the pytest-of-a-small-project test), so no earlier live test assumed a socket family or number the filter now refuses.
+
+**Mutation checks.** Each fails the unit tests and the live suite: allowing every family; allowing every netlink protocol; moving the number ceiling from 448 to `0x7ffffff`; allowing every `socketpair`; dropping `AF_INET6`; dropping the route protocol (the network workload, `getifaddrs` and the allowed-families tests fail).
+
+**Compatibility finding, not caused by the filter.** `getaddrinfo("localhost")` fails with `EAI_AGAIN` in the sandbox, with the filter and without it (there is no `/etc/hosts` in the profile); loopback by address works. Left as it was.
+
+**Not verified.** A newer kernel and userland (nothing above 448 exists on 5.15, so no real newer call was seen denied), and aarch64: no aarch64 machine and no user-mode emulator (`qemu-aarch64` is not installed) were available, so the hardware check of #150 stays open.
+
 ## Round trip (issue #25)
 
 `tests/live/test_roundtrip.py` runs `review-run` as a child process against the real forgectl, pr-comment, agent-spawn, claude-session, wtctl and Claude Code, with `--model haiku`, on one throwaway pull request. It is billed (about $0.007 per review, about $0.03 for the whole file; the printed total adds the `total_cost_usd` of every private result file it could read, so it is a lower bound if some run left none) and never runs in CI or in `pytest` without `-m live`. `make live` runs it too whenever `REVIEW_RUN_LIVE_PR` is set (it is a `live` test); `make live-bwrap` runs only the bubblewrap files and never this one.

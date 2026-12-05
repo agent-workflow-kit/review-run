@@ -252,7 +252,10 @@ def test_the_golden_files_are_whole_valid_instruction_lists(arch: str) -> None:
     assert data and len(data) % 8 == 0
     ins = decode(data)
     for i, (code, jt, jf, _k) in enumerate(ins):
-        assert code in (0x20, 0x15, 0x25, 0x45, 0x06), (i, hex(code))  # LD|W|ABS, JEQ, JGT, JSET, RET
+        assert code in (0x20, 0x15, 0x25, 0x45, 0x06), (
+            i,
+            hex(code),
+        )  # LD|W|ABS, JEQ, JGT, JSET, RET
         if code in (0x15, 0x25, 0x45):
             assert i + 1 + jt < len(ins) and i + 1 + jf < len(ins), i
     assert ins[-1][0] == 0x06
@@ -473,7 +476,11 @@ def test_socketpair_allows_unix_only(arch: str) -> None:
 def test_the_socket_blocks_do_not_touch_other_calls(arch: str) -> None:
     program = seccomp.build(arch)
     others = {0, 1, 2, 3, 9, 10, 39, 42, 43, 44, 45, 202, 257}
-    own = {nums(arch)[n] for n in (*SOCKET_CALLS, *seccomp.DENIED, "clone", "unshare", "personality", "clone3") if n in nums(arch)}
+    own = {
+        nums(arch)[n]
+        for n in (*SOCKET_CALLS, *seccomp.DENIED, "clone", "unshare", "personality", "clone3")
+        if n in nums(arch)
+    }
     for nr in others - own:
         for args in ((0,), (AF_NETLINK, 3, 12), (38, 5, 0), (0x7FFFFFFF, 0, 0)):
             assert run_filter(program, nr, ARCH_FIELD[arch], args) == ALLOW, (nr, args)

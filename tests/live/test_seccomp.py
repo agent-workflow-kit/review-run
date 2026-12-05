@@ -440,6 +440,25 @@ def test_getifaddrs_of_the_c_library_works_for_the_route_protocol(lab: Lab) -> N
     assert result.out.split() == ["0", "0"], result.out
 
 
+NEWLINK = r"""
+import socket, struct
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+def attr(t, d):
+    n = 4 + len(d)
+    return struct.pack("HH", n, t) + d + b"\0" * (-n % 4)
+body = struct.pack("BxHiII", 0, 0, 0, 0, 0) + attr(3, b"rrx0\0") + attr(18, attr(1, b"dummy\0"))
+# RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK | NLM_F_EXCL | NLM_F_CREATE: a dummy link in the sandbox's own namespace
+s.send(struct.pack("IHHII", 16 + len(body), 16, 0x1 | 0x4 | 0x200 | 0x400, 1, 0) + body)
+print(struct.unpack_from("i", s.recv(4096), 16)[0])
+"""
+
+
+def test_the_allowed_route_socket_cannot_change_the_network_without_capabilities(lab: Lab) -> None:
+    path = script(lab, "newlink.py", NEWLINK)
+    result = lab.run([PY, path])
+    assert result.out.split() == ["-1"], result.out  # -EPERM from the kernel: no CAP_NET_ADMIN
+
+
 def test_abstract_unix_sockets_of_the_host_are_not_reachable_from_the_sandbox(lab: Lab) -> None:
     """``--unshare-net`` gives the sandbox its own abstract socket namespace: AF_UNIX stays
     allowed (D-53) because a listener of the host's network namespace cannot be reached."""
