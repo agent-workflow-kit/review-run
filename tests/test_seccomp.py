@@ -60,11 +60,19 @@ def run_filter(program: bytes, nr: int, arch: int, args: tuple[int, ...] = ()) -
             assert k % 4 == 0 and k + 4 <= 64
             acc = struct.unpack_from("<I", data, k)[0]
             pc += 1
+        elif cls == 0x04:  # BPF_ALU
+            assert code == 0x54, f"unexpected alu {code:#x}"  # ALU|AND|K
+            acc &= k
+            pc += 1
         elif cls == 0x05:  # BPF_JMP
             op = code & 0xF0
             assert code & 0x08 == 0, "only constants"
             if op == 0x10:
                 hit = acc == k
+            elif op == 0x20:  # JGT: unsigned
+                hit = acc > k
+            elif op == 0x30:  # JGE: unsigned
+                hit = acc >= k
             elif op == 0x40:
                 hit = bool(acc & k)
             else:
@@ -75,6 +83,16 @@ def run_filter(program: bytes, nr: int, arch: int, args: tuple[int, ...] = ()) -
             return k
         else:
             raise AssertionError(f"unexpected class {code:#x}")
+
+
+SOCKET_CALLS = ("socket", "socketpair")
+AF_UNIX, AF_INET, AF_INET6, AF_NETLINK = 1, 2, 10, 16
+#: Every other address family of ``linux/socket.h`` (0..45) plus values beyond it and the
+#: oddities a 32-bit ``int`` argument allows.
+FOREIGN_FAMILIES = (
+    [0, *range(3, 10), *range(11, 16), *range(17, 46)]
+    + [46, 64, 255, 256, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF]
+)  # fmt: skip
 
 
 def nums(arch: str) -> dict[str, int]:
@@ -119,8 +137,10 @@ def test_the_x32_abi_is_killed_on_x86_64_only() -> None:
     assert run_filter(program, 0x40000000 | 1, ARCH_FIELD["x86_64"]) == KILL_PROCESS
     assert run_filter(program, 0x40000000 | 425, ARCH_FIELD["x86_64"]) == KILL_PROCESS
     assert run_filter(program, 1, ARCH_FIELD["x86_64"]) == ALLOW
-    # aarch64 has no such ABI: the same bit is just an unknown number
-    assert run_filter(seccomp.build("aarch64"), 0x40000000 | 1, ARCH_FIELD["aarch64"]) == ALLOW
+    # aarch64 has no such ABI: the same bit is just a number beyond the known ones
+    assert run_filter(seccomp.build("aarch64"), 0x40000000 | 1, ARCH_FIELD["aarch64"]) == errno_ret(
+        ENOSYS
+    )
 
 
 @pytest.mark.parametrize("arch", ARCHES)
@@ -162,14 +182,11 @@ def test_clone3_is_enosys_so_runtimes_fall_back_to_clone(arch: str) -> None:
 def test_ordinary_calls_are_allowed(arch: str) -> None:
     program = seccomp.build(arch)
     denied = {nums(arch)[n] for n in (*seccomp.DENIED, "clone3") if n in nums(arch)}
-    special = {nums(arch)[n] for n in ("clone", "unshare", "personality")}
-    for nr in range(0, 500):
+    special = {nums(arch)[n] for n in ("clone", "unshare", "personality", *SOCKET_CALLS)}
+    for nr in range(0, seccomp.MAX_KNOWN_SYSCALL + 1):
         if nr in denied or nr in special:
             continue
         assert run_filter(program, nr, ARCH_FIELD[arch]) == ALLOW, nr
-    assert (
-        run_filter(program, 0x3FFFFFFF, ARCH_FIELD[arch]) == ALLOW
-    )  # unknown: the kernel says ENOSYS
 
 
 @pytest.mark.parametrize("arch", ARCHES)
@@ -239,8 +256,11 @@ def test_the_golden_files_are_whole_valid_instruction_lists(arch: str) -> None:
     assert data and len(data) % 8 == 0
     ins = decode(data)
     for i, (code, jt, jf, _k) in enumerate(ins):
-        assert code in (0x20, 0x15, 0x45, 0x06), (i, hex(code))  # LD|W|ABS, JEQ, JSET, RET
-        if code in (0x15, 0x45):
+        assert code in (0x20, 0x54, 0x15, 0x25, 0x45, 0x06), (
+            i,
+            hex(code),
+        )  # LD|W|ABS, ALU|AND|K, JEQ, JGT, JSET, RET
+        if code in (0x15, 0x25, 0x45):
             assert i + 1 + jt < len(ins) and i + 1 + jf < len(ins), i
     assert ins[-1][0] == 0x06
 
@@ -293,7 +313,7 @@ def test_the_numbers_are_the_headers_numbers(arch: str, header: str) -> None:
     for name, nr in nums(arch).items():
         assert found.get(name) == nr, (arch, name)
     # a name the header knows must not be missing from a table that is meant to cover it
-    wanted = {*seccomp.DENIED, "clone", "clone3", "unshare", "personality"}
+    wanted = {*seccomp.DENIED, "clone", "clone3", "unshare", "personality", *SOCKET_CALLS}
     missing = {n for n in wanted if n in found} - set(nums(arch))
     assert not missing, (arch, sorted(missing))
 
@@ -357,3 +377,209 @@ def test_the_descriptor_holds_the_program_and_is_for_bwrap_to_read_to_the_end() 
 def test_the_program_fits_one_atomic_pipe_write() -> None:
     for arch in ARCHES:
         assert len(seccomp.build(arch)) <= 4096  # PIPE_BUF: the write cannot block
+
+
+# -- syscalls newer than the tables (D-53) -----------------------------------------------------------
+
+
+def _highest_header_number(path: str) -> int | None:
+    """The highest ``__NR_*`` value of a header, x32 (bit 30) numbers and the
+    ``__NR_syscalls`` count left out."""
+    found = _header_numbers(path)
+    if not found:
+        return None
+    return max(
+        (n for k, n in found.items() if k != "syscalls" and not n & 0x40000000), default=None
+    )
+
+
+def test_the_highest_header_number_ignores_the_syscalls_count_and_x32_numbers(tmp_path) -> None:
+    header = tmp_path / "unistd.h"
+    header.write_text(
+        "#define __NR_foo 5\n#define __NR_syscalls 449\n#define __NR_x32bar 1073741831\n"
+    )
+    assert _highest_header_number(str(header)) == 5
+
+
+def test_the_highest_known_number_is_the_highest_of_the_headers_the_tables_come_from() -> None:
+    # the tables' own highest entry is quotactl_fd (443); 448 (process_mrelease, Linux 5.15) is
+    # the highest number of the kernel headers they were made from
+    for arch in ARCHES:
+        assert max(nums(arch).values()) <= seccomp.MAX_KNOWN_SYSCALL
+    tops = [
+        top
+        for header in ("/usr/include/asm-generic/unistd.h", "/usr/include/asm/unistd_64.h")
+        if (top := _highest_header_number(header)) is not None
+    ]
+    if not tops:
+        pytest.skip("kernel syscall headers are not installed")
+    if max(tops) > seccomp.MAX_KNOWN_SYSCALL:
+        pytest.skip(f"newer headers (highest {max(tops)}): review the new calls by hand")
+    assert max(tops) == seccomp.MAX_KNOWN_SYSCALL
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_a_number_beyond_the_known_maximum_is_enosys(arch: str) -> None:
+    program = seccomp.build(arch)
+    top = seccomp.MAX_KNOWN_SYSCALL
+    assert run_filter(program, top + 1, ARCH_FIELD[arch]) == errno_ret(ENOSYS)
+    for nr in (top + 2, 467, 468, 470, 1000, 0x3FFFFFFF):
+        assert run_filter(program, nr, ARCH_FIELD[arch]) == errno_ret(ENOSYS), nr
+    # a negative number (-1: a tracer's "skip the call") is an unsigned 32-bit value above the
+    # maximum; on x86_64 it also has the x32 bit, which the filter already killed before
+    for nr in (-1, 0x7FFFFFFF, -0x80000000):
+        want = KILL_PROCESS if arch == "x86_64" and nr & 0x40000000 else errno_ret(ENOSYS)
+        assert run_filter(program, nr, ARCH_FIELD[arch]) == want, nr
+    # the maximum itself and its neighbours below stay what they were (process_mrelease, memfd_secret)
+    assert run_filter(program, top, ARCH_FIELD[arch]) == ALLOW
+    assert run_filter(program, top - 1, ARCH_FIELD[arch]) == ALLOW
+
+
+def test_the_foreign_abi_checks_still_come_before_the_number_ceiling() -> None:
+    program = seccomp.build("x86_64")
+    assert run_filter(program, 0x40000000 | 600, ARCH_FIELD["x86_64"]) == KILL_PROCESS
+    assert run_filter(program, 600, 0xC000003E ^ 1) == KILL_PROCESS
+    assert run_filter(program, 600, ARCH_FIELD["x86_64"]) == errno_ret(ENOSYS)
+
+
+# -- socket families (D-53) --------------------------------------------------------------------------
+
+
+SOCK_CLOEXEC, SOCK_NONBLOCK = 0x80000, 0x800
+SOCK_STREAM, SOCK_DGRAM, SOCK_RAW, SOCK_SEQPACKET, SOCK_DCCP = 1, 2, 3, 5, 6
+IPPROTO_TCP, IPPROTO_UDP, IPPROTO_SCTP, IPPROTO_UDPLITE, IPPROTO_MPTCP = 6, 17, 132, 136, 262
+FLAG_SETS = (0, SOCK_CLOEXEC, SOCK_NONBLOCK, SOCK_CLOEXEC | SOCK_NONBLOCK)
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_socket_allows_unix_whatever_the_rest(arch: str) -> None:
+    program = seccomp.build(arch)
+    nr = nums(arch)["socket"]
+    for args in ((AF_UNIX,), (AF_UNIX, 1, 0), (AF_UNIX, 2 | 0x80000 | 0x800, 0), (AF_UNIX, 3, 1)):
+        assert run_filter(program, nr, ARCH_FIELD[arch], args) == ALLOW, args
+    for type_ in (SOCK_STREAM, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_RAW, SOCK_DCCP, 4, 7, 10):
+        for flags in FLAG_SETS:
+            for protocol in (0, 1, 132, 0xFFFFFFFF):
+                args = (AF_UNIX, type_ | flags, protocol)
+                assert run_filter(program, nr, ARCH_FIELD[arch], args) == ALLOW, args
+    # the family is a 32-bit int: the upper half of the 64-bit register does not count
+    assert run_filter(program, nr, ARCH_FIELD[arch], (0xDEADBEEF << 32 | AF_UNIX,)) == ALLOW
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("family", [AF_INET, AF_INET6])
+def test_ip_sockets_allow_tcp_and_udp_only(arch: str, family: int) -> None:
+    program = seccomp.build(arch)
+    nr = nums(arch)["socket"]
+    allowed = {
+        SOCK_STREAM: (0, IPPROTO_TCP, IPPROTO_UDP),
+        SOCK_DGRAM: (0, IPPROTO_TCP, IPPROTO_UDP),
+    }
+    for type_ in range(0, 16):
+        for flags in FLAG_SETS:
+            for protocol in (0, 1, 6, 17, 33, 58, 132, 136, 262, 255, 256, 0xFFFFFFFF):
+                args = (family, type_ | flags, protocol)
+                want = ALLOW if protocol in allowed.get(type_, ()) else errno_ret(EPERM)
+                assert run_filter(program, nr, ARCH_FIELD[arch], args) == want, args
+    # named denials
+    for name, type_, protocol in (
+        ("raw", SOCK_RAW, 0), ("raw tcp", SOCK_RAW, IPPROTO_TCP), ("packet-like type 10", 10, 0),
+        ("seqpacket", SOCK_SEQPACKET, 0), ("seqpacket sctp", SOCK_SEQPACKET, IPPROTO_SCTP),
+        ("stream sctp", SOCK_STREAM, IPPROTO_SCTP), ("dgram udplite", SOCK_DGRAM, IPPROTO_UDPLITE),
+        ("dccp", SOCK_DCCP, 0), ("dccp 33", SOCK_DCCP, 33), ("stream mptcp", SOCK_STREAM, IPPROTO_MPTCP),
+        ("rdm", 4, 0), ("stream icmp", SOCK_DGRAM, 1), ("dgram icmp6", SOCK_DGRAM, 58),
+    ):  # fmt: skip
+        assert run_filter(program, nr, ARCH_FIELD[arch], (family, type_, protocol)) == errno_ret(
+            EPERM
+        ), name
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("family", [AF_INET, AF_INET6])
+def test_ip_socket_type_and_protocol_are_32_bit_ints(arch: str, family: int) -> None:
+    program = seccomp.build(arch)
+    nr = nums(arch)["socket"]
+    f = ARCH_FIELD[arch]
+    garbage = 0xDEADBEEF << 32
+    # bits in the high word of any argument do not change the verdict
+    assert run_filter(program, nr, f, (garbage | family, 1 | garbage, 6 | garbage)) == ALLOW
+    assert (
+        run_filter(program, nr, f, (family | 1 << 32, 2 | 0x80000 | 1 << 33, 17 | 1 << 40)) == ALLOW
+    )
+    assert run_filter(program, nr, f, (family, 3 | garbage, 0)) == errno_ret(EPERM)
+    assert run_filter(program, nr, f, (family, 5 | 1 << 32, 0)) == errno_ret(EPERM)
+    assert run_filter(program, nr, f, (family, 1 | garbage, 132 | garbage)) == errno_ret(EPERM)
+    # a type that only looks allowed in the high word is not allowed
+    assert run_filter(program, nr, f, (family, 1 << 32, 0)) == errno_ret(EPERM)
+    # the filter masks with the kernel's SOCK_TYPE_MASK (0xf); a stray flag bit is the kernel's
+    # EINVAL to give, not the filter's
+    assert run_filter(program, nr, f, (family, 0x10 | 1, 0)) == ALLOW
+    assert run_filter(program, nr, f, (family, 0, 0)) == errno_ret(EPERM)
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_socket_denies_every_other_family_with_eperm(arch: str) -> None:
+    program = seccomp.build(arch)
+    nr = nums(arch)["socket"]
+    for family in FOREIGN_FAMILIES:
+        for args in ((family,), (family, 1, 0), (family, 3, 0), (family, 5, 255)):
+            assert run_filter(program, nr, ARCH_FIELD[arch], args) == errno_ret(EPERM), (
+                family,
+                args,
+            )
+    # named, for the families the issue lists
+    for name, family in {"ALG": 38, "VSOCK": 40, "PACKET": 17, "KEY": 15, "BLUETOOTH": 31,
+                         "RDS": 21, "TIPC": 30, "X25": 9, "PPPOX": 24, "SMC": 43,
+                         "QIPCRTR": 42, "CAN": 29, "NFC": 39, "LLC": 26, "IUCV": 32}.items():  # fmt: skip
+        assert run_filter(program, nr, ARCH_FIELD[arch], (family, 2, 0)) == errno_ret(EPERM), name
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_netlink_is_allowed_for_the_route_protocol_only(arch: str) -> None:
+    program = seccomp.build(arch)
+    nr = nums(arch)["socket"]
+    for type_ in (3, 2, 3 | 0x80000):  # RAW, DGRAM, RAW|CLOEXEC
+        assert run_filter(program, nr, ARCH_FIELD[arch], (AF_NETLINK, type_, 0)) == ALLOW
+    # every other netlink protocol (netfilter 12, generic 16, audit 9, crypto 21, ...)
+    for protocol in (*range(1, 32), 32, 255, 0x80000000, 0xFFFFFFFF):
+        assert run_filter(program, nr, ARCH_FIELD[arch], (AF_NETLINK, 3, protocol)) == errno_ret(
+            EPERM
+        ), protocol
+    # the protocol is a 32-bit int: bits above it do not hide a non-route protocol or fake route
+    assert run_filter(program, nr, ARCH_FIELD[arch], (AF_NETLINK, 3, 1 << 32)) == ALLOW
+    assert run_filter(program, nr, ARCH_FIELD[arch], (AF_NETLINK, 3, 1 << 32 | 12)) == errno_ret(
+        EPERM
+    )
+    assert run_filter(program, nr, ARCH_FIELD[arch], (1 << 32 | AF_NETLINK, 3, 12)) == errno_ret(
+        EPERM
+    )
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_socketpair_allows_unix_only(arch: str) -> None:
+    program = seccomp.build(arch)
+    nr = nums(arch)["socketpair"]
+    for args in ((AF_UNIX, 1, 0), (AF_UNIX, 2 | 0x80000, 0), (AF_UNIX, 5, 0)):
+        assert run_filter(program, nr, ARCH_FIELD[arch], args) == ALLOW, args
+    for family in (*FOREIGN_FAMILIES, AF_INET, AF_INET6, AF_NETLINK):
+        assert run_filter(program, nr, ARCH_FIELD[arch], (family, 1, 0)) == errno_ret(EPERM), family
+    assert run_filter(program, nr, ARCH_FIELD[arch], (AF_NETLINK, 3, 0)) == errno_ret(EPERM)
+    # the family is a 32-bit int: junk in the high word does not change the verdict
+    assert run_filter(program, nr, ARCH_FIELD[arch], (1 << 32 | AF_UNIX, 1, 0)) == ALLOW
+    assert run_filter(program, nr, ARCH_FIELD[arch], (AF_UNIX << 32 | AF_INET, 1, 0)) == errno_ret(
+        EPERM
+    )
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_the_socket_blocks_do_not_touch_other_calls(arch: str) -> None:
+    program = seccomp.build(arch)
+    others = {0, 1, 2, 3, 9, 10, 39, 42, 43, 44, 45, 202, 257}
+    own = {
+        nums(arch)[n]
+        for n in (*SOCKET_CALLS, *seccomp.DENIED, "clone", "unshare", "personality", "clone3")
+        if n in nums(arch)
+    }
+    for nr in others - own:
+        for args in ((0,), (AF_NETLINK, 3, 12), (38, 5, 0), (0x7FFFFFFF, 0, 0)):
+            assert run_filter(program, nr, ARCH_FIELD[arch], args) == ALLOW, (nr, args)

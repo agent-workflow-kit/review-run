@@ -4,7 +4,7 @@ Suites: the real-bubblewrap suite (issue #36, below), the headless round trip ag
 
 ## Real bubblewrap
 
-The code run's sandbox is checked against a real `bwrap` by the suite in `tests/live` (issue #36). It is not part of `make verify` or CI: every test under `tests/live` carries the pytest marker `live`, and `addopts = -m 'not live'` leaves them out of a plain `pytest`. The bubblewrap files (`test_attacks.py`, `test_profile.py`, `test_output.py`) also carry `live_bwrap`; `make live-bwrap` runs only those 66 tests (`pytest -m live_bwrap`), never a billed or mutating file. Everything the bubblewrap files run is a harmless command inside the sandbox, on files under the test's own temporary directory (canaries are planted there and must never appear in any output; the user's real home and state are never read).
+The code run's sandbox is checked against a real `bwrap` by the suite in `tests/live` (issue #36). It is not part of `make verify` or CI: every test under `tests/live` carries the pytest marker `live`, and `addopts = -m 'not live'` leaves them out of a plain `pytest`. The bubblewrap files (`test_attacks.py`, `test_profile.py`, `test_output.py`) also carry `live_bwrap`; `make live-bwrap` runs only those 104 tests (`pytest -m live_bwrap`; `pytest --collect-only -q -m live_bwrap tests/live` lists them), never a billed or mutating file. Everything the bubblewrap files run is a harmless command inside the sandbox, on files under the test's own temporary directory (canaries are planted there and must never appear in any output; the user's real home and state are never read).
 
 ## Running
 
@@ -247,6 +247,32 @@ Later commits: the commits after `fad2131` (the commit of the final run) are doc
 - The Xcode shims print an `xcrun_db` cache warning and an `xcodebuild` fs-event warning on stderr; their exit code is not affected. A user who minds can run the tools by their real path under `/Library/Developer/CommandLineTools` or the Xcode bundle.
 - `task_for_pid` is inconclusive (see the row); `ptrace` is denied here and allowed to an unsandboxed process, but which rule of the profile does it was not isolated.
 - Not run: anything on Intel, on another macOS or Xcode version, with the Command Line Tools alone, a fork bomb (there is no `RLIMIT_NPROC`; the per-user limit of macOS applies), a command that fills the disk through the throwaway (the workspace monitor is the same code as on Linux and is covered by its unit tests), a sandbox started inside another Seatbelt sandbox (a nested `sandbox-exec` call exits 71, observed in the `sandbox-exec -p` row; that review-run's probe then fails and `preferred` lowers is expected, not observed). The test file now holds 27 tests (23 at run 47463851489): the four added ones are the pending rows above.
+
+## Socket families and newer syscalls (issue #150, D-53)
+
+Run 2026-12-05 on the same host (bubblewrap 0.13.1, Linux 5.15.0-179, x86_64). `tests/live/test_seccomp.py` gained 10 tests (37 in all: 36 pass and 1 skips, the pytest-of-a-small-project test, as before); a follow-up on the same day (the IP type and protocol rule, below) added cases to existing tests, not new tests. Method as for D-47: each call is made through the product, with the product's program in which `EPERM` (and for the newer numbers also `ENOSYS`) is replaced by `ERRNO(131)`, and without a filter.
+
+| Check | Result |
+|---|---|
+| `socket` with `AF_NETLINK` (protocols generic, netfilter, audit, crypto, sock_diag), `AF_PACKET`, `AF_KEY`, `AF_ALG`, `AF_VSOCK`, `AF_BLUETOOTH`, `AF_RDS`, `AF_TIPC`, `AF_X25`, `AF_PPPOX`, `AF_SMC`, `AF_QIPCRTR`, `AF_CAN`, `AF_UNSPEC`, a number past the defined ones and `0xffffffff` | `EPERM` through the product, 131 with the marked filter |
+| `socketpair` with `AF_INET`, `AF_NETLINK`, `AF_ALG` | `EPERM` through the product, 131 marked; without a filter the kernel answers `EOPNOTSUPP` (95) for `AF_INET` and `ESOCKTNOSUPPORT` (94) for the other two |
+| the same families without a filter | reachable: raw netlink (audit, generic), `AF_ALG`, `AF_VSOCK` and `AF_QIPCRTR` create a socket in the sandbox's own network namespace (`AF_RDS`, `AF_TIPC`, `AF_X25` and `AF_BLUETOOTH` answer `EAFNOSUPPORT` here for lack of a module, `AF_PACKET` and `AF_KEY` need capabilities), so the allow-list closes what the control shows open |
+| `socket` with `AF_UNIX` (stream, dgram, seqpacket), `AF_INET` stream and dgram with protocol 0, 6 and 17 (also with `SOCK_CLOEXEC\|SOCK_NONBLOCK`), `AF_NETLINK` with `NETLINK_ROUTE`; `socketpair` with `AF_UNIX` | succeed; none answered by the filter (never 131 in the marked run); `AF_INET6` stream and dgram with protocol 0, 6 and 17 are never answered `EPERM` or 131 (the kernel may say `EAFNOSUPPORT` on a host without IPv6) |
+| `socket` with `AF_INET` or `AF_INET6`: stream with protocol 132 (SCTP) or 262 (MPTCP, `AF_INET` only), seqpacket with protocol 0 or 132, dgram with protocol 136 (UDP-Lite), type 6 (DCCP), raw with protocol 0 (and 6, `AF_INET`) | `EPERM` through the product, 131 with the marked filter (issue #150, the IP type and protocol rule); the same calls without a filter are the kernel's |
+| Python: `AF_ALG`, `AF_VSOCK`, `AF_PACKET`, netlink protocol 12 | `PermissionError`; `NETLINK_ROUTE` creates |
+| a network workload of build and test tools: `ThreadingTCPServer`, `http.server` with `urllib`, UDP, IPv6 loopback, a unix socket in the file system and an abstract one, `getaddrinfo` with `AI_ADDRCONFIG`, `if_nameindex`, `gethostname`, `asyncio` server and client, `multiprocessing` `Pool` and a `Listener` connection | all work |
+| `getifaddrs` of the C library | returns 0; with netlink denied altogether (an experiment, not a product path) `getifaddrs` and `if_nameindex` fail with `EPERM`, `getaddrinfo` still works, which is why `NETLINK_ROUTE` is kept |
+| an `RTM_NEWLINK` request on the allowed route socket | refused with `EPERM`: the socket cannot change the network without `CAP_NET_ADMIN` |
+| an abstract unix socket bound by the test process in the host's network namespace, connected to from the sandbox | `ECONNREFUSED` with the filter and without it (the network namespace hides it); the test process connects to its own listener, so the refusal is not a dead socket |
+| syscall numbers 449, 467 (`open_tree_attr`), 1000 and `0x3fffffff` | `ENOSYS` through the product; 131 with `ENOSYS` marked, so the filter answered (a 5.15 kernel answers `ENOSYS` itself, which is why the marked run is the evidence); number 448 (`process_mrelease`) is not answered by the filter |
+
+The whole real-bubblewrap suite (`make live-bwrap`) on the final tree (104 tests selected): 101 passed, 3 skipped (the heavy 2.4 GB attack test, the core-pattern test, the pytest-of-a-small-project test), so no earlier live test assumed a socket family, type, protocol or number the filter now refuses.
+
+**Mutation checks.** Run by hand during the first #150 work and not reproducible from the tree (no script or test drives them); the results as then observed: each failed the unit tests and the live suite: allowing every family; allowing every netlink protocol; moving the number ceiling from 448 (the highest number of the headers the tables were made from; the tables' own highest entry is 443) to `0x7ffffff`; allowing every `socketpair`; dropping `AF_INET6`; dropping the route protocol (the network workload, `getifaddrs` and the allowed-families tests fail).
+
+**Compatibility finding, not caused by the filter.** `getaddrinfo("localhost")` fails with `EAI_AGAIN` in the sandbox, with the filter and without it (observed with a control run; there is no `/etc/hosts` in the profile); loopback by address works. Left as it was, tracked in #166.
+
+**Not verified.** A newer kernel and userland (nothing above 448 exists on 5.15, so no real newer call was seen denied), and aarch64: no aarch64 machine and no user-mode emulator (`qemu-aarch64` is not installed) were available, so the hardware check of #150 stays open.
 
 ## Round trip (issue #25)
 
