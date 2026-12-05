@@ -461,13 +461,25 @@ def test_ro_binds_of_the_macos_library_are_refused(sub: str) -> None:
         "/Users/Shared",
         "/Users/someone-else/projects",
         "/private/var/folders",
-        "/private/var/folders/zz/abc/T",
         "/private/var",
         "/private",
     ],
 )
 def test_ro_binds_of_other_macos_homes_and_per_user_temp_roots_are_refused(path: str) -> None:
-    assert config_semantic.ro_bind_refusal(path, path) is not None
+    assert config_semantic.ro_bind_refusal(path, path, {"HOME": "/Users/me"}) is not None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/Users/me/hostedtoolcache/Python/3.12.1/x64",
+        "/private/var/folders/xx/yyy/T/work",
+    ],
+)
+def test_ro_binds_below_the_own_macos_home_or_inside_the_per_user_temp_root_are_allowed(
+    path: str,
+) -> None:
+    assert config_semantic.ro_bind_refusal(path, path, {"HOME": "/Users/me"}) is None
 
 
 def test_a_toolchain_directory_is_still_allowed() -> None:

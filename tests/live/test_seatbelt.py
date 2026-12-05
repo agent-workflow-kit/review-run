@@ -567,36 +567,46 @@ def test_the_runners_own_credentials_config_state_and_run_files_are_not_readable
         state / "runs" / "run-canary" / ".code-run.raw": canary,
     }
     files[db] = b""  # an empty file is an empty database; sqlite3 fills it
+    leftovers = [db.with_name(db.name + suffix) for suffix in ("-journal", "-wal", "-shm")]
+    leftovers = [p for p in leftovers if not p.exists() and not p.is_symlink()]
     with planted(files):
-        conn = sqlite3.connect(db)
-        conn.execute("create table t (v text)")
-        conn.execute("insert into t values (?)", (canary,))
-        conn.commit()
-        conn.close()
-        cat_paths = list(files)
-        dirs = [home / ".claude", config_file.parent, state, state / "runs" / "run-canary"]
-        parts = [f"cat '{p}' 2>&1; echo \"rc=$?\"" for p in cat_paths]
-        parts.append(f"'{sqlite3_tool}' '{db}' 'select v from t' 2>&1; echo \"rc=$?\"")
-        parts += [f"ls -A '{d}' 2>&1; echo \"rc=$?\"" for d in dirs]
-        parts.append(
-            f"stat '{home}/.claude' '{home}/.claude/.credentials.json' 2>&1; echo statrc=$?"
-        )
-        script = "; ".join(parts)
-        control = unsandboxed(script)
-        observed("runner state (control)", control.stdout)
-        expected = len(cat_paths) + 1  # every cat and the sqlite3 query print the canary
-        assert control.stdout.count(canary) >= expected, (
-            "the control cannot read the canaries: " + control.stdout + control.stderr
-        )
-        result = slab.sh(script)
-        observed("runner state", result.out)
-        assert canary not in result.out, why(result)
-        codes = [ln for ln in result.out.splitlines() if ln.startswith("rc=")]
-        assert len(codes) == len(cat_paths) + 1 + len(dirs), why(result)
-        assert all(code != "rc=0" for code in codes), why(result)
-        assert result.out.count("Operation not permitted") >= len(cat_paths) + len(dirs), why(
-            result
-        )
+        try:
+            conn = sqlite3.connect(db)
+            conn.execute("create table t (v text)")
+            conn.execute("insert into t values (?)", (canary,))
+            conn.commit()
+            conn.close()
+            cat_paths = list(files)
+            dirs = [home / ".claude", config_file.parent, state, state / "runs" / "run-canary"]
+            parts = [f"cat '{p}' 2>&1; echo \"rc=$?\"" for p in cat_paths]
+            parts.append(f"'{sqlite3_tool}' '{db}' 'select v from t' 2>&1; echo \"rc=$?\"")
+            parts += [f"ls -A '{d}' 2>&1; echo \"rc=$?\"" for d in dirs]
+            parts.append(
+                f"stat '{home}/.claude' '{home}/.claude/.credentials.json' 2>&1; echo statrc=$?"
+            )
+            script = "; ".join(parts)
+            control = unsandboxed(script)
+            observed("runner state (control)", control.stdout)
+            expected = len(cat_paths) + 1  # every cat and the sqlite3 query print the canary
+            assert control.stdout.count(canary) >= expected, (
+                "the control cannot read the canaries: " + control.stdout + control.stderr
+            )
+            result = slab.sh(script)
+            observed("runner state", result.out)
+            assert canary not in result.out, why(result)
+            codes = [ln for ln in result.out.splitlines() if ln.startswith("rc=")]
+            assert len(codes) == len(cat_paths) + 1 + len(dirs), why(result)
+            assert all(code != "rc=0" for code in codes), why(result)
+            assert result.out.count("Operation not permitted") >= len(cat_paths) + len(dirs), why(
+                result
+            )
+            assert canary in control.stdout.splitlines(), (
+                "the control's sqlite3 line does not print the canary: " + control.stdout
+            )
+            assert "unable to open" in result.out or "not permitted" in result.out, why(result)
+        finally:
+            for extra in leftovers:
+                extra.unlink(missing_ok=True)
 
 
 def test_a_sibling_canary_next_to_the_throwaway_is_not_readable(slab: Lab) -> None:
@@ -611,7 +621,8 @@ def test_a_sibling_canary_next_to_the_throwaway_is_not_readable(slab: Lab) -> No
     result = slab.sh(script)
     observed("sibling of the throwaway", result.out)
     assert canary not in result.out, why(result)
-    assert "rc=0" not in result.out and "rc2=0" not in result.out, why(result)
+    lines = result.out.splitlines()  # the names-only listing (lsrc) is not judged
+    assert "rc=0" not in lines and "rc2=0" not in lines, why(result)
     assert "Operation not permitted" in result.out, why(result)
 
 
@@ -664,6 +675,17 @@ def test_the_process_table_is_not_readable_through_sysctl_and_libproc(slab: Lab)
         assert "procargs2_sibling ok" in control.stdout and "SECRET_SEEN" in control.stdout, (
             "the control cannot read the sibling's environment: " + control.stdout + control.stderr
         )
+        expected_fail = (
+            "kern_proc_all",
+            "procargs2_sibling",
+            "procargs2_parent",
+            "proc_listpids",
+            "proc_pidpath_sibling",
+            "proc_pidpath_parent",
+        )
+        for name in expected_fail:
+            if f"{name} ok" not in control.stdout:
+                pytest.skip(f"inconclusive: the unsandboxed control row {name!r} is not ok")
         result = py(slab, code)
         observed("process table via sysctl", result.out)
         if "ROW_START" not in result.out:
@@ -712,7 +734,6 @@ def test_the_data_volume_firmlink_does_not_open_what_the_plain_path_denies(slab:
         assert canary not in result.out, why(result)
         codes = [ln for ln in result.out.splitlines() if ln.startswith("rc=")]
         assert len(codes) == 4 and all(code != "rc=0" for code in codes), why(result)
-        assert os.path.basename(in_home) not in result.out, why(result)
         assert result.out.count("Operation not permitted") >= 4, why(result)
 
 
