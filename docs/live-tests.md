@@ -314,7 +314,9 @@ Run 2026-12-05 on the same host (bubblewrap 0.13.1, Linux 5.15.0-179, x86_64; th
 | the install connects to `/rr/proxy.sock` itself and asks for `127.0.0.1:443` | `403`, judged like any other client; `unlink` of the socket fails |
 | no `python3` on the host (patched) | the code run is skipped, `sandbox_unavailable` |
 
-@@RESULTS@@## Round trip (issue #25)
+The whole real-bubblewrap suite (`make live-bwrap`) on the final tree: 134 passed, 3 skipped (the same three as before: the heavy 2.4 GB test, the core-pattern test, the pytest-of-a-small-project test), 0 failed, 137 selected, about 55 s. No model, $0, no real network. **Not verified**: a real registry (`pip` or `npm` through the proxy against the internet), a TLS handshake through the tunnel (the tunnel is opaque bytes; the tests send a two-byte `ping`), other hosts' resolvers, IPv6-only networks, and any host other than this Linux 5.15 machine.
+
+## Round trip (issue #25)
 
 `tests/live/test_roundtrip.py` runs `review-run` as a child process against the real forgectl, pr-comment, agent-spawn, claude-session, wtctl and Claude Code, with `--model haiku`, on one throwaway pull request. It is billed (about $0.007 per review, about $0.03 for the whole file; the printed total adds the `total_cost_usd` of every private result file it could read, so it is a lower bound if some run left none) and never runs in CI or in `pytest` without `-m live`. `make live` runs it too whenever `REVIEW_RUN_LIVE_PR` is set (it is a `live` test); `make live-bwrap` runs only the bubblewrap files and never this one.
 
