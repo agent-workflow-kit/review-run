@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from review_run import codeexec, sandbox
+from review_run import codeexec, sandbox, seatbelt
 from review_run.config import default_config_path
 from review_run.store import default_state_root
 from tests.live.harness import Lab, Result
@@ -700,6 +700,129 @@ def test_the_process_table_is_not_readable_through_sysctl_and_libproc(slab: Lab)
             "proc_pidpath_parent fail",
         ):
             assert row in result.out, f"{row!r} not in output: " + why(result)
+    finally:
+        sibling.kill()
+        sibling.wait()
+
+
+#: The rows of ``PROC_TABLE``, in print order.
+VARIANT_ROWS = (
+    "kern_proc_all",
+    "procargs2_sibling",
+    "procargs2_parent",
+    "proc_listpids",
+    "proc_pidpath_sibling",
+    "proc_pidpath_parent",
+)
+_PROCESS_INFO_OPS = (
+    "process-info-listpids",
+    "process-info-pidinfo",
+    "process-info-pidfdinfo",
+    "process-info-pidfileportinfo",
+    "process-info-rusage",
+    "process-info-codesignature",
+    "process-info-dirtycontrol",
+    "process-info-setcontrol",
+)
+_MINIMAL_SYSCTL = (
+    "(allow sysctl-read\n"
+    + "\n".join(
+        f'    (sysctl-name-prefix "{p}")'
+        for p in (
+            "hw.",
+            "kern.osrelease",
+            "kern.ostype",
+            "kern.osversion",
+            "kern.osproductversion",
+            "kern.version",
+            "kern.hostname",
+            "kern.boottime",
+            "kern.argmax",
+            "kern.maxfilesperproc",
+            "kern.secure_kernel",
+            "kern.usrstack",
+            "vm.",
+            "sysctl.",
+            "machdep.cpu.",
+            "user.",
+        )
+    )
+    + ")"
+)
+
+
+def profile_variants(base: str) -> dict[str, str]:
+    """The product profile ``base`` and what each candidate changes: V0 is the profile without the
+    two candidate denies (the state of run 47475773925), V1..V6 add to it."""
+    v0 = base.replace(
+        f"{seatbelt.PROCESS_INFO_COMMENT}\n{seatbelt.PROCESS_INFO_DENY}\n", ""
+    ).replace(' (sysctl-name-prefix "kern.procargs")', "")
+    deny_info = seatbelt.PROCESS_INFO_DENY
+    deny_args = '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))'
+    v1 = f"{v0}{deny_info}\n"
+    v2 = f"{v0}{deny_args}\n"
+    v3 = f"{v0}{deny_args}\n{deny_info}\n"
+    v4 = v3.replace("(allow sysctl-read)\n", _MINIMAL_SYSCTL + "\n")
+    per_op = "".join(f"(deny {op} (target others))\n" for op in _PROCESS_INFO_OPS)
+    v5 = f"{v0}{deny_args}\n{per_op}"
+    v6 = f"{v0}{deny_args}\n(deny process-info*)\n"
+    return {"V0": v0, "V1": v1, "V2": v2, "V3": v3, "V4": v4, "V5": v5, "V6": v6}
+
+
+def test_process_table_profile_variants(slab: Lab, tmp_path: Path) -> None:
+    """Diagnostic, never a verdict on a variant: runs the process-table probe directly under
+    ``sandbox-exec`` with each candidate profile and prints one ``SEATBELT-VARIANTS`` row per
+    variant (a profile the kernel rejects is a row, not a failure)."""
+    secret = "SECRET_" + secrets.token_hex(8)
+    sibling = subprocess.Popen(  # noqa: S603
+        [PY, "-I", "-c", "import time; time.sleep(300)"], env={"PATH": "/usr/bin:/bin", secret: "v"}
+    )
+    try:
+        code = PROC_TABLE % {"secret": secret, "sibling": sibling.pid}
+        control = subprocess.run(  # noqa: S603
+            [PY, "-I", "-c", code], capture_output=True, text=True, timeout=30, check=False
+        )
+        for name in VARIANT_ROWS:
+            if f"{name} ok" not in control.stdout:
+                pytest.skip(f"inconclusive: the unsandboxed control row {name!r} is not ok")
+        work = tmp_path / "variant-work"
+        work.mkdir()
+        workdir = os.path.realpath(work)
+        params = seatbelt.build_params(workdir, [PY_ROOT])
+        base = seatbelt.build_profile(1, len(seatbelt.parent_dirs(workdir, [PY_ROOT])), False)
+        rows = 0
+        for variant, profile in profile_variants(base).items():
+            argv = [seatbelt.SANDBOX_EXEC]
+            for key, value in params:
+                argv += ["-D", f"{key}={value}"]
+            argv += ["-p", profile, PY, "-I", "-c", code]
+            try:
+                done = subprocess.run(  # noqa: S603
+                    argv,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=60,
+                    check=False,
+                    env={"PATH": seatbelt.SANDBOX_PATH, "LANG": "C"},
+                )
+                out, err, rc = done.stdout, done.stderr, done.returncode
+            except subprocess.TimeoutExpired:
+                out, err, rc = "", "timeout", -1
+            if "ROW_START" not in out:
+                cells = f"profile rejected or did not run: rc={rc} err={err.strip()[:150]!r}"
+            else:
+                seen = {
+                    ln.split()[0]: ln.split()[1]
+                    for ln in out.splitlines()
+                    if ln.split() and ln.split()[0] in VARIANT_ROWS and len(ln.split()) > 1
+                }
+                cells = " ".join(f"{n}={seen.get(n, '?')}" for n in VARIANT_ROWS)
+                if secret in out:
+                    cells += " SECRET_LEAKED"
+            print(f"SEATBELT-VARIANTS | {variant} | {cells}")
+            rows += 1
+        assert rows == 7
     finally:
         sibling.kill()
         sibling.wait()

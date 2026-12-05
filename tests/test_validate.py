@@ -47,6 +47,9 @@ def cli(world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFix
         return Probe("ok", "/usr/bin/bwrap", "0.10.0")
 
     monkeypatch.setattr(sandbox, "probe", fake_probe)
+    # the platform seam: these tests describe Linux (bwrap) on any host; the macOS tests below
+    # set their own seam after this fixture ran
+    monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "linux"}))
 
     def call(*argv: str, config: str | None = None) -> Result:
         path = world.tmp / "config.yaml"

@@ -44,7 +44,7 @@ def test_the_profile_starts_default_deny_and_never_allows_the_network_or_a_defau
         text = seatbelt.build_profile(*args)
         assert text.startswith("(version 1)\n(deny default)\n")
         assert "(allow default)" not in text
-        for word in ("network", "iokit", "process-info", "task-", "ptrace", "user-preference"):
+        for word in ("network", "iokit", "task-", "ptrace", "user-preference"):
             assert word not in re.sub(r";;.*", "", text), word
         assert "(allow sysctl-read)" in text and "kern.proc" in text
         assert "(allow signal (target same-sandbox))" in text
@@ -54,6 +54,20 @@ def test_the_profile_starts_default_deny_and_never_allows_the_network_or_a_defau
             '(allow file-write* (subpath (param "WORKDIR")))',
             '(allow file-write-data (literal "/dev/null") (literal "/dev/dtracehelper"))',
         ]
+
+
+def test_process_info_of_other_processes_and_procargs_are_denied_after_every_allow() -> None:
+    lines = seatbelt.build_profile(1, 2, True).splitlines()
+    rules = [ln for ln in lines if ln.startswith("(")]
+    # process-info is never allowed, only denied, and only for other processes
+    assert [ln for ln in rules if "process-info" in ln] == ["(deny process-info* (target others))"]
+    sysctl_deny = next(ln for ln in rules if ln.startswith("(deny sysctl-read"))
+    for prefix in ("kern.proc", "kern.procargs", "kern.nisdomainname"):
+        assert f'(sysctl-name-prefix "{prefix}")' in sysctl_deny
+    # a later rule wins in SBPL: both denies come after the broad sysctl allow and every other allow
+    last_allow = max(i for i, ln in enumerate(rules) if ln.startswith("(allow"))
+    assert rules.index("(deny process-info* (target others))") > last_allow
+    assert rules.index(sysctl_deny) > rules.index("(allow sysctl-read)")
 
 
 @pytest.mark.parametrize("home_part", ["/Users", "/Library/Keychains", "~", ".ssh", ".aws"])

@@ -8,9 +8,9 @@ The profile is ``(deny default)`` followed by explicit allows:
 
 * No network operation is allowed at all (no ``network*``, so no TCP, no UDP, no local-socket
   connect), no ``mach-lookup`` beyond the few services a libc ``getpwuid`` and logging need, no
-  ``process-info*``, no ``iokit-open``, no ``task_for_pid``-like operation, no ``user-preference-*``
-  and no ``file-read*`` outside the paths below, which makes the user's home, keychains and
-  ``~/Library`` unreadable without naming them.
+  ``process-info*`` about other processes, no ``iokit-open``, no ``task_for_pid``-like operation,
+  no ``user-preference-*`` and no ``file-read*`` outside the paths below, which makes the user's
+  home, keychains and ``~/Library`` unreadable without naming them.
 * Read, map and execute: fixed system directories (``SYSTEM_READ``), the toolchain directory
   ``xcode-select`` points at, every ``ro_binds`` entry and the throwaway. Write: the throwaway only
   (and the ``/dev`` null devices). Metadata (``stat``) only of the parents of those paths, so path
@@ -77,7 +77,15 @@ MACH_SERVICES: Final = (
 #: ``sysctl-read`` is allowed, then these are denied: the process table (command lines and
 #: environments of the user's other processes). The host name stays readable: ``os.uname()``,
 #: so ``platform.system()``, fails without it.
-SYSCTL_DENY_PREFIXES: Final = ("kern.proc", "kern.nisdomainname")
+#: ``kern.procargs`` (``KERN_PROCARGS2``, the arguments and environment of a process) is named
+#: besides ``kern.proc`` because a hosted-runner run showed the broader prefix did not stop it.
+SYSCTL_DENY_PREFIXES: Final = ("kern.proc", "kern.procargs", "kern.nisdomainname")
+#: Last rule of the profile (a later rule wins): no process-info operation (``proc_listpids``,
+#: ``proc_pidpath``, ``proc_pidinfo``, rusage, ...) about another process. Nothing allows
+#: ``process-info*`` for the process itself: ``(deny default)`` already covers it, and no workload
+#: needed it (add ``(allow process-info* (target self))`` only on evidence).
+PROCESS_INFO_DENY: Final = "(deny process-info* (target others))"
+PROCESS_INFO_COMMENT: Final = ";; last: no process-info about other processes (later rules win)"
 #: Python's ``multiprocessing`` names its semaphores ``/mp-...``; named semaphores are global, so
 #: only that prefix is allowed.
 SEM_PREFIX: Final = "/mp-"
@@ -227,6 +235,8 @@ def build_profile(ro_count: int = 0, parent_count: int = 0, toolchain: bool = Fa
         "(allow sysctl-read)",
         f"(deny sysctl-read {sysctl})",
         "(allow mach-lookup " + " ".join(f'(global-name "{s}")' for s in MACH_SERVICES) + ")",
+        PROCESS_INFO_COMMENT,
+        PROCESS_INFO_DENY,
         "",
     ]
     return "\n".join(lines)
