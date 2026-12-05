@@ -20,6 +20,8 @@ import subprocess
 import sys
 import textwrap
 import time
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +51,7 @@ class Env:
         self.run_dir.mkdir(mode=0o700)
         self.started = 0
         self.logged: list[tuple[str, str]] = []
+        self.plans = ExitStack()  # keeps the descriptors of a ``sandboxed`` plan open for the test
 
     def plan_off(self, command: list[str], mode: str = "off") -> sandbox.SandboxPlan:
         env = sandbox.build_env({}, [])
@@ -80,8 +83,10 @@ class Env:
 
 
 @pytest.fixture
-def env(tmp_path: Path) -> Env:
-    return Env(tmp_path)
+def env(tmp_path: Path) -> Iterator[Env]:
+    e = Env(tmp_path)
+    with e.plans:
+        yield e
 
 
 def wait_for(path: Path, seconds: float = 10.0) -> str:
@@ -478,9 +483,24 @@ def sandboxed(
     host: dict[str, str] = {"PATH": str(fakebin.bin)}
     probe = sandbox.Probe("ok", path, "0.10.0")
     cfg = {"command": command, "sandbox": "required"}
-    # the plan is used after the ``with`` ends; the tests have no ``ro_binds``, so no descriptors
+    # the descriptors (the filter, the synthetic /etc files) stay open until the test ends
+    return env.plans.enter_context(
+        sandbox.prepare(cfg, str(env.work), probe_fn=lambda: probe, host_env=host)
+    )
+
+
+@contextmanager
+def open_sandboxed(
+    env: Env, fakebin: FakeBin, command: list[str], **scenario: Any
+) -> Iterator[sandbox.SandboxPlan]:
+    """``sandboxed`` with the plan's descriptors kept open for the ``with`` block."""
+    scenario.setdefault("execute", True)
+    path = fakebin.install_bwrap(**scenario)
+    host: dict[str, str] = {"PATH": str(fakebin.bin)}
+    probe = sandbox.Probe("ok", path, "0.10.0")
+    cfg = {"command": command, "sandbox": "required"}
     with sandbox.prepare(cfg, str(env.work), probe_fn=lambda: probe, host_env=host) as plan:
-        return plan
+        yield plan
 
 
 def test_a_sandboxed_run_wraps_the_command_and_reports_the_exit(env: Env, fakebin: FakeBin) -> None:
@@ -574,10 +594,12 @@ def test_a_signal_while_sandboxed_sends_sigterm_then_sigkill_after_the_grace(
         time.sleep(300)
         """,
     )
-    plan = sandboxed(env, fakebin, cmd, ignore_term=True)
     out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
-    assert plan.argv is not None
-    handle = gateway.start_command(plan.argv, env=plan.env, out_fd=out_fd, pass_fds=plan.pass_fds)
+    with open_sandboxed(env, fakebin, cmd, ignore_term=True) as plan:
+        assert plan.argv is not None
+        handle = gateway.start_command(
+            plan.argv, env=plan.env, out_fd=out_fd, pass_fds=plan.pass_fds
+        )
     pid = pid_of(pidfile)
 
     def interrupt(_: float) -> None:

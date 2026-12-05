@@ -1224,3 +1224,23 @@ def test_descriptors_are_closed_after_the_runner_even_when_it_raises(
     run = world.run(code_runner=runner)
     assert run.reason == "internal"
     assert holder[0] and all(_is_closed(fd) for fd in holder[0])
+
+
+@pytest.mark.parametrize("mode", ["preferred", "required"])
+def test_a_failure_making_the_synthetic_etc_files_skips_and_never_runs_the_command(
+    code_world: World, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from review_run import sandbox
+
+    world = code_world
+    with_sandbox(world, mode)
+
+    def broken() -> sandbox.OpenedBinds:
+        raise OSError(24, "too many open files")
+
+    monkeypatch.setattr(sandbox, "open_synthetic_etc", broken)
+    seen: list[RunContext] = []
+    run = world.run(code_runner=capture(seen))
+    assert seen == []
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "throwaway_failed"
+    assert "sandbox_lowered" not in run.warnings
