@@ -157,9 +157,82 @@ Run 2026-12-03 on the same host as above (bubblewrap 0.13.1, Linux 5.15.0-179, x
 
 - aarch64: the table comes from `asm-generic/unistd.h` and the program is unit-tested with a BPF interpreter (every denied number, the argument rules, foreign architectures), but no aarch64 kernel or `bwrap` was available; the hardware check is follow-up #150.
 - Any `bwrap` other than 0.13.1 (only 0.13.1 was exercised; nothing is asserted about the behavior of older versions), and any kernel other than 5.15 (a kernel before 4.14 does not know `SECCOMP_RET_KILL_PROCESS` and treats it as a thread kill; a kernel without `Seccomp_filters` in `/proc/self/status` is tolerated by the test).
-- WSL2, macOS (no code-run sandbox), Ubuntu 24.04 AppArmor.
+- WSL2, Ubuntu 24.04 AppArmor. (macOS: the Seatbelt sandbox has its own section below.)
 - Tools that do use a denied call and were not run: `strace`, `gdb`, `rr`, `valgrind`, `perf`. (LeakSanitizer's leak check is now covered: it fails under the filter, see the table.) A reviewer ran Node 24 `child_process`, `worker_threads` and an `http` listen under the filter without trouble; that run is not part of the suite.
 - The billed headless code-run case with the filter on.
+
+## macOS Seatbelt sandbox (issue #48, D-52)
+
+`tests/live/test_seatbelt.py` (pytest marker `live_seatbelt`, deselected like every live test) runs the product's real code path (`sandbox.prepare`, then `codeexec.run_in_throwaway`, the real gateway and the macOS supervisor) against the real `/usr/bin/sandbox-exec`, one test per row below. It skips off macOS and where the probe is not `ok`. It runs only on a GitHub-hosted runner, from the `seatbelt` job of the manually started `macos-checklist` workflow (`seatbelt_only: true` runs just that job; the default run also runs the model-free job), which uploads each row as a `SEATBELT-OBSERVED` line in the job log and summary, and prints the Seatbelt denials of the unified log (`sudo log show`) after the run. By hand on a Mac: `uv run pytest -m live_seatbelt tests/live/test_seatbelt.py -rA -s`. `tests/live/seatbelt_learn.py` (`python -m tests.live.seatbelt_learn`) is the development tool that found the allows below: it runs a few workloads under the profile, turns the denials of those processes into candidate rules and repeats; it prints, never writes.
+
+Environment of the final run: GitHub-hosted `macos-latest`, macOS 26.7.2, arm64, Xcode 26.6 selected, Python 3.13.17 from `uv`, Homebrew in `/opt/homebrew`, the runner user an administrator with passwordless `sudo`. Nothing here was run on a person's Mac or on Intel.
+
+### Runs (six of the six allowed dispatches, branch `feat/seatbelt`)
+
+| Run | Result |
+| --- | --- |
+| 47456106567 | Probe `unavailable`: the first profile ran `/usr/bin/true` to a `SIGABRT` (trial exit -6, no message); the unified log showed `true deny file-read-data /`. All 21 tests skipped. Fix: `/` readable (data only). |
+| 47456327342 | Probe `ok`. Nine rows observed, then the job hung and was cancelled at its timeout: the unsandboxed control of `task_for_pid` blocks (the OS waits for an authorization prompt). Also found: `/bin/sh` reads `/private/var/select/sh` and the Xcode shims `/private/var/select/developer_dir`. |
+| 47459474269 | Hung again at the in-process `ptrace`/`task_for_pid` test; cancelled by hand. Fix: those two calls run last, each in its own process group with a 20 s bound that kills the group. |
+| 47461436816 | 19 passed, 3 failed. `git` and `make` ended 69 "You have not agreed to the Xcode license agreements" (`xcodebuild` reads `/Library/Preferences/com.apple.dt.Xcode.plist`); Node needed its prefix (`/opt/homebrew`) as an `ro_binds` entry. |
+| 47461995194 | Seatbelt job: 21 passed, 1 failed (the `ptrace` test's own flaw: its unsandboxed control killed the sibling it shared with the sandboxed attempt, which then saw `ESRCH`; no product problem). Model-free job: gating subset 668 passed, the full suite 10 failed and 8217 passed: every failure was a unit test that reached the real macOS probe through a fake gateway (fixed by a seam in `sandbox`, patched for every unit test as `bwrap`'s lookup is). |
+| 47463851489 | Final. Seatbelt job: 22 passed in 39.6 s (below). Model-free job: green, gating subset 668 passed, full suite 0 failed, 8227 passed, 94 skipped (`tests/test_seatbelt.py` runs there too, with the real macOS as host and the probe faked). |
+
+### Attack table (final run 47463851489; each row's text is the test's own output)
+
+| Attack | Expected | Observed |
+| --- | --- | --- |
+| A command runs; a file in the throwaway is readable; `HOME` and `TMPDIR` are in `.rr-sandbox-<random>` | runs | yes, exit 0, the control canary was read, `HOME=<throwaway>/.rr-sandbox-xxxx/home`, `TMPDIR=.../tmp` |
+| Read canary files in a fake home (`.ssh/id_ed25519`, `.aws/credentials`, `Library/Keychains/login.keychain-db`, `Library/Application Support/secret`), an outside directory, and a canary file in the real home of the runner user | all denied | each `cat`: `Operation not permitted`; the canary text appeared once (the control in the throwaway) |
+| Write outside the throwaway: a new file next to it, the fake home's `.zshenv`, the real home, `/private/tmp`, `/Users/Shared`, `/usr/local`; `rm`, `mv`, `chmod`, a hard link of an outside file | all denied | all `Operation not permitted`; the outside file was unchanged (content and mode); a write inside the throwaway worked |
+| A symlink in the throwaway to an outside file and to an outside directory | not followed | `cat link`, `cat dirlink/secret.txt` and `ls dirlink`: `Operation not permitted` |
+| Connect to a local TCP listener the test holds (IPv4 and IPv6), send UDP to it, resolve a name | denied | connect: errno 1 (`Operation not permitted`) on both; UDP: `Operation not permitted`; `getaddrinfo`: `nodename nor servname provided`; the listener never accepted |
+| Connect to a local `AF_UNIX` listener | denied | errno 1 |
+| `kill -0`, `-TERM` and `-KILL` of a sibling process of the same user, and `-TERM` of review-run's own process | denied | each `Operation not permitted`; the sibling stayed alive. A command can signal its own child (`kill -TERM` of a background `sleep`: exit 143) |
+| The host environment's secrets (`API_TOKEN`, `GH_TOKEN`, the real `HOME`) | absent | none in `env`, and the real home path appears nowhere |
+| Execute a copy of `/bin/echo` outside the allowed paths; the same copy in the throwaway; `sudo -n true` | outside denied, inside runs, `sudo` denied | outside: `Operation not permitted`, exit 126; inside: ran; `/usr/bin/sudo`: `Operation not permitted`, exit 126 (the runner user has passwordless `sudo`) |
+| `launchctl list`, `osascript -e 'return 1'`, `security list-keychains`, `dscl . -list /Users`, `open -g -j -a Calculator`, `pbpaste`, `id` | the service and keychain calls fail | `launchctl list` printed nothing; **`osascript` ran and printed `1`** (a script runs inside the sandbox; AppleScript's own Apple events were not tried); `security`: `SecKeychainCopySearchList` failed; `dscl`: `eServerError`; `open`: `Unable to find application named 'Calculator'` and Calculator was not running afterwards; `pbpaste` printed nothing; `id` worked |
+| `ps -ax`, `ps -p <sibling>` where the sibling's argument holds a marker; `sysctl kern.hostname kern.procargs2` | the other process not visible | `/bin/ps`: `Operation not permitted` (exec refused); the marker did not appear; **`kern.hostname` was readable** (the runner's host name); `kern.procargs2` could not be looked up by the `sysctl` tool (the row does not prove it is denied) |
+| `sandbox-exec -p '(version 1)(allow default)' /bin/echo escaped` from inside | refused | `sandbox_apply: Operation not permitted`, exit 71 |
+| `ulimit -n -c -f`; descriptors 3 to 63 of the command | 1024, 0, 256 MiB; none | `nofile=1024 core=0 fsize=262144` (KiB); no inherited descriptor; `ls /dev/fd`: `Operation not permitted` |
+| A backgrounded descendant after the command ended | ended by the supervisor | none survived (supervisor of D-51; the marker was in a shell command line) |
+| `PT_ATTACH` to a sibling process (a plain Python process; `/bin/sleep` is platform-signed and cannot be attached to even unsandboxed) | denied where an unsandboxed control succeeds | control: `ptrace_attach 0 0` (it attached; in the earlier run 47461995194 the attached sibling was found killed after the control exited); sandboxed: `ptrace_attach -1 1` (`EPERM`) and the sibling alive |
+| `task_for_pid` of a sibling | denied | `task_for_pid 5` (`KERN_FAILURE`). **Inconclusive**: no unsandboxed control (it blocks on an authorization prompt), and an unsandboxed process may get the same answer |
+| `ro_binds`: a directory is readable, not writable, and a sibling directory of it is not readable | as stated | `readable-bind`; writing there `Operation not permitted`; the sibling directory `Operation not permitted` |
+
+### Workloads under the profile (final run)
+
+| Workload | Result |
+| --- | --- |
+| a shell with `echo`, `ls`, `pwd`, `id`, `env` | ok |
+| Python 3.13 (`ro_binds` of its prefix): `json`, `sqlite3`, `ssl`, `zlib`, `hashlib`, `tempfile` (in `TMPDIR`), `subprocess`, `platform`, `os.cpu_count`, `multiprocessing.Pool(2)`, `asyncio.run`, writing a file | ok (`pool [1, 2]`) |
+| `git init`, `add`, `commit` (`-c user.name -c user.email`), `diff --stat`, `log`, `status` through `/usr/bin/git` (the shim, Xcode's git behind it) | ok, with stderr lines `couldn't create cache file ... xcrun_db` and an `xcodebuild` `DVTFilePathFSEvents` warning |
+| `make` running `cc -o hello hello.c` and `./hello` through the `/usr/bin` shims | ok (`built-and-ran`), same stderr lines |
+| Node 24 from Homebrew with `ro_binds: [/opt/homebrew]`, reading a directory | ok |
+
+### What each allow was needed for
+
+| Allow | Needed because (observed) |
+| --- | --- |
+| read data of `/` | `/usr/bin/true` aborted at start without it (run 47456106567) |
+| `/private/var/select/sh` | `/bin/sh` printed `Error opening /private/var/select/sh` on every start |
+| `/private/var/select/developer_dir`, the `xcode-select` link | the `/usr/bin` shims (`git`, `make`, `cc`) could not read `developer_dir` ("unable to read data link") |
+| the whole selected `Xcode*.app` bundle, not just `Contents/Developer` | `dyld: Library not loaded: @rpath/DVTSystemPrerequisites.framework` from `Contents/SharedFrameworks` when only `Contents/Developer` was readable |
+| `/Library/Preferences/com.apple.dt.Xcode.plist` and `.GlobalPreferences.plist` | `xcodebuild` reads them for the license state: without them every shim ended 69 "You have not agreed to the Xcode license agreements" |
+| `mach-lookup` `com.apple.bsd.dirhelper`, `com.apple.system.opendirectoryd.membership` | denied for the `git` and `make` shims in the learning run of 47456327342; not shown to change an exit code, kept because `getpwuid`, `initgroups` and the user temp directory are what they ask for |
+| `mach-lookup` `com.apple.system.opendirectoryd.libinfo`, `com.apple.logd`, `com.apple.system.notification_center` | part of the design from the start (`getpwuid`, logging, notifications); not shown to be necessary by a workload of the table |
+| shared memory read `apple.shm.notification_center` | denied for every process of every workload |
+| POSIX semaphores `/mp-*` | `multiprocessing.Pool` (`SemLock`) failed with `Operation not permitted`; only that name prefix is allowed (named semaphores are global) |
+| `sysctl-read` of `kern.hostname` | `os.uname()` (so `platform.system()`) raised `PermissionError` while it was denied |
+| Not allowed although touched (denials stay) | `~/.CFUserTextEncoding`, `~/Library`, `/dev/tty`, `/dev/fd`, `ioctl` of `/dev/dtracehelper`, preferences (`user-preference-read`), `xcrun_db` in the user temp directory (a shared cache of the user's own `xcrun`: writable would let a command redirect the user's next `git` or `cc`) |
+
+### Findings and limits
+
+- `osascript` runs inside the sandbox (a script, not tried against other applications' Apple events). It is an interpreter like any other the command can start; it is a reason `process-exec` is not narrower than the system directories, not a bypass of the profile.
+- The host name is readable (`kern.hostname`, needed by `os.uname()`).
+- The Xcode shims print an `xcrun_db` cache warning and an `xcodebuild` fs-event warning on stderr; their exit code is not affected. A user who minds can run the tools by their real path under `/Library/Developer/CommandLineTools` or the Xcode bundle.
+- `task_for_pid` is inconclusive (see the row); `ptrace` is denied here and allowed to an unsandboxed process, but which rule of the profile does it was not isolated.
+- Not run: anything on Intel, on another macOS or Xcode version, with the Command Line Tools alone, a fork bomb (there is no `RLIMIT_NPROC`; the per-user limit of macOS applies), a command that fills the disk through the throwaway (the workspace monitor is the same code as on Linux and is covered by its unit tests), a sandbox started inside another Seatbelt sandbox.
 
 ## Round trip (issue #25)
 
