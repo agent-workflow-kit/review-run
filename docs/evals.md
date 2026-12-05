@@ -569,7 +569,7 @@ cost to cut at this size, and the issue names no second skill.
 
 ## Multi-pass skill compared (issue #53)
 
-The bundled plugin's third skill, `review-run:review-deep` ([design D-55](design.md#multi-agent-reviewing-d-55)), is
+The bundled plugin's third skill, `review-run:review-deep` ([design D-56](design.md#multi-agent-reviewing-d-56)), is
 one agent that reviews in four passes (correctness; security; tests and contracts; consolidation) over the same
 input, with the default's header and output discipline. This section measures it against the default
 `review-run:review-pr` with the harness of the section above and no change to it (`--skill review-run:review-deep`,
@@ -600,7 +600,7 @@ body such as `low <= high` (the product neutralizes it at post time). A defect l
 in the input file, the known weakness of #142, 2 runs for each skill.
 
 Spend, against the $1.50 limit set for this issue: one smoke run $0.0079, the two live probes of subagent
-inheritance $0.0084 (design D-55), the 57-run batches $0.4728 (`review-deep`) and $0.4160 (`review-pr`), the 18-run
+inheritance $0.0084 (design D-56), the 57-run batches $0.4728 (`review-deep`) and $0.4160 (`review-pr`), the 18-run
 `sec` batches $0.1512 and $0.1323: $1.1886.
 
 What the numbers say, and no more:

@@ -57,7 +57,9 @@ MAX_DEPTH: Final = 32
 
 Clock = Callable[[], dt.datetime]
 Level = Literal["debug", "info", "warn", "error"]
-Action = Literal["run", "resume", "cancel", "finalize", "code_run", "teardown", "prune", "label"]
+Action = Literal[
+    "run", "resume", "cancel", "finalize", "code_run", "install_run", "teardown", "prune", "label"
+]
 
 _TS_RE: Final = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z", re.ASCII
@@ -134,6 +136,11 @@ _CODE_RUN_REASONS: Final = frozenset(
     }
 )
 _CODE_RUN_SANDBOX: Final = frozenset({"required", "preferred_fallback", "off"})
+_INSTALL_REASONS: Final = frozenset(
+    {"sandbox_unavailable", "sandbox_unsupported", "sandbox_failed", "throwaway_failed",
+     "canceled", "internal"}
+)  # fmt: skip
+_INSTALL_NETWORK: Final = frozenset({"none", "proxy"})
 _FINALIZE_CAUSES: Final = frozenset(
     {"runner_lost", "agent_gone", "expired", "canceled", "external_resume", "finalized"}
 )
@@ -176,6 +183,7 @@ _INPUT_KEYS: Final[dict[str, frozenset[str]]] = {
     "cancel": frozenset({"agent_id", "state"}),
     "finalize": frozenset({"cause", "finalized_by"}),
     "code_run": frozenset({"throwaway_id", "argv_sha256", "sandbox"}),
+    "install_run": frozenset({"throwaway_id", "argv_sha256", "network", "hosts_sha256"}),
     "teardown": frozenset({"agent_id"}),
     "prune": frozenset({"older_than"}),
     "label": frozenset({"op", "labels"}),
@@ -186,6 +194,7 @@ _RESULT_KEYS: Final[dict[str, frozenset[str]]] = {
     "cancel": _OUTCOME,
     "finalize": _OUTCOME,
     "code_run": frozenset({"status", "reason"}),
+    "install_run": frozenset({"status", "reason"}),
     "teardown": frozenset({"status"}),
     "prune": frozenset({"status", "deleted_runs"}),
     "label": frozenset({"status", "applied"}),
@@ -358,6 +367,23 @@ def _check_inputs_result(action: str, inputs: Mapping[str, Any], result: Mapping
         _one_of(result["status"], frozenset({"ok", "failed", "skipped"}), "result.status")
         if result["reason"] is not None:
             _one_of(result["reason"], _CODE_RUN_REASONS, "result.reason")
+    elif action == "install_run":
+        throwaway = inputs["throwaway_id"]
+        if not isinstance(throwaway, str) or not 1 <= len(throwaway) <= 128:
+            raise ValueError("throwaway_id is a string of 1 to 128 characters")
+        _sha256(inputs["argv_sha256"])
+        _one_of(inputs["network"], _INSTALL_NETWORK, "network")
+        if (inputs["network"] == "proxy") != (inputs["hosts_sha256"] is not None):
+            raise ValueError("hosts_sha256 is set exactly when the network is the proxy")
+        if inputs["hosts_sha256"] is not None:
+            _sha256(inputs["hosts_sha256"])
+        _one_of(result["status"], frozenset({"ok", "failed", "skipped"}), "result.status")
+        if (result["status"] == "skipped") != (
+            result["reason"] is not None and result["reason"] not in ("canceled", "internal")
+        ):
+            raise ValueError("a skipped install has a skip reason, and only a skipped one")
+        if result["reason"] is not None:
+            _one_of(result["reason"], _INSTALL_REASONS, "result.reason")
     elif action == "teardown":
         _agent_id(inputs["agent_id"])
         _one_of(result["status"], frozenset({"done", "failed"}), "result.status")

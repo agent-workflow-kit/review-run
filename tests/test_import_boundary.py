@@ -46,7 +46,9 @@ ASYNC_SPAWN = {
 GETATTR_FORBIDDEN = FORBIDDEN_OS | FORBIDDEN_NAMES | ASYNC_SPAWN | {"subprocess", "Popen"}
 
 
-def violations(source: str) -> list[str]:
+def violations(source: str, allowed: frozenset[str] = frozenset()) -> list[str]:
+    """What ``source`` does that only a gateway may; ``allowed`` names modules this one may import
+    (``netgateway.py``: ``socket``)."""
     found: list[str] = []
     tree = ast.parse(source)
     os_aliases = {"os"}
@@ -54,6 +56,8 @@ def violations(source: str) -> list[str]:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 top = alias.name.split(".")[0]
+                if alias.name in allowed:
+                    continue
                 if alias.name in FORBIDDEN_MODULES or top in FORBIDDEN_MODULES:
                     found.append(f"import {alias.name}")
                 if alias.name == "os" and alias.asname:
@@ -61,7 +65,8 @@ def violations(source: str) -> list[str]:
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             if module in FORBIDDEN_MODULES or module.split(".")[0] in FORBIDDEN_MODULES:
-                found.append(f"from {module} import ...")
+                if module not in allowed:
+                    found.append(f"from {module} import ...")
             found += [
                 f"from {module} import {a.name}"
                 for a in node.names
@@ -94,7 +99,19 @@ def violations(source: str) -> list[str]:
 
 #: Programs the gateway starts as scripts (never imported by the tool): like the supervisor program
 #: embedded in ``gateway.py``, they are part of the gateway and may spawn.
-GATEWAY_PROGRAMS = {"supervisor_darwin.py"}
+GATEWAY_PROGRAMS = {"supervisor_darwin.py", "forward_program.py"}
+#: The gateway proper: ``gateway.py`` starts processes, ``netgateway.py`` (design D-55, the install
+#: phase's proxy) is the only module that opens sockets, and reads ``forward_program.py``.
+GATEWAY_MODULES = {"gateway.py", "netgateway.py"}
+#: What a gateway module may import that the scan otherwise forbids: ``gateway.py`` is not scanned
+#: (it spawns); ``netgateway.py`` is scanned with everything forbidden except ``socket``.
+SCANNED_GATEWAY_ALLOWANCE = {"netgateway.py": frozenset({"socket"})}
+
+
+def allowance(path: Path) -> frozenset[str]:
+    return (
+        SCANNED_GATEWAY_ALLOWANCE.get(path.name, frozenset()) if path.parent == SRC else frozenset()
+    )
 
 
 def modules() -> list[Path]:
@@ -138,7 +155,7 @@ def test_a_gateway_program_is_never_imported_by_the_tool() -> None:
     importers = [
         str(p.relative_to(SRC))
         for p in SRC.rglob("*.py")
-        if (p.name != "gateway.py" or p.parent != SRC)
+        if (p.name not in GATEWAY_MODULES or p.parent != SRC)
         and p.name not in GATEWAY_PROGRAMS
         and names_a_gateway_program(p.read_text(encoding="utf-8"))
     ]
@@ -179,7 +196,29 @@ def test_the_scan_sees_the_source_tree() -> None:
 
 @pytest.mark.parametrize("path", modules(), ids=lambda p: str(p.relative_to(SRC)))
 def test_no_module_outside_the_gateway_spawns_a_process(path: Path) -> None:
-    assert violations(path.read_text(encoding="utf-8")) == []
+    assert violations(path.read_text(encoding="utf-8"), allowance(path)) == []
+
+
+def test_netgateway_is_scanned_and_may_import_only_socket_of_the_forbidden() -> None:
+    """The second gateway opens sockets and nothing else that the scan forbids."""
+    assert SRC / "netgateway.py" in modules()
+    assert allowance(SRC / "netgateway.py") == {"socket"}
+    allowed = allowance(SRC / "netgateway.py")
+    assert violations("import socket\nsocket.socket()", allowed) == []
+    assert violations("from socket import socket", allowed) == []
+    for source in (
+        "import subprocess",
+        "import ssl",
+        "import http.client",
+        "import ctypes",
+        "import os\nos.system('x')",
+        "from os import popen",
+        "import multiprocessing",
+        "import asyncio\nasyncio.create_subprocess_exec('x')",
+        "__import__('subprocess')",
+    ):
+        assert violations(source, allowed) != [], source
+    assert violations("import socket") != []  # every other module: refused
 
 
 @pytest.mark.parametrize(

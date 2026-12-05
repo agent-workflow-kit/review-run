@@ -233,7 +233,7 @@ def test_header_does_not_name_the_skill_or_carry_forge_text() -> None:
 
 SKILL = PLUGIN / "skills" / "review-pr" / "SKILL.md"
 # Every bundled skill shares the header and the output discipline; each differs in its method
-# (issues #52 and #53, D-50 and D-55).
+# (issues #52 and #53, D-50 and D-56).
 BUNDLED = ("review-pr", "review-security", "review-deep")
 SKILL_FILES = [PLUGIN / "skills" / name / "SKILL.md" for name in BUNDLED]
 

@@ -28,6 +28,7 @@ from typing import Any, Final
 from jsonschema import Draft202012Validator, validators
 
 from . import config_semantic as sem
+from . import hostnames
 from .config_semantic import read_guidelines_file as read_guidelines_file
 from .config_yaml import (
     ConfigFileError,
@@ -300,11 +301,75 @@ def _normalize_scope(
             if sem.has_control_char(arg):
                 add(("run_pr_code", "command", index), "must not contain control characters")
         _check_env_names(code.get("env_allow"), ("run_pr_code", "env_allow"), add)
+        _check_install(code, add)
         if isinstance(code.get("ro_binds"), list):
             code["ro_binds"], found = sem.check_ro_binds(code["ro_binds"], env)
             for index, why in found:
                 add(("run_pr_code", "ro_binds", index), why)
     return out, problems
+
+
+#: Why a host entry is refused: the closed code of ``hostnames.Refused`` and a fixed hint (never
+#: the entry itself).
+_HOST_HINTS: Final = {
+    "bad_host": "write a plain ASCII name of two or more labels: no wildcard, no trailing dot, "
+    "no local name, an internationalized name in its xn-- form",
+    "ip_literal": "an IP address, port or bracket is not a host name",
+    "userinfo": "a user@ part is not a host name",
+}
+_INSTALL_TIMEOUT_RANGE: Final = (1.0, 3600.0)  # seconds
+_INSTALL_BYTE_RANGES: Final = {  # the schema's minimum and maximum, kept in step with it
+    "install_max_output_bytes": (1024, 4 * 1024 * 1024),
+    "install_max_download_bytes": (4096, 4096 * 1024 * 1024),
+    "install_max_upload_bytes": (1024, 64 * 1024 * 1024),
+}
+
+
+def _check_install(code: dict[str, Any], add: Any) -> None:
+    """The install phase's keys (design D-55): a timeout in range, argv without control
+    characters, host names that normalize (stored lower-case, once each; a refused entry is
+    reported with its code), and no install key without the command it belongs to or with a
+    sandbox other than ``required``. A limit outside its range is refused, never clamped."""
+    command = code.get("install_command")
+    timeout = code.get("install_timeout")
+    if (why := _positive(timeout)) is not None:
+        add(("run_pr_code", "install_timeout"), why)
+    elif isinstance(timeout, str):
+        low, high = _INSTALL_TIMEOUT_RANGE
+        if not low <= parse_duration(timeout).total_seconds() <= high:
+            add(("run_pr_code", "install_timeout"), "must be between 1s and 1h")
+    if command is None:
+        for key in ("install_timeout", *_INSTALL_BYTE_RANGES):
+            if key in code:
+                add(("run_pr_code", key), "needs install_command")
+    for key, (low_b, high_b) in _INSTALL_BYTE_RANGES.items():
+        value = code.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and not low_b <= value <= high_b:
+            add(("run_pr_code", key), f"must be between {low_b} and {high_b} bytes")
+    if isinstance(command, list):
+        for index, arg in enumerate(command):
+            if isinstance(arg, str) and sem.has_control_char(arg):
+                add(
+                    ("run_pr_code", "install_command", index), "must not contain control characters"
+                )
+        if code.get("sandbox", "required") != "required":
+            add(("run_pr_code", "install_command"), "needs sandbox: required")
+    hosts = code.get("install_allow_hosts")
+    if isinstance(hosts, list):
+        if hosts and command is None:
+            add(("run_pr_code", "install_allow_hosts"), "needs install_command")
+        for index, host in enumerate(hosts):
+            try:
+                normalized = hostnames.normalize_allow_entry(host)
+            except hostnames.Refused as refused:
+                hint = _HOST_HINTS.get(refused.code, "see install_allow_hosts in the interface")
+                add(
+                    ("run_pr_code", "install_allow_hosts", index),
+                    f"is not an allowed host name ({refused.code}: {hint})",
+                )
+                continue
+            hosts[index] = normalized  # case-insensitive: stored in the one lower-case form
+        hosts[:] = list(dict.fromkeys(h for h in hosts if isinstance(h, str)))  # once, first order
 
 
 def _check_env_names(names: object, where: tuple[object, ...], add: Any) -> None:

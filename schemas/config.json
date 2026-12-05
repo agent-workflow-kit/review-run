@@ -449,13 +449,58 @@
                   "uniqueItems": true,
                   "default": [],
                   "description": "Extra absolute paths bound read-only (language runtimes, pre-populated caches, a node_modules directory). Each entry must be a directory. It is resolved with realpath at config load (an early diagnostic); when the code run starts it is opened once with O_PATH|O_DIRECTORY|O_NOFOLLOW, the opened object is validated through /proc/self/fd and the opened descriptor is bound with --ro-bind-fd, never a path; a failing entry skips the step (ro_bind_refused). Refused (a semantic check) when the real path is /, the home directory or an ancestor, /mnt, /media, /root, inside a WSL drive mount, under /proc, /sys, /dev, /run or /var/run, an ancestor of any tool's state directory, contains or is inside a credential location of claude-session's list (each location first resolved by realpath on this machine), or, as the first textual filter, has a credential component such as .ssh, .gnupg, .aws, .kube, .docker, .config, .claude, .netrc, .npmrc, .pypirc, credentials.toml or .git-credentials. A toolchain directory holding a credential file must be narrowed."
+                },
+                "install_command": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "description": "Optional. An argv list, never a shell string, run in the same throwaway BEFORE the command, in a sandbox of its own that has network access only through review-run's filtered proxy to install_allow_hosts (design D-55). Needs sandbox: required. Nothing of the phase survives into the command except files left in the throwaway."
+                },
+                "install_allow_hosts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "uniqueItems": true,
+                  "maxItems": 32,
+                  "default": [],
+                  "description": "Exact host names the install phase may reach over HTTPS (port 443, CONNECT): ASCII (an internationalized name in its xn-- form), lower-cased on load (a name written in two cases is one entry and is stored once, in first-seen order), no wildcard, no suffix match, no IP address, no port. A refused entry is reported with its key path, a closed reason word and a fixed hint, never its text. Empty (the default): the install phase has no network at all. Only with install_command. No default hosts."
+                },
+                "install_timeout": {
+                  "$ref": "#/$defs/duration",
+                  "default": "120s",
+                  "description": "Wall-clock limit of the install phase: from 1s to 1h (a value outside the range is refused, never clamped). Only with install_command."
+                },
+                "install_max_output_bytes": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 4194304,
+                  "default": 262144,
+                  "description": "Output of the install phase kept: 1024 bytes to 4 MiB (outside the range is refused, never clamped); it is stored for the operator and never shown to the session. Only with install_command."
+                },
+                "install_max_download_bytes": {
+                  "type": "integer",
+                  "minimum": 4096,
+                  "maximum": 4294967296,
+                  "default": 268435456,
+                  "description": "The most the proxy relays from upstream to the install command in all, over every connection; a tunnel that would exceed it is closed. 4096 bytes to 4 GiB (outside the range is refused, never clamped). Only with install_command."
+                },
+                "install_max_upload_bytes": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 67108864,
+                  "default": 4194304,
+                  "description": "The most the proxy relays from the install command to upstream in all (it bounds what an allowed host can be sent); a tunnel that would exceed it is closed. 1024 bytes to 64 MiB (outside the range is refused, never clamped). Only with install_command."
                 }
               },
               "additionalProperties": false,
               "required": [
                 "command"
               ],
-              "description": "Only under repos.<id>.run_pr_code; a repo without it runs no command. There is no network key in v1."
+              "description": "Only under repos.<id>.run_pr_code; a repo without it runs no command. The command never has network access; only the optional install_command phase can, through a filtered proxy (D-55)."
             }
           },
           "additionalProperties": false,
