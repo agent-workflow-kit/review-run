@@ -86,7 +86,7 @@ def _sandbox_facts(
     if decision.sandboxed:
         entries = [str(e) for e in config.get("ro_binds") or []]
         try:
-            sandbox.open_ro_binds(entries, host_env).close()
+            sandbox.check_ro_binds_for(decision, entries, host_env)
         except sandbox.RoBindRefused:
             return (found[0] if found else None), "ro_bind_refused"
     return (found[0] if found else None), None
@@ -109,7 +109,8 @@ def code_run_plan(
     found, sandbox_skip = _sandbox_facts(config, host_env)
     tools: list[dict[str, Any]] = []
     if found is not None and (found.state != "unsupported" or found.path is not None):
-        tools.append({"name": "bwrap", "path": found.path, "version": found.version})
+        name = "sandbox-exec" if found.mechanism == "seatbelt" else "bwrap"
+        tools.append({"name": name, "path": found.path, "version": found.version})
     return {
         "configured": True,
         "sandbox": config.get("sandbox", "required"),

@@ -32,12 +32,13 @@ from __future__ import annotations
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from . import gateway, seccomp, signals
+from . import gateway, seatbelt, seccomp, signals
 from .config_semantic import env_name_refusal, has_control_char, ro_bind_refusal
 
 SANDBOX_PATH: Final = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -90,6 +91,7 @@ _PROBE_TIMEOUT: Final = 20.0
 ROOT_REMOUNT: Final = ("--remount-ro", "/")
 _NAME_RE: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
 _FIXED_ENV: Final = ("HOME", "TERM", "GH_CONFIG_DIR", "GLAB_CONFIG_DIR")
+_SEATBELT_DIRS: Final = ("home", "tmp", "gh-empty", "glab-empty")
 
 
 class SandboxSkip(Exception):
@@ -101,6 +103,11 @@ class SandboxSkip(Exception):
         super().__init__(reason)
         self.reason = reason
         self.filter_missing = filter_missing
+
+
+def host_tool() -> str:
+    """The name of the sandbox program of this host, for messages."""
+    return "sandbox-exec" if sys.platform.startswith("darwin") else "bwrap"
 
 
 def filter_missing_text(reason: str) -> str:
@@ -137,6 +144,7 @@ class Probe:
     path: str | None = None  # the absolute path of bwrap, when found
     version: str | None = None
     filter_missing: bool = False
+    mechanism: str = "bwrap"  # "seatbelt" on macOS (``seatbelt.py``, D-51); ``path`` is then sandbox-exec
 
 
 def _host_readlink(path: str) -> str:
@@ -213,7 +221,11 @@ def probe(
     never run without its filter, and ``preferred`` skips instead of lowering. The trial without
     the filter only runs when the filter is missing or its trial failed, so a working host pays
     for one trial."""
-    if not (sys.platform if platform is None else platform).startswith("linux"):
+    where = sys.platform if platform is None else platform
+    if where.startswith("darwin"):
+        state, found_path = seatbelt.probe()
+        return Probe(state, found_path, mechanism="seatbelt")
+    if not where.startswith("linux"):
         return Probe("unsupported")
     env = os.environ if host_env is None else host_env
     path = _which("bwrap", env.get("PATH", ""))
@@ -274,7 +286,8 @@ class Decision:
     mode: str
     sandboxed: bool
     lowered: bool = False
-    bwrap: str | None = None
+    bwrap: str | None = None  # the sandbox program: bwrap, or sandbox-exec for ``seatbelt``
+    mechanism: str = "bwrap"
 
     @property
     def audit_sandbox(self) -> str:
@@ -305,7 +318,7 @@ def decide(mode: str, probe_fn: Callable[[], Probe] = probe) -> Decision:
         raise SandboxSkip("sandbox_unavailable")
     found = probe_fn()
     if found.state == "ok" and found.path is not None:
-        return Decision(mode, sandboxed=True, bwrap=found.path)
+        return Decision(mode, sandboxed=True, bwrap=found.path, mechanism=found.mechanism)
     reason = would_skip(mode, found)
     if mode == "preferred" and reason is None:
         return Decision(mode, sandboxed=False, lowered=True)
@@ -348,8 +361,15 @@ def check_command(command: object) -> None:
         raise ValueError("the command must be a non-empty argv list")
 
 
-def build_env(host_env: Mapping[str, str], env_allow: Sequence[str] = ()) -> dict[str, str]:
-    """The command's complete environment, built from scratch."""
+def build_env(
+    host_env: Mapping[str, str],
+    env_allow: Sequence[str] = (),
+    *,
+    private: str | None = None,
+) -> dict[str, str]:
+    """The command's complete environment, built from scratch. ``private`` (macOS, D-51) is a
+    directory that holds empty ``home``, ``tmp``, ``gh`` and ``glab`` directories: ``HOME``,
+    ``TMPDIR`` and the two config directories point there and ``PATH`` is the system one."""
     env = {
         "PATH": SANDBOX_PATH,
         "LANG": "C.UTF-8",
@@ -358,6 +378,16 @@ def build_env(host_env: Mapping[str, str], env_allow: Sequence[str] = ()) -> dic
         "GH_CONFIG_DIR": GH_CONFIG_DIR,
         "GLAB_CONFIG_DIR": GLAB_CONFIG_DIR,
     }
+    if private is not None:
+        env.update(
+            {
+                "PATH": seatbelt.SANDBOX_PATH,
+                "HOME": f"{private}/home",
+                "TMPDIR": f"{private}/tmp",
+                "GH_CONFIG_DIR": f"{private}/gh-empty",
+                "GLAB_CONFIG_DIR": f"{private}/glab-empty",
+            }
+        )
     for name in env_allow:
         if (
             not isinstance(name, str)
@@ -451,6 +481,67 @@ def open_ro_binds(
     return opened
 
 
+def resolve_ro_binds_darwin(
+    entries: Sequence[str],
+    host_env: Mapping[str, str] | None = None,
+    workdir: str | None = None,
+    *,
+    getpath: Callable[[int], str] | None = None,
+) -> list[str]:
+    """macOS (D-51): the real paths of the ``ro_binds`` entries, or ``RoBindRefused``. Each entry
+    is opened once (``O_DIRECTORY|O_NOFOLLOW``), its real path is asked of the descriptor
+    (``F_GETPATH``) and judged by the same refusals as on Linux; the profile then allows reading
+    that path. The profile matches the resolved path of every access, so a link swapped in
+    afterwards grants nothing (fail closed), but unlike ``--ro-bind-fd`` a directory renamed away
+    and another put in its place is read: residual risk, documented."""
+    import fcntl
+
+    if len(entries) > MAX_RO_BINDS:
+        raise RoBindRefused("too many ro_binds")
+    out: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, str) or not entry.startswith("/") or has_control_char(entry):
+            raise RoBindRefused("not an absolute path")
+        try:
+            fd = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            raise RoBindRefused("cannot be opened as a directory") from None
+        try:
+            try:
+                real = (
+                    getpath(fd)
+                    if getpath is not None
+                    else os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, b"\0" * 1024)).split("\0")[0]  # type: ignore[attr-defined]
+                )
+            except (OSError, AttributeError):
+                raise RoBindRefused("cannot be resolved") from None
+        finally:
+            os.close(fd)
+        try:
+            seatbelt.check_path(real)
+        except seatbelt.SeatbeltRefused:
+            raise RoBindRefused("resolves to an unusable path") from None
+        if ro_bind_refusal(entry, real, host_env, workdir) is not None:
+            raise RoBindRefused("refused location")
+        if real not in out:
+            out.append(real)
+    return out
+
+
+def check_ro_binds_for(
+    decision: Decision,
+    entries: Sequence[str],
+    host_env: Mapping[str, str] | None = None,
+    workdir: str | None = None,
+) -> None:
+    """The run-time ``ro_binds`` checks of the sandbox the decision chose, with nothing kept open
+    (the dry run). Raises ``RoBindRefused``."""
+    if decision.mechanism == "seatbelt":
+        resolve_ro_binds_darwin(entries, host_env, workdir)
+    else:
+        open_ro_binds(entries, host_env, workdir).close()
+
+
 # -- the argument list --------------------------------------------------------------------------
 
 
@@ -505,6 +596,42 @@ class SandboxPlan:
     pass_fds: tuple[int, ...] = ()
 
 
+def _seatbelt_plan(
+    decision: Decision,
+    config: Mapping[str, Any],
+    workdir: str,
+    command: tuple[str, ...],
+    environ: Mapping[str, str],
+    allow: Sequence[str],
+) -> SandboxPlan:
+    """The macOS plan (D-51): ``ro_binds`` resolved, a private ``home``/``tmp`` made inside the
+    throwaway (so the workspace limits cover them), the ``sandbox-exec`` argv."""
+    assert decision.bwrap is not None
+    try:
+        seatbelt.check_workdir(workdir)
+        ro = resolve_ro_binds_darwin([str(e) for e in config.get("ro_binds") or []], environ, workdir)
+    except RoBindRefused:
+        raise SandboxSkip("ro_bind_refused") from None
+    except seatbelt.SeatbeltRefused:
+        raise SandboxSkip("throwaway_failed") from None
+    try:
+        # a random name: a path the repository under review cannot have made
+        private = tempfile.mkdtemp(prefix=".rr-sandbox-", dir=workdir)
+        for name in _SEATBELT_DIRS:
+            os.mkdir(os.path.join(private, name), 0o700)
+    except OSError:
+        raise SandboxSkip("throwaway_failed") from None
+    try:
+        argv = seatbelt.build_argv(
+            decision.bwrap, workdir, command, ro, seatbelt.toolchain_dir()
+        )
+    except seatbelt.SeatbeltRefused:
+        raise SandboxSkip("throwaway_failed") from None
+    return SandboxPlan(
+        decision, workdir, command, argv, build_env(environ, allow, private=private), ()
+    )
+
+
 @contextmanager
 def prepare(
     config: Mapping[str, Any],
@@ -528,7 +655,11 @@ def prepare(
         check_command(command)
     except ValueError:
         raise SandboxSkip("throwaway_failed") from None
-    env = build_env(environ, [n for n in config.get("env_allow") or [] if isinstance(n, str)])
+    allow = [n for n in config.get("env_allow") or [] if isinstance(n, str)]
+    if decision.sandboxed and decision.mechanism == "seatbelt":
+        yield _seatbelt_plan(decision, config, workdir, tuple(command), environ, allow)
+        return
+    env = build_env(environ, allow)
     if not decision.sandboxed:
         yield SandboxPlan(decision, workdir, tuple(command), None, env)
         return

@@ -76,6 +76,7 @@ CODE_RUN_TEXT_NAME: Final = "code-run.txt"
 RAW_NAME: Final = ".code-run.raw"  # unlinked as soon as it is open
 GRACE: Final = 5.0  # seconds from SIGTERM to SIGKILL
 POLL: Final = 0.2
+SANDBOX_EXEC_FAILED: Final = 71  # EX_OSERR: sandbox-exec's exit when it cannot apply the profile
 DEFAULT_TIMEOUT: Final = 300.0
 DEFAULT_MAX_OUTPUT: Final = 1024 * 1024
 DEFAULT_MAX_WORKSPACE: Final = 2 * 1024**3
@@ -385,11 +386,12 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
     if plan is None:  # no profile was prepared: never run anything unsandboxed by accident
         return CodeRunInput.skipped("sandbox_unavailable")
     sandboxed = plan.argv is not None
+    seatbelt = sandboxed and plan.decision.mechanism == "seatbelt"  # macOS (D-51)
     if not sandboxed and plan.decision.mode not in ("off", "preferred"):
         # an unsandboxed plan exists only for a decision that allows it: fail closed
         return CodeRunInput.skipped("sandbox_unavailable")
-    wrapper = limit_wrapper()
-    if sandboxed and wrapper is None:  # the limits cannot be set: nothing runs
+    wrapper = None if seatbelt else limit_wrapper()
+    if sandboxed and not seatbelt and wrapper is None:  # the limits cannot be set: nothing runs
         return CodeRunInput.skipped("sandbox_unavailable")
     limits = limits_of(ctx.config)
     base = _free(plan.workdir)
@@ -406,6 +408,19 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
         nonlocal status_w
         try:
             try:
+                if seatbelt:
+                    # sandbox-exec under the same supervisor as an unsandboxed command: it
+                    # tracks and ends the descendants and lowers FSIZE, NOFILE and CORE
+                    assert plan.argv is not None
+                    return gateway.start_command(
+                        plan.argv,
+                        env=plan.env,
+                        out_fd=out_fd,
+                        cwd=plan.workdir,
+                        supervised=True,
+                        limits=True,
+                        grace=limits.grace,
+                    )
                 if plan.argv is not None:
                     assert wrapper is not None
                     return gateway.start_command(
@@ -435,7 +450,7 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
                 status_w = -1
 
     try:
-        if sandboxed:
+        if sandboxed and not seatbelt:
             status_r, status_w = os.pipe()
             os.set_blocking(status_r, False)
         try:
@@ -445,7 +460,7 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
                 plan.workdir,
                 limits,
                 base=base,
-                status_fd=status_r if sandboxed else None,
+                status_fd=status_r if sandboxed and not seatbelt else None,
                 on_started=ctx.started,
             )
         except _StartFailed as failed:
@@ -456,6 +471,10 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
             # the child was made but bwrap never reached the exec (a mount, chdir or exec failure)
             return CodeRunInput.skipped("sandbox_failed")
         raw = _read_output(out_fd, outcome.size, limits.max_output_bytes + _slack(values))
+        if seatbelt and outcome.exit.code == SANDBOX_EXEC_FAILED and raw.startswith(b"sandbox-exec:"):
+            # the profile was not applied (exit 71, its own message): the command never ran. A
+            # command can forge this, which only turns its own result into a skip.
+            return CodeRunInput.skipped("sandbox_failed")
         kept = outcome.exit.incomplete is not None
         return _finish(ctx, plan, limits, outcome, raw, values)
     finally:

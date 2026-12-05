@@ -1018,7 +1018,7 @@ def test_a_platform_that_is_not_linux_skips_as_unsupported_unless_lowered(
 
     world = code_world
     real = sandbox.probe
-    monkeypatch.setattr(sandbox, "probe", lambda **kw: real("darwin", **kw))
+    monkeypatch.setattr(sandbox, "probe", lambda **kw: real("freebsd14", **kw))
     seen: list[RunContext] = []
     run = world.run(code_runner=capture(seen))
     assert (

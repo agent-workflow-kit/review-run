@@ -554,7 +554,7 @@ def test_a_non_linux_host_is_unsupported(
 
     with_bwrap(world, monkeypatch)
     real = sandbox.probe  # the probe's own platform argument, not the process-wide sys.platform
-    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: real("darwin", **k))
+    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: real("freebsd14", **k))
     doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
     validate_against("cli/run-dry-run.json", doc)
     assert doc["code_run_plan"]["sandbox_probe"] == "unsupported"

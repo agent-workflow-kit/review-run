@@ -325,7 +325,7 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
                             deps,
                             run.run_id,
                             "warning",
-                            "code run not sandboxed (preferred: no usable bwrap)",
+                            f"code run not sandboxed (preferred: no usable {sandbox.host_tool()})",
                             level="warn",
                             code="sandbox_lowered",
                         )
