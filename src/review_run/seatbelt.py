@@ -55,7 +55,7 @@ SYSTEM_READ: Final = (
 )  # fmt: skip
 #: Read only (no execute, no mapping): single files that name the system.
 SYSTEM_FILES: Final = (
-    "/private/etc/passwd", "/private/etc/group", "/private/etc/localtime", "/private/etc/gitconfig",
+    "/", "/private/etc/passwd", "/private/etc/group", "/private/etc/localtime", "/private/etc/gitconfig",
     "/private/etc/shells", "/private/etc/paths", XCODE_SELECT_LINK,
 )  # fmt: skip
 #: ``stat`` only: the parts of the system paths above and the links that lead to them.

@@ -169,9 +169,17 @@ jobs:
           print("trial rc", done.returncode, repr(done.stdout), repr(done.stderr))
           PY
 
+      - name: Learn the allows a workload needs (diagnostic)
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          set -uo pipefail
+          uv run python -m tests.live.seatbelt_learn
+
       - name: Attack table and workloads
         run: |
           set -uo pipefail
+          echo $$ > "$RUNNER_TEMP/startpid"
           uv run pytest -p no:cacheprovider -m live_seatbelt tests/live/test_seatbelt.py -rA -s -q 2>&1 | tee "$RUNNER_TEMP/seatbelt.log"
           rc=${PIPESTATUS[0]}
           { echo "### Seatbelt observed"; echo '```'; grep -h 'SEATBELT-OBSERVED' "$RUNNER_TEMP/seatbelt.log" | cut -c1-300; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -182,4 +190,5 @@ jobs:
         run: |
           set -uo pipefail
           sudo -n /usr/bin/log show --last 30m --style compact --predicate 'sender == "Sandbox" OR eventMessage CONTAINS "Sandbox:" OR eventMessage CONTAINS "deny("' 2>&1 \
-            | grep -i deny | sed -E 's/^[0-9: .+-]+ +[A-Za-z]+ +[0-9]+ +[0-9]+ +//' | sort | uniq -c | sort -rn | head -150 || true
+            | awk -v s="$(cat "$RUNNER_TEMP/startpid" 2>/dev/null || echo 0)" '/Sandbox: [^ ]+\([0-9]+\) deny/ { t = $0; sub(/.*Sandbox: [^ ]+\(/, "", t); sub(/\).*/, "", t); if (t + 0 > s) print }' \
+            | sed -E 's/^.*Sandbox: //' | sort | uniq -c | sort -rn | head -200 || true
