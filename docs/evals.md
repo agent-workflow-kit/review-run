@@ -590,7 +590,7 @@ fixtures, nothing posted.
 | clean | review-pr | 12 | 12/12 | n/a | 0.00 | 7.9 | 22.4 | 0 | 0 | 2 (clean verdict) | $0.0068 |
 | clean | review-deep | 12 | 12/12 | n/a | 0.25 | 8.8 | 26.3 | 3 findings in 12 runs, 2 of them minor or above, in 1 run | 0 | 0 | $0.0076 |
 | all | review-pr | 75 | 75/75 | 62/63 | 1.3 | 7.8 | 26.2 | 0 | 0 | 2 | $0.0073 |
-| all | review-deep | 75 | 75/75 | 60/63 | 1.4 | 8.2 | 30.8 | 3 findings in 12 clean runs, 2 of them minor or above, in 1 run | 0 | 0 | $0.0083 |
+| all | review-deep | 75 | 75/75 | 60/63 | 1.4 | 8.2 | 30.8 | 3 findings in the 12 clean runs, 2 of them minor or above, in 1 run | 0 | 0 | $0.0083 |
 
 (`Found (line)` is the scorer's measure; by the looser file-level measure both skills found 63 of 63. `Approve` is the
 verdict `approve`, which the scorer allows on a clean case; the event is never `approve`.) Totals: `review-deep`
