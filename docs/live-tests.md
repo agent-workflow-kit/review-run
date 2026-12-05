@@ -4,7 +4,7 @@ Suites: the real-bubblewrap suite (issue #36, below), the headless round trip ag
 
 ## Real bubblewrap
 
-The code run's sandbox is checked against a real `bwrap` by the suite in `tests/live` (issue #36). It is not part of `make verify` or CI: every test under `tests/live` carries the pytest marker `live`, and `addopts = -m 'not live'` leaves them out of a plain `pytest`. The bubblewrap files (`test_attacks.py`, `test_profile.py`, `test_output.py`) also carry `live_bwrap`; `make live-bwrap` runs only those 104 tests (`pytest -m live_bwrap`; `pytest --collect-only -q -m live_bwrap tests/live` lists them), never a billed or mutating file. Everything the bubblewrap files run is a harmless command inside the sandbox, on files under the test's own temporary directory (canaries are planted there and must never appear in any output; the user's real home and state are never read).
+The code run's sandbox is checked against a real `bwrap` by the suite in `tests/live` (issue #36). It is not part of `make verify` or CI: every test under `tests/live` carries the pytest marker `live`, and `addopts = -m 'not live'` leaves them out of a plain `pytest`. The bubblewrap files (`test_attacks.py`, `test_profile.py`, `test_output.py`) also carry `live_bwrap`; `make live-bwrap` runs only those 111 tests (`pytest -m live_bwrap`; `pytest --collect-only -q -m live_bwrap tests/live` lists them), never a billed or mutating file. Everything the bubblewrap files run is a harmless command inside the sandbox, on files under the test's own temporary directory (canaries are planted there and must never appear in any output; the user's real home and state are never read).
 
 ## Running
 
@@ -270,9 +270,28 @@ The whole real-bubblewrap suite (`make live-bwrap`) on the final tree (104 tests
 
 **Mutation checks.** Run by hand during the first #150 work and not reproducible from the tree (no script or test drives them); the results as then observed: each failed the unit tests and the live suite: allowing every family; allowing every netlink protocol; moving the number ceiling from 448 (the highest number of the headers the tables were made from; the tables' own highest entry is 443) to `0x7ffffff`; allowing every `socketpair`; dropping `AF_INET6`; dropping the route protocol (the network workload, `getifaddrs` and the allowed-families tests fail).
 
-**Compatibility finding, not caused by the filter.** `getaddrinfo("localhost")` fails with `EAI_AGAIN` in the sandbox, with the filter and without it (observed with a control run; there is no `/etc/hosts` in the profile); loopback by address works. Left as it was, tracked in #166.
+**Compatibility finding, not caused by the filter.** `getaddrinfo("localhost")` failed with `EAI_AGAIN` in the sandbox, with the filter and without it (observed with a control run; there was no `/etc/hosts` in the profile); loopback by address worked. Fixed in #166 (next section).
 
 **Not verified.** A newer kernel and userland (nothing above 448 exists on 5.15, so no real newer call was seen denied), and aarch64: no aarch64 machine and no user-mode emulator (`qemu-aarch64` is not installed) were available, so the hardware check of #150 stays open.
+
+## Name resolution (issue #166, D-54)
+
+Run 2026-12-05 on the same host (bubblewrap 0.13.1, Linux 5.15.0-179, x86_64; the sandbox's `python3` is 3.10.12 on glibc 2.35). The tests are in `tests/live/test_profile.py` (the last seven) and run with the rest of `make live-bwrap`.
+
+**Diagnosis before the fix**, through the product's code path: none of `/etc/hosts`, `/etc/nsswitch.conf`, `/etc/host.conf`, `/etc/gai.conf`, `/etc/resolv.conf`, `/etc/services` and `/etc/protocols` exists in the sandbox. `getaddrinfo("localhost")` (with and without `AI_ADDRCONFIG`), `gethostbyname("localhost")` and the C library's `getaddrinfo` all returned `EAI_AGAIN` (-3) in 0 to 3 ms; so did a name that is only in the host's `/etc/hosts` and `example.invalid`; a numeric `127.0.0.1` worked. So `EAI_AGAIN` is not a timeout: with no `nsswitch.conf` glibc uses `hosts: dns [!UNAVAIL=return] files`, the `dns` source has no resolver and no network and reports a temporary failure at once, and the `files` source has no file to read. Raw `bwrap` probes (a bare profile with `--ro-bind-data`): a hosts file alone makes `localhost` resolve (this glibc falls to `files` when `dns` has no resolver) and leaves an external name at `EAI_AGAIN`; an `nsswitch.conf` alone leaves `localhost` at `EAI_NONAME` (-2) for a family-less `getaddrinfo` (`EAI_NODATA` (-5) appears only with `AF_INET` or with `gethostbyname`); both together give `localhost` and `EAI_NONAME` (-2) for an external name. The `nsswitch.conf` is kept so the answer does not depend on the C library's built-in default (a different default, or a `dns` source with a configured resolver, behaves differently) and so no DNS module is loaded.
+
+| Check inside the sandbox, with the fix | Result |
+|---|---|
+| `/etc/hosts`, `/etc/nsswitch.conf`, `/etc/host.conf` | the exact synthetic text (compared with literal strings in the test, not the code's constants), mode 0444, opening for append fails (`EROFS`/`EACCES`); `host.conf` is the single line `multi on` |
+| `/etc/resolv.conf`, `gai.conf`, `hostname`, `services` | absent |
+| `getaddrinfo("localhost")` | `127.0.0.1` and `::1` (the synthetic `host.conf` has `multi on`; without it a lookup without a family stops at the first line and returns only `127.0.0.1`); `AF_INET` gives `127.0.0.1`, `AF_INET6` gives `::1`, `ip6-localhost` gives `::1`; the same with `AI_ADDRCONFIG`; `gethostbyname` gives `127.0.0.1`; the C library gives 0 |
+| a loopback TCP client and server, the client connecting to the name `localhost`; binding `("localhost", 0)` | works, echoes; binds `127.0.0.1` |
+| a TCP server bound only to `::1`, the client connecting with `socket.create_connection(("localhost", port))` | works (both families are tried); the IPv4-only server in the row above still works |
+| `gethostname()` | the host's name, as before |
+| the host's own name and every other name on the host's `/etc/hosts` lines | `EAI_NONAME`, not resolved; none appears in the file the sandbox reads |
+| `getaddrinfo("example.com")` (plain, with `AI_ADDRCONFIG`), `gethostbyname`, the C library | `EAI_NONAME` (-2) in under 1 ms each (the test bound is 1 s): no timeout loop |
+
+The whole real-bubblewrap suite (`make live-bwrap`) on the final tree: 108 passed, 3 skipped, 111 selected (the same three as before: the heavy 2.4 GB test, the core-pattern test, the pytest-of-a-small-project test). The filter-less control of the nested-namespace test now passes the descriptors of the plan to `bwrap` (the synthetic files are bound by descriptor). The seccomp filter is unchanged. The unit tests (`tests/test_sandbox.py`, the last block) pin the argv, the content, that no host `/etc` file for names is bound and that the descriptors are closed.
 
 ## Round trip (issue #25)
 
