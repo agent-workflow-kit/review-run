@@ -61,7 +61,8 @@ def workloads(work: str) -> list[tuple[str, list[str], list[str]]]:
     with open(os.path.join(work, "Makefile"), "w", encoding="utf-8") as fh:
         fh.write("all: hello\n\t./hello\nhello: hello.c\n\tcc -o hello hello.c\n")
     py = (
-        "import json, sqlite3, ssl, subprocess, tempfile, os, platform, asyncio, multiprocessing as mp;"
+        "import json, sqlite3, ssl, subprocess, tempfile, os, platform, asyncio;"
+        "import multiprocessing as mp;"
         "subprocess.run(['/bin/echo','x']); tempfile.NamedTemporaryFile().close();"
         "asyncio.run(asyncio.sleep(0)); print(platform.system(), os.cpu_count());"
         "p = mp.Pool(2); print(p.map(abs, [-1])); p.close(); p.join()"
@@ -94,7 +95,9 @@ def denials_since(start_pid: int) -> list[tuple[str, int, str, str]]:
 
 
 def main() -> int:
-    scratch = os.path.realpath(tempfile.mkdtemp(prefix="seatbelt-learn-", dir=os.environ.get("RUNNER_TEMP")))
+    scratch = os.path.realpath(
+        tempfile.mkdtemp(prefix="seatbelt-learn-", dir=os.environ.get("RUNNER_TEMP"))
+    )
     learned: dict[str, set[str]] = {}
     unmapped: dict[str, set[str]] = {}
     try:
@@ -105,15 +108,31 @@ def main() -> int:
             for name, command, ro in workloads(scratch):
                 config = {"command": command, "sandbox": "required", "ro_binds": ro}
                 with sandbox.prepare(
-                    config, scratch, probe_fn=lambda: sandbox.Probe("ok", seatbelt.SANDBOX_EXEC, mechanism="seatbelt"),
+                    config,
+                    scratch,
+                    probe_fn=lambda: sandbox.Probe(
+                        "ok", seatbelt.SANDBOX_EXEC, mechanism="seatbelt"
+                    ),
                     host_env=dict(os.environ),
                 ) as plan:
                     assert plan.argv is not None
                     argv = list(plan.argv)
                     at = argv.index("-p") + 1
                     argv[at] = argv[at] + "\n" + extra
-                    done = subprocess.run(argv, env=plan.env, cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=120)  # noqa: S603
-                print(f"round {round_no} {name}: rc={done.returncode} out={done.stdout.strip()[:100]!r} err={done.stderr.strip()[:200]!r}")
+                    done = subprocess.run(
+                        argv,
+                        env=plan.env,
+                        cwd=scratch,
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=120,
+                    )  # noqa: S603
+                print(
+                    f"round {round_no} {name}: rc={done.returncode} out={done.stdout.strip()[:100]!r} "
+                    f"err={done.stderr.strip()[-700:]!r}"
+                )
                 for pname, _pid, op, target in denials_since(start_pid):
                     rule = rule_for(op, target)
                     bucket = learned if rule is not None else unmapped

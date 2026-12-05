@@ -55,8 +55,9 @@ SYSTEM_READ: Final = (
 )  # fmt: skip
 #: Read only (no execute, no mapping): single files that name the system.
 SYSTEM_FILES: Final = (
-    "/", "/private/etc/passwd", "/private/etc/group", "/private/etc/localtime", "/private/etc/gitconfig",
-    "/private/etc/shells", "/private/etc/paths", XCODE_SELECT_LINK,
+    "/", "/private/var/select/sh", "/private/var/select/developer_dir", "/private/etc/passwd",
+    "/private/etc/group", "/private/etc/localtime", "/private/etc/gitconfig", "/private/etc/shells",
+    "/private/etc/paths", XCODE_SELECT_LINK,
 )  # fmt: skip
 #: ``stat`` only: the parts of the system paths above and the links that lead to them.
 SYSTEM_METADATA: Final = (
@@ -67,12 +68,17 @@ SYSTEM_METADATA: Final = (
 #: Services every libc program may look up (user database, logging, notifications).
 MACH_SERVICES: Final = (
     "com.apple.system.opendirectoryd.libinfo",
+    "com.apple.system.opendirectoryd.membership",
+    "com.apple.bsd.dirhelper",
     "com.apple.logd",
     "com.apple.system.notification_center",
 )
 #: ``sysctl-read`` is allowed, then these are denied: the process table (command lines and
 #: environments of the user's other processes) and the host name.
 SYSCTL_DENY_PREFIXES: Final = ("kern.proc", "kern.hostname", "kern.nisdomainname")
+#: Python's ``multiprocessing`` names its semaphores ``/mp-...``; named semaphores are global, so
+#: only that prefix is allowed.
+SEM_PREFIX: Final = "/mp-"
 DEV_NULLS: Final = ("/dev/null", "/dev/dtracehelper")
 DEV_RANDOM: Final = ("/dev/random", "/dev/urandom", "/dev/zero")
 
@@ -156,6 +162,11 @@ def toolchain_dir(readlink: Callable[[str], str] = os.readlink) -> str | None:
         "/Library/Developer/CommandLineTools/"
     ):
         return None  # already in SYSTEM_READ
+    parts = target.split("/")
+    for i, part in enumerate(parts):
+        if part.endswith(".app") and i >= 2:
+            # the tools load frameworks from elsewhere in the bundle (Contents/SharedFrameworks)
+            return "/".join(parts[: i + 1])
     return target
 
 
@@ -209,6 +220,8 @@ def build_profile(ro_count: int = 0, parent_count: int = 0, toolchain: bool = Fa
         '(allow file-write* (subpath (param "WORKDIR")))',
         f"(allow file-write-data {_literals(DEV_NULLS)})",
         ";; the kernel: sysctl reads except the process table; no network, no iokit, no ptrace",
+        '(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))',
+        f'(allow ipc-posix-sem* (ipc-posix-name-prefix "{SEM_PREFIX}"))',
         "(allow sysctl-read)",
         f"(deny sysctl-read {sysctl})",
         "(allow mach-lookup " + " ".join(f'(global-name "{s}")' for s in MACH_SERVICES) + ")",

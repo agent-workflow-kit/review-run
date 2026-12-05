@@ -78,7 +78,9 @@ def test_the_profile_text_holds_only_fixed_strings_and_parameter_names() -> None
     }
     # every quoted string is a fixed path, a service name, a sysctl prefix or a parameter name
     for quoted in re.findall(r'"([^"]*)"', text):
-        assert quoted in names or quoted.startswith(("/", "com.apple.", "kern.")), quoted
+        assert quoted in names or quoted.startswith(("/", "com.apple.", "apple.shm.", "kern.")), (
+            quoted
+        )
 
 
 def test_the_parameters_match_the_names_the_profile_uses() -> None:
@@ -194,7 +196,8 @@ def test_sandbox_exec_must_be_absolute() -> None:
 @pytest.mark.parametrize(
     ("target", "expected"),
     [
-        ("/Applications/Xcode_16.app/Contents/Developer", "/Applications/Xcode_16.app/Contents/Developer"),
+        ("/Applications/Xcode_16.app/Contents/Developer", "/Applications/Xcode_16.app"),
+        ("/Applications/Tools/Dev", "/Applications/Tools/Dev"),
         ("/Library/Developer/CommandLineTools", None),
         ("/Library/Developer/CommandLineTools/usr", None),
         ("/Library/Developer/Other", "/Library/Developer/Other"),

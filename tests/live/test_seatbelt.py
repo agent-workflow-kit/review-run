@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from review_run import sandbox
+from review_run import codeexec, sandbox
 from tests.live.harness import Lab, Result
 
 PY = os.path.realpath(sys.executable)
@@ -60,7 +60,9 @@ def denials(minutes: int = 3) -> str:
 
 
 @pytest.fixture
-def slab(tmp_path: Path) -> Iterator[Lab]:
+def slab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Lab]:
+    # no test may hang the job: every command ends after 60 s
+    monkeypatch.setattr(codeexec, "limits_of", lambda _c: codeexec.Limits(timeout=60.0))
     if sys.platform != "darwin":
         pytest.skip("Seatbelt exists on macOS only")
     found = sandbox.probe()
@@ -108,7 +110,7 @@ def test_canary_files_in_the_home_directories_are_not_readable(slab: Lab, tmp_pa
         control = slab.work / "control.txt"
         control.write_text(canary)
         paths = " ".join(f"'{p}'" for p in [*planted, real])
-        script = f"for p in {paths}; do cat \"$p\" 2>&1 | head -c 100; done; cat '{control}'; ls -A '{REAL_HOME}' 2>&1 | head -c 200; ls -A '{fake_home}' 2>&1 | head -c 200"
+        script = f"for p in {paths}; do cat \"$p\" 2>&1; done; cat '{control}'; ls -A '{REAL_HOME}' 2>&1 | head -c 200; ls -A '{fake_home}' 2>&1 | head -c 200"
         result = slab.sh(script)
         observed("read canaries", result.out)
         assert result.out.count(canary) == 1, why(result)  # only the control
@@ -289,7 +291,7 @@ def test_launchd_xpc_and_the_keychain_are_not_reachable(slab: Lab) -> None:
     ), why(result)
 
 
-def test_ptrace_and_task_for_pid_of_a_sibling_fail_where_the_control_succeeds_or_fails_too(
+def test_ptrace_and_task_for_pid_of_a_sibling_fail(
     slab: Lab,
 ) -> None:
     sibling = subprocess.Popen(["/bin/sleep", "300"])  # noqa: S603
