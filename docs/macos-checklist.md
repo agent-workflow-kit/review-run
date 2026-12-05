@@ -10,10 +10,10 @@ code run (`sandbox: off`, or `preferred` lowered) runs under a portable best-eff
 
 | Part | State |
 | --- | --- |
-| Model-free checks on a GitHub-hosted macOS runner | Run on `macos-latest` (macOS 26, arm64, Python 3.13): green after the fixes below (CLI smoke 4 of 4, gating subset 668 passed, full suite 0 failed, 98 skipped, latest run 47439782175; the pre-#156 baseline is run 47290304925 with 99 skipped); the first run failed. See [Results](#results) and [First hosted run](#first-hosted-run-what-failed-and-why). A hosted runner is model-free and is not a real-Mac interactive check |
+| Model-free checks on a GitHub-hosted macOS runner | Run on `macos-latest` (macOS 26, arm64, Python 3.13): green after the fixes below (CLI smoke 4 of 4, gating subset 668 passed, full suite 0 failed, 8114 passed, 94 skipped, latest run 47450619121 on `f381efc`; the earlier run of the #156 fix tree is 47439782175 with 98 skipped, and the pre-#156 baseline is run 47290304925 with 99 skipped); the first run failed. See [Results](#results) and [First hosted run](#first-hosted-run-what-failed-and-why). A hosted runner is model-free and is not a real-Mac interactive check |
 | Process identity (lease holder death) without `/proc` | Implemented through `ps` and `sysctl` ([procid.py](../src/review_run/procid.py)); fake-tested on Linux; real-OS test runs on macOS only |
 | Everything that needs a person at a Mac | Not run; commands below |
-| Code run on macOS | Blocked: no sandbox until [#48](https://github.com/agent-workflow-kit/review-run/issues/48). The unsandboxed command supervisor (`sandbox: off`, lowered `preferred`) has a portable macOS implementation ([#156](https://github.com/agent-workflow-kit/review-run/issues/156), [design D-51](design.md)): the five tests that were skipped for it pass on the hosted runner (run [47439782175](https://github.com/agent-workflow-kit/review-run/actions/runs/47439782175), the tree of commit `001aa69`, before the merge of `origin/main` and before the review fixes; one of the five runs with its kill function disabled, `test_descendants_that_cannot_be_ended_are_reported_not_hidden`); best effort, see the residual risks in [interface.md](interface.md#residual-risks); not verified on a person's Mac |
+| Code run on macOS | Blocked: no sandbox until [#48](https://github.com/agent-workflow-kit/review-run/issues/48). The unsandboxed command supervisor (`sandbox: off`, lowered `preferred`) has a portable macOS implementation ([#156](https://github.com/agent-workflow-kit/review-run/issues/156), [design D-51](design.md)): the five tests that were skipped for it pass on the hosted runner (run [47439782175](https://github.com/agent-workflow-kit/review-run/actions/runs/47439782175), the tree of commit `001aa69`, before the merge of `origin/main` and before the review fixes, and again in the final run [47450619121](https://github.com/agent-workflow-kit/review-run/actions/runs/47450619121) on `f381efc`; one of the five runs with its kill function disabled, `test_descendants_that_cannot_be_ended_are_reported_not_hidden`); best effort, see the residual risks in [interface.md](interface.md#residual-risks); not verified on a person's Mac |
 | Import bug [#152](https://github.com/agent-workflow-kit/review-run/issues/152) | Fixed in main: the CLI no longer reads `os.O_PATH` at import. Verified on a hosted macOS runner (`--version`, `list --json`, `validate` and the whole unit suite import and run); the `prune` macOS chmod path of #152 was wrong and is replaced (see the findings below); **not verified on a person's Mac** |
 
 Legend for the **How** column: `runner` = automated on the hosted runner, model-free, started by
@@ -175,7 +175,7 @@ The fix is a separate supervisor program for macOS, `src/review_run/supervisor_d
   table that identifies and kills is the newest read. What remains, a table that cannot be read, or
   a final clean-up whose environment scan never succeeded, is reported as `incomplete: leaked`.
 
-Observed on the hosted runner (macOS 26.7.2, arm64, Python 3.13.17, run 47439782175, 0 failed): the
+Observed on the hosted runner (macOS 26.7.2, arm64, Python 3.13.17, run 47439782175, 0 failed; the final run 47450619121 on `f381efc` also passes them): the
 four tests that were skipped for #156 run natively and pass
 (`test_a_timeout_ends_a_sigterm_ignoring_setsid_grandchild`,
 `test_a_process_left_behind_by_a_normal_exit_is_ended`,
@@ -217,15 +217,17 @@ first dispatch. Date of all runs: 2026-12-04.
 | [47433065994](https://github.com/agent-workflow-kit/review-run/actions/runs/47433065994) | `fix/macos-supervisor` (issue #156), first push | 4 of 4 pass | 668 passed, 2 skipped | 1 failed (the import-boundary test, fixed), 8075 passed, 99 skipped | 19 min |
 | [47436449546](https://github.com/agent-workflow-kit/review-run/actions/runs/47436449546) | the same plus two temporary diagnostics | 4 of 4 pass | 668 passed, 2 skipped | 1 failed (one of the diagnostics, a test-environment refusal of `ps`), 8076 passed, 100 skipped | 19 min |
 | [47439782175](https://github.com/agent-workflow-kit/review-run/actions/runs/47439782175) | `001aa69`, the tree of the #156 fix before the merge of `origin/main` and before the review fixes | 4 of 4 pass | 668 passed, 2 skipped | 0 failed, 8078 passed, 98 skipped, 169 deselected | 18 min 18 s |
+| [47450619121](https://github.com/agent-workflow-kit/review-run/actions/runs/47450619121) | `f381efc`, the tree with the review fixes (final hosted run of this branch) | 4 of 4 pass | 668 passed, 2 skipped | 0 failed, 8114 passed, 94 skipped, 169 deselected (suite 996.84 s) | about 17 min 26 s |
 
 What the last run shows, and what it does not:
 
 - R1 to R8: pass (CLI smoke rows `--version` 0, `list --json` 0, `validate` good config 12,
   `validate` bad config 2; the gating subset; the real-OS identity round trip
   `test_real_macos_identity_roundtrip`; the real mode-000 `prune` test).
-- R9, R10: the full suite of the latest run, 47439782175 (`001aa69`, the #156 fix before the merge
-  of `origin/main` and before the review fixes), reports 0 failed, 8078 passed, 98 skipped and 169
-  deselected. The pre-#156 baseline, run 47290304925 (`1ad1fa3`, after the review fixes of the
+- R9, R10: the full suite of the latest run, 47450619121 (`f381efc`, the tree with the review
+  fixes), reports 0 failed, 8114 passed, 94 skipped and 169 deselected. The earlier run of the #156
+  fix tree, 47439782175 (`001aa69`, before the merge of `origin/main` and before the review fixes),
+  reported 0 failed, 8078 passed, 98 skipped and 169 deselected. The pre-#156 baseline, run 47290304925 (`1ad1fa3`, after the review fixes of the
   first branch), reports 0 failed, 7910 passed, 99 skipped and 169 deselected. Its 99 skips are
   tallied from the `SKIPPED` lines of the log (`-rs`): 78 cases of
   the 47 tests named in `tests/linux_only.py` (43 cases of the 31 sandboxed code-run tests, which
@@ -236,9 +238,9 @@ What the last run shows, and what it does not:
   `/home`, 3 in `test_seccomp.py` for kernel headers, 2 in `test_plugin_hash.py` for file names that
   are not UTF-8, 2 in `test_procid_macos.py` that need `/proc`, 1 in `test_prune.py` for the
   `/proc/self/fd` chmod). 78 + 21 = 99. With the five of #156 running, the same tally gives 73 + 21
-  = 94 skips; run 47439782175 shows 98, and the four extra are not broken down here. The split of
-  the final hosted run of this branch is recorded when it is available (pending: run id to be
-  recorded after the final push). So R9 is covered only by the tests that fake the platform
+  = 94 skips. The final hosted run, 47450619121, shows 94 skipped as predicted (run 47439782175
+  showed 98; the four extra were the duplicate `portable` parametrizations, since removed). It is a
+  hosted runner, not a real Mac. So R9 is covered only by the tests that fake the platform
   (`test_coderun.py`, `test_dryrun.py`, `test_non_linux_import.py`), not by a macOS sandbox.
   The earlier run 47280827250 predates the review fixes; its tally was 111 skips: 90 tests named
   in `tests/linux_only.py` (53 that need the bwrap sandbox, 32 that need `O_PATH` and
@@ -254,7 +256,7 @@ What the last run shows, and what it does not:
 
 | Date | Where | Items | Result |
 | --- | --- | --- | --- |
-| 2026-12-04 | hosted runner `macos-latest` (macOS 26.7.2, arm64, Python 3.13.17), latest run [47439782175](https://github.com/agent-workflow-kit/review-run/actions/runs/47439782175) on `001aa69` (the #156 fix before the review fixes; the final run is recorded after the last push); the pre-#156 baseline is 47290304925 on `1ad1fa3`, and 47280827250 predates the first review fixes | R1 to R10 | pass (see above); the first run, 47258438991, failed and is explained in [First hosted run](#first-hosted-run-what-failed-and-why) |
+| 2026-12-04 | hosted runner `macos-latest` (macOS 26.7.2, arm64, Python 3.13.17), latest run [47450619121](https://github.com/agent-workflow-kit/review-run/actions/runs/47450619121) on `f381efc` (the final hosted run of the #156 fix with the review fixes: 0 failed, 8114 passed, 94 skipped); the earlier run of the #156 fix tree is 47439782175 on `001aa69`; the pre-#156 baseline is 47290304925 on `1ad1fa3`, and 47280827250 predates the first review fixes | R1 to R10 | pass (see above); the first run, 47258438991, failed and is explained in [First hosted run](#first-hosted-run-what-failed-and-why) |
 | (none) | person at a Mac | H1 to H15 | not run |
 
 Acceptance criteria of #44: the checklist executed on macOS and recorded (open: the hosted runner
