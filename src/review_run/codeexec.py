@@ -386,7 +386,7 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
     if plan is None:  # no profile was prepared: never run anything unsandboxed by accident
         return CodeRunInput.skipped("sandbox_unavailable")
     sandboxed = plan.argv is not None
-    seatbelt = sandboxed and plan.decision.mechanism == "seatbelt"  # macOS (D-51)
+    seatbelt = sandboxed and plan.decision.mechanism == "seatbelt"  # macOS (D-52)
     if not sandboxed and plan.decision.mode not in ("off", "preferred"):
         # an unsandboxed plan exists only for a decision that allows it: fail closed
         return CodeRunInput.skipped("sandbox_unavailable")
