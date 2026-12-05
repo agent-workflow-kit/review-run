@@ -136,6 +136,7 @@ class Upstream:
         self.port: int = self.sock.getsockname()[1]
         self.accepted = 0
         self.received = bytearray()
+        self.eof = threading.Event()  # a connection was closed by its peer
         self._payload = payload
         self._echo = echo
         self._stop = False
@@ -162,6 +163,7 @@ class Upstream:
             while True:
                 data = conn.recv(65536)
                 if not data:
+                    self.eof.set()
                     break
                 self.received += data
                 if self._echo:
@@ -992,3 +994,96 @@ def test_a_test_hook_name_is_never_passed_by_production_code() -> None:
                 assert node.name.split(".")[-1] != "UnsafeTestHooks", path
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 assert "UnsafeTestHooks" not in node.value, path
+
+
+# -- the pending-bytes check and send path with high descriptor numbers ------------------------
+
+
+def _high_fd(sock: socket.socket, at: int = 1100) -> socket.socket:
+    """A socket for the same connection whose descriptor number is at least ``at``."""
+    import fcntl
+
+    fd = fcntl.fcntl(sock.fileno(), fcntl.F_DUPFD, at)
+    return socket.socket(fileno=fd)
+
+
+def test_has_pending_bytes_works_for_a_descriptor_above_1024() -> None:
+    a, b = socket.socketpair()
+    high = _high_fd(b)
+    try:
+        assert high.fileno() >= 1024
+        assert netgateway.has_pending_bytes(high) is False
+        a.sendall(b"x")
+        time.sleep(0.1)
+        assert netgateway.has_pending_bytes(high) is True
+    finally:
+        high.close()
+        a.close()
+        b.close()
+
+
+def test_has_pending_bytes_cannot_tell_means_pending() -> None:
+    a, b = socket.socketpair()
+    b.close()
+    try:
+        assert netgateway.has_pending_bytes(b) is True  # closed object: cannot tell, refuse
+    finally:
+        a.close()
+
+
+def test_relay_copies_both_ways_with_descriptors_above_1024() -> None:
+    c1, c2 = socket.socketpair()
+    u1, u2 = socket.socketpair()
+    hc, hu = _high_fd(c2), _high_fd(u1)
+    c2.close()
+    u1.close()
+    try:
+        assert hc.fileno() >= 1024 and hu.fileno() >= 1024
+
+        def feed() -> None:  # larger than the socket buffers: the send path waits
+            c1.sendall(b"ping" * 100000)
+            c1.shutdown(socket.SHUT_WR)
+
+        threading.Thread(target=feed).start()
+        received = bytearray()
+
+        def drain() -> None:
+            u2.settimeout(5)
+            while block := u2.recv(65536):
+                received.extend(block)
+            u2.shutdown(socket.SHUT_WR)
+
+        thread = threading.Thread(target=drain)
+        thread.start()
+        done = netgateway.relay(
+            hc,
+            hu,
+            reserve_up=lambda n: n,
+            reserve_down=lambda n: n,
+            idle=5.0,
+            total=10.0,
+            stop=threading.Event(),
+        )
+        thread.join(5)
+        assert done.up == 400000 and len(received) == 400000
+    finally:
+        for s in (hc, hu, c1, u2):
+            s.close()
+
+
+def test_a_failure_at_the_pending_bytes_step_closes_upstream_and_records_the_denial(
+    private: Path, started: Callable[..., Proxy], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    up = Upstream()
+
+    def boom(conn: socket.socket) -> bool:
+        raise ValueError("filedescriptor out of range in select()")
+
+    monkeypatch.setattr(netgateway, "has_pending_bytes", boom)
+    proxy = started(private, test_hooks=to_local(up))
+    reply = talk(proxy, head(), read=1.0)
+    assert b"HTTP/1.1 200" not in reply
+    assert up.accepted == 1 and up.eof.wait(3), "the upstream connection must be closed"
+    report = proxy.report()
+    assert report["denied"] == 1 and report["events"][0]["reason"] == "malformed"
+    up.close()

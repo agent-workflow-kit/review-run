@@ -356,7 +356,13 @@ class Proxy:
         upstream = self._open(conn, host, port)
         if upstream is None:
             return
-        if netgateway.has_pending_bytes(conn):  # sent before the 200: refuse, forward nothing
+        # Best effort: a client must wait for the 200. Bytes that arrive between this check and
+        # the 200 are relayed, to the already judged host only, so this is not a security boundary.
+        try:
+            early = netgateway.has_pending_bytes(conn)
+        except Exception:  # whatever went wrong, refuse and release the upstream
+            early = True
+        if early:
             upstream.close()
             self._deny(conn, host, port, "malformed")
             return

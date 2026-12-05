@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import errno
 import os
-import select
 import selectors
 import socket
 import threading
@@ -233,15 +232,24 @@ def read_head(
         buf += block
 
 
+def _ready(conn: socket.socket, events: int, timeout: float) -> bool:
+    """Whether ``conn`` is ready for ``events`` within ``timeout`` seconds. Unlike
+    ``select.select`` this works for any descriptor number."""
+    with selectors.DefaultSelector() as sel:
+        sel.register(conn, events)
+        return bool(sel.select(timeout))
+
+
 def has_pending_bytes(conn: socket.socket) -> bool:
-    """Whether the peer has already sent data that nobody read (never blocks, never consumes)."""
+    """Whether the peer has already sent data that nobody read (never blocks, never consumes).
+    When that cannot be told the answer is ``True``: the caller refuses."""
     try:
-        if not select.select([conn], [], [], 0)[0]:
+        if not _ready(conn, selectors.EVENT_READ, 0):
             return False
         conn.settimeout(0.0)  # a read that would wait raises instead
         return len(conn.recv(1, socket.MSG_PEEK)) > 0
-    except OSError:  # a reset, or nothing after all: no data
-        return False
+    except (OSError, ValueError):  # cannot tell (a reset, a bad descriptor): fail closed
+        return True
 
 
 # -- resolving and connecting ----------------------------------------------------------------------
@@ -321,7 +329,6 @@ def relay(
     client: socket.socket,
     upstream: socket.socket,
     *,
-    first: bytes = b"",
     reserve_up: Callable[[int], int],
     reserve_down: Callable[[int], int],
     idle: float,
@@ -331,8 +338,7 @@ def relay(
 ) -> Relayed:
     """Copy both ways until both sides ended or a limit hit. ``reserve_up(n)`` and
     ``reserve_down(n)`` return how many of ``n`` bytes may still be sent in that direction
-    (the run's budget; 0 ends the tunnel with ``cap_up`` or ``cap_down``). ``first`` is client
-    data that arrived with the request head."""
+    (the run's budget; 0 ends the tunnel with ``cap_up`` or ``cap_down``)."""
     out = Relayed()
     began = clock()
     last = began
@@ -353,21 +359,15 @@ def relay(
                 left = idle - (clock() - last)
                 if left <= 0 or stop.is_set():
                     return False
-                select.select([], [dest], [], min(left, 1.0))
+                try:
+                    _ready(dest, selectors.EVENT_WRITE, min(left, 1.0))
+                except (OSError, ValueError):
+                    return False
             except OSError:
                 return False
         return True
 
     try:
-        if first:
-            got = reserve_up(len(first))
-            if got < len(first):
-                out.ended = "cap_up"
-                return out
-            if not send_all(upstream, first):
-                out.ended = "error"
-                return out
-            out.up += len(first)
         while open_dirs:
             if stop.is_set():
                 out.ended = "stop"
