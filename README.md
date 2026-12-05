@@ -4,7 +4,7 @@ Run a review skill on a pull request and store the resulting review draft.
 
 ## Status
 
-Implemented in the 0.x series, including the code run. Commands: `run`, `resume`, `wait`, `list`, `show`, `reconcile`, `prune`, `cancel`, `cron`, `export`, `validate`, `label` and `tui`. The real-bubblewrap suite is in `tests/live` ([`docs/live-tests.md`](docs/live-tests.md)). The billed evaluation of the default skill and of paging (issue #43) is `make evals`, run by hand and never in `make verify` or CI; its design, results and limits are in [`docs/evals.md`](docs/evals.md). Not done yet: the rest of the live suite and the macOS checklist run (issues #25, #31, #42, #44) and the 1.0 readiness review (#45), so it is not declared stable and the interface document is still headed 0.1.0-design. The rules are in [`docs/interface.md`](docs/interface.md), the decisions in [`docs/design.md`](docs/design.md) and the staged plan in [`docs/plan.md`](docs/plan.md).
+Implemented in the 0.x series, including the code run. Commands: `run`, `resume`, `wait`, `list`, `show`, `reconcile`, `prune`, `cancel`, `cron`, `export`, `validate`, `label` and `tui`. The real-bubblewrap suite is in `tests/live` ([`docs/live-tests.md`](docs/live-tests.md)). The billed evaluation of the default skill and of paging (issue #43) is `make evals`, run by hand and never in `make verify` or CI; its design, results and limits are in [`docs/evals.md`](docs/evals.md). Not done yet: the rest of the live suite and the macOS checklist run (issues #42 and #44, both needing a human on real hardware) and the 1.0 readiness review (#45, prepared in [`docs/1.0-readiness.md`](docs/1.0-readiness.md)), so it is not declared stable and the interface document is still headed 0.1.0-design. The rules are in [`docs/interface.md`](docs/interface.md), the decisions in [`docs/design.md`](docs/design.md) and the staged plan in [`docs/plan.md`](docs/plan.md).
 
 ## Layer
 
@@ -61,6 +61,15 @@ uv tool install git+https://github.com/agent-workflow-kit/review-run
 
 Quick-start note: review-run refuses a bundled plugin directory that group or others can write to, so a clone or install made under `umask 002` (the default on some distributions) ends every run, and `review-run validate`, with `config_invalid`. The message names the fix. For a clone run in the checkout it is `chmod -R g-w,o-w plugin`; for an installed copy the message prints the path to use. The check is deliberate (the plugin is trusted input) and is not relaxed.
 
+## Quick start
+
+1. Install the sibling tools review-run calls, each the same way as review-run (`uv tool install git+https://github.com/agent-workflow-kit/<tool>` for `forgectl`, `pr-comment`, `agent-spawn` and `claude-session`; `wtctl` too if you will use `run_pr_code`). Until they are on `PATH`, `review-run validate` exits 12 naming the first missing one. Also have `tmux` (agent-spawn needs it), and for the code run `bwrap` and `socat`.
+2. `uv tool install` warns when its bin directory is not on `PATH`; run `uv tool update-shell` and open a new shell.
+3. Log in to the git host (`gh auth login` for github.com; forgectl calls `gh` and exits `auth_required` without a credential) and to Claude Code (`claude`, then `/login`).
+4. `review-run --version`, then `review-run validate`. It reads and changes nothing, calls no model and exits 0 with `ok` when the config loads, the siblings meet their minimum versions and the bundled plugin directory is accepted (see the umask note above).
+5. `review-run run --dry-run <pr-url>` prints what a run would do (resolved skill and settings, the launch command, the manifest, the sibling versions) without starting a session or calling a model. It does read the pull request through forgectl.
+6. `review-run run <pr-url>` runs the default skill and blocks until `done`, `escalated` or `failed`; add `--model haiku` for a cheap first run. The draft is stored, never posted: `review-run show <run> --draft` prints it and posting is pr-comment's job.
+
 ## Documentation
 
 - System architecture: [`../awkit-docs/architecture.md`](../awkit-docs/architecture.md) ([published](https://github.com/agent-workflow-kit/awkit-docs/blob/main/architecture.md))
@@ -68,6 +77,7 @@ Quick-start note: review-run refuses a bundled plugin directory that group or ot
 - This tool's design: [`docs/design.md`](docs/design.md)
 - This tool's interface: [`docs/interface.md`](docs/interface.md)
 - This tool's plan: [`docs/plan.md`](docs/plan.md)
+- 1.0 readiness (traceability, open gates, cut procedure): [`docs/1.0-readiness.md`](docs/1.0-readiness.md)
 
 ## License
 
