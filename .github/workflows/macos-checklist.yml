@@ -177,6 +177,13 @@ jobs:
           echo $$ > "$RUNNER_TEMP/startpid"
           uv run pytest -p no:cacheprovider -m live_seatbelt tests/live/test_seatbelt.py -rA -s -q 2>&1 | tee "$RUNNER_TEMP/seatbelt.log"
           rc=${PIPESTATUS[0]}
+          # a run where the tests were skipped (or never ran) is a failure, not a pass: the table
+          # has 29 tests; fewer than 20 passing means the suite did not really run
+          passed=$(grep -Eo '[0-9]+ passed' "$RUNNER_TEMP/seatbelt.log" | tail -1 | grep -Eo '[0-9]+' || true)
+          if [ "${passed:-0}" -lt 20 ]; then
+            echo "::error::only ${passed:-0} Seatbelt tests passed (need at least 20); skipped tests are not a pass"
+            [ "$rc" -eq 0 ] && rc=1
+          fi
           { echo "### Seatbelt observed"; echo '```'; grep -h 'SEATBELT-OBSERVED' "$RUNNER_TEMP/seatbelt.log" | cut -c1-300; echo '```'; echo "### Seatbelt process-table variants"; echo '```'; grep -h 'SEATBELT-VARIANTS' "$RUNNER_TEMP/seatbelt.log" | cut -c1-400; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 

@@ -76,6 +76,14 @@ def slab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Lab]:
     yield Lab.make(tmp_path, mode="preferred")  # `required` never uses Seatbelt (D-52)
 
 
+def test_the_live_suite_sees_the_real_platform() -> None:
+    """The unit suite patches ``sandbox.sys`` to Linux; a live test must see the machine's own
+    platform, or every test here skips as "the probe says unavailable" (run 47482592530)."""
+    assert sandbox.sys is sys
+    if sys.platform == "darwin":
+        assert sandbox.sys.platform == "darwin"
+
+
 def why(result: Result) -> str:
     return f"{result.text!r} doc={result.doc} denials:\n{denials()}"
 

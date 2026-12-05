@@ -67,6 +67,13 @@ def no_real_bwrap() -> None:  # replaces tests/conftest.py's: the real bwrap is 
     return None
 
 
+@pytest.fixture(autouse=True)
+def linux_sandbox_platform() -> None:  # replaces the unit suite's: the real platform
+    """The unit suite's seam that says Linux on every host must not reach a live test: the macOS
+    Seatbelt probe would never see ``darwin`` and every Seatbelt test would skip."""
+    return None
+
+
 def unusable_reason() -> str | None:
     """Why the real profile cannot run here (None when it can)."""
     if not os.environ.get("PATH"):

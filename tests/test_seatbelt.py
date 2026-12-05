@@ -369,7 +369,7 @@ def test_the_linux_decision_is_still_bwrap() -> None:
 
 
 def test_the_host_tool_names_the_mechanism(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert sandbox.host_tool() == ("sandbox-exec" if sys.platform == "darwin" else "bwrap")
+    assert sandbox.host_tool() == "bwrap"  # the autouse seam says Linux on every host
     monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "darwin"}))
     assert sandbox.host_tool() == "sandbox-exec"
 

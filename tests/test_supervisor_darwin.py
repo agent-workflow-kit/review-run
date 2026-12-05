@@ -797,6 +797,7 @@ def test_the_linux_supervisor_never_gets_the_session_flag(
         return real(args, *a, **kw)
 
     monkeypatch.setattr(gateway.subprocess, "Popen", spy)
+    monkeypatch.setattr(gateway, "_PLATFORM", "linux")  # the Linux supervisor, on any host
     out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
     handle = gateway.start_command(
         ["/bin/true"], env={"PATH": "/usr/bin"}, out_fd=out_fd, supervised=True,
