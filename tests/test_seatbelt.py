@@ -304,21 +304,43 @@ def test_probe_on_darwin_goes_to_seatbelt_and_elsewhere_to_nothing(
 OK = Probe("ok", SBX, mechanism="seatbelt")
 
 
-def test_required_runs_under_seatbelt_when_the_probe_is_ok() -> None:
-    decision = sandbox.decide("required", lambda: OK)
+def test_preferred_runs_under_seatbelt_when_the_probe_is_ok() -> None:
+    decision = sandbox.decide("preferred", lambda: OK)
     assert (decision.sandboxed, decision.mechanism, decision.bwrap) == (True, "seatbelt", SBX)
-    assert decision.audit_sandbox == "required"
+    assert (decision.lowered, decision.audit_sandbox) == (False, "required")
 
 
-@pytest.mark.parametrize(
-    ("state", "reason"),
-    [("unsupported", "sandbox_unsupported"), ("unavailable", "sandbox_unavailable")],
-)
-def test_required_skips_when_the_probe_fails_and_preferred_lowers(state: str, reason: str) -> None:
+def test_required_never_runs_under_seatbelt_even_when_the_probe_is_ok() -> None:
+    with pytest.raises(SandboxSkip) as skip:
+        sandbox.decide("required", lambda: OK)
+    assert skip.value.reason == "sandbox_unsupported" and not skip.value.filter_missing
+    assert sandbox.would_skip("required", OK) == "sandbox_unsupported"
+    assert sandbox.would_skip("preferred", OK) is None
+
+
+def test_required_on_macos_skips_without_probing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "darwin"}))
+    probed: list[str] = []
+
+    def probe() -> Probe:
+        probed.append("probe")
+        return OK
+
+    with pytest.raises(SandboxSkip) as skip:
+        sandbox.decide("required", probe)
+    assert skip.value.reason == "sandbox_unsupported" and probed == []
+    assert sandbox.decide("preferred", probe).mechanism == "seatbelt" and probed == ["probe"]
+    assert sandbox.decide("off", probe).sandboxed is False
+
+
+@pytest.mark.parametrize("state", ["unsupported", "unavailable"])
+def test_required_skips_when_the_probe_fails_and_preferred_lowers(state: str) -> None:
     found = Probe(state, SBX if state == "unavailable" else None, mechanism="seatbelt")
     with pytest.raises(SandboxSkip) as skip:
         sandbox.decide("required", lambda: found)
-    assert skip.value.reason == reason and not skip.value.filter_missing
+    assert skip.value.reason == "sandbox_unsupported" and not skip.value.filter_missing
+    assert sandbox.would_skip("required", found) == "sandbox_unsupported"
+    assert sandbox.would_skip("preferred", found) is None
     lowered = sandbox.decide("preferred", lambda: found)
     assert (lowered.sandboxed, lowered.lowered) == (False, True)
     assert sandbox.decide("off").sandboxed is False
@@ -410,7 +432,7 @@ def work(tmp_path: Path) -> Path:
 
 
 def mac_config(command: list[str], **extra: Any) -> dict[str, Any]:
-    return {"command": command, "sandbox": "required", **extra}
+    return {"command": command, "sandbox": "preferred", **extra}
 
 
 def test_prepare_builds_a_seatbelt_plan(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -487,15 +509,19 @@ def test_prepare_refuses_a_bad_ro_bind_before_making_anything(work: Path) -> Non
     assert skip.value.reason == "ro_bind_refused" and list(work.iterdir()) == []
 
 
-def test_a_probe_failure_is_the_skip_and_a_lowered_plan_has_no_argv(work: Path) -> None:
+def test_required_skips_and_a_failed_probe_lowers_preferred_with_no_argv(work: Path) -> None:
     bad = Probe("unavailable", SBX, mechanism="seatbelt")
-    with pytest.raises(SandboxSkip) as skip:
-        with sandbox.prepare(mac_config(["x"]), str(work), probe_fn=lambda: bad, host_env={}):
-            pass
-    assert skip.value.reason == "sandbox_unavailable"
-    with sandbox.prepare(
-        {**mac_config(["x"]), "sandbox": "preferred"}, str(work), probe_fn=lambda: bad, host_env={}
-    ) as plan:
+    for probe in (OK, bad):  # Seatbelt is never what `required` means, whatever the probe says
+        with pytest.raises(SandboxSkip) as skip:
+            with sandbox.prepare(
+                {**mac_config(["x"]), "sandbox": "required"},
+                str(work),
+                probe_fn=lambda probe=probe: probe,
+                host_env={},
+            ):
+                pass
+        assert skip.value.reason == "sandbox_unsupported" and list(work.iterdir()) == []
+    with sandbox.prepare(mac_config(["x"]), str(work), probe_fn=lambda: bad, host_env={}) as plan:
         assert plan.argv is None and plan.decision.lowered and list(work.iterdir()) == []
 
 

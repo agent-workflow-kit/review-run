@@ -376,3 +376,30 @@ def test_the_sandbox_default_comes_from_the_config_module(
     )
     res = cli("--json", "validate", config=CODE)
     assert res.envelope()["warnings"] == ["sandbox_lowered"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "state", "expected"),
+    [
+        (
+            "required",
+            "ok",
+            ["sandbox_unsupported"],
+        ),  # Seatbelt is weaker than bwrap: never `required`
+        ("required", "unavailable", ["sandbox_unsupported"]),
+        ("preferred", "ok", []),  # the code run is sandboxed by Seatbelt
+        ("preferred", "unavailable", ["sandbox_lowered"]),
+        ("preferred", "unsupported", ["sandbox_lowered"]),
+        ("off", "ok", []),
+    ],
+)
+def test_macos_sandbox_warnings(  # type: ignore[no-untyped-def]
+    cli, monkeypatch: pytest.MonkeyPatch, mode: str, state: str, expected: list[str]
+) -> None:
+    monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "darwin"}))
+    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: Probe(state, mechanism="seatbelt"))
+    res = cli("--json", "validate", config=f"{CODE}      sandbox: {mode}\n")
+    assert res.code == 0
+    doc = res.envelope()
+    validate_against("cli/validate.json", doc)
+    assert doc["warnings"] == expected

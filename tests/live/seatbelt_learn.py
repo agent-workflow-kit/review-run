@@ -141,7 +141,7 @@ def main() -> int:
             extra = "\n".join(sorted(learned))
             new = 0
             for name, command, ro in workloads(scratch):
-                config = {"command": command, "sandbox": "required", "ro_binds": ro}
+                config = {"command": command, "sandbox": "preferred", "ro_binds": ro}
                 with sandbox.prepare(
                     config,
                     scratch,

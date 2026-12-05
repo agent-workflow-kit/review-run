@@ -68,7 +68,7 @@ def slab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Lab]:
     found = sandbox.probe()
     if found.state != "ok":
         pytest.skip(f"the Seatbelt probe says {found.state}")
-    yield Lab.make(tmp_path)
+    yield Lab.make(tmp_path, mode="preferred")  # `required` never uses Seatbelt (D-52)
 
 
 def why(result: Result) -> str:
@@ -77,6 +77,37 @@ def why(result: Result) -> str:
 
 def py(lab: Lab, code: str, **kw: object) -> Result:
     return lab.run([PY, "-I", "-c", textwrap.dedent(code)], config=CONFIG, **kw)  # type: ignore[arg-type]
+
+
+def test_required_skips_the_code_run_on_macos_and_preferred_uses_seatbelt(tmp_path: Path) -> None:
+    """``required`` means the ``bwrap`` profile: on macOS it is ``skipped(sandbox_unsupported)``
+    even though the Seatbelt probe is ``ok``; ``preferred`` is sandboxed by Seatbelt."""
+    if sys.platform != "darwin":
+        pytest.skip("Seatbelt exists on macOS only")
+    found = sandbox.probe()
+    if found.state != "ok":
+        pytest.skip(f"the Seatbelt probe says {found.state}")
+    work = tmp_path / "wt-aaaaaaaa"
+    work.mkdir(mode=0o700)
+    env = {"PATH": os.environ.get("PATH", "")}
+    with pytest.raises(sandbox.SandboxSkip) as skip:
+        with sandbox.prepare(
+            {"command": ["/usr/bin/true"], "sandbox": "required"}, str(work), host_env=env
+        ):
+            pass
+    observed("required", f"skipped({skip.value.reason})")
+    assert skip.value.reason == "sandbox_unsupported"
+    with sandbox.prepare(
+        {"command": ["/usr/bin/true"], "sandbox": "preferred"}, str(work), host_env=env
+    ) as plan:
+        observed(
+            "preferred", f"mechanism={plan.decision.mechanism} lowered={plan.decision.lowered}"
+        )
+        assert (
+            plan.decision.mechanism == "seatbelt"
+            and plan.argv is not None
+            and not plan.decision.lowered
+        )
 
 
 # -- the attack table ---------------------------------------------------------------------------
@@ -467,7 +498,7 @@ def bounded(lab: Lab, command: list[str], seconds: float = 20.0) -> tuple[str, i
     """The prepared profile run directly, ended by its own process group after ``seconds``: for
     calls that may block in the kernel (``task_for_pid`` waits for an authorization dialog when
     nothing denies it). Returns the output and the exit code, or ``HUNG`` and None."""
-    cfg = {"command": command, "sandbox": "required", **CONFIG}
+    cfg = {"command": command, "sandbox": "preferred", **CONFIG}
     env = {"PATH": os.environ.get("PATH", "")}
     with sandbox.prepare(cfg, str(lab.work), host_env=env) as plan:
         assert plan.argv is not None

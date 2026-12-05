@@ -110,6 +110,12 @@ def host_tool() -> str:
     return "sandbox-exec" if sys.platform.startswith("darwin") else "bwrap"
 
 
+def required_unsupported() -> bool:
+    """True where ``sandbox: required`` cannot be met whatever the probe says: macOS, whose only
+    mechanism (Seatbelt) is weaker than the bwrap profile ``required`` means (D-52)."""
+    return sys.platform.startswith("darwin")
+
+
 def filter_missing_text(reason: str) -> str:
     """The plain warning for a skip caused by a missing filter (a fixed phrase)."""
     why = (
@@ -306,6 +312,8 @@ class Decision:
 
 def would_skip(mode: str, found: Probe) -> str | None:
     """The sandbox-derived skip reason for ``mode`` and a probe result (step 2), or None."""
+    if mode == "required" and found.mechanism == "seatbelt":
+        return "sandbox_unsupported"  # Seatbelt is never what ``required`` means (D-52)
     if mode == "off" or found.state == "ok":
         return None
     if mode == "preferred" and not found.filter_missing:
@@ -314,7 +322,9 @@ def would_skip(mode: str, found: Probe) -> str | None:
 
 
 def decide(mode: str, probe_fn: Callable[[], Probe] = probe) -> Decision:
-    """Step 2. ``off`` never probes. ``required`` without a usable sandbox raises ``SandboxSkip``;
+    """Step 2. ``off`` never probes. ``required`` without a usable sandbox raises ``SandboxSkip``,
+    always on macOS (``sandbox_unsupported``, no probe: Seatbelt is weaker than bwrap, so only
+    ``preferred`` uses it);
     ``preferred`` lowers only when there is no usable bwrap, and skips (never lowers) when bwrap
     works but its seccomp filter is missing (``Probe.filter_missing``). An unknown mode is
     refused as unavailable (never an unsandboxed run)."""
@@ -322,7 +332,11 @@ def decide(mode: str, probe_fn: Callable[[], Probe] = probe) -> Decision:
         return Decision("off", sandboxed=False)
     if mode not in ("required", "preferred"):
         raise SandboxSkip("sandbox_unavailable")
+    if mode == "required" and required_unsupported():
+        raise SandboxSkip("sandbox_unsupported")  # no probe: the answer does not depend on it
     found = probe_fn()
+    if mode == "required" and found.mechanism == "seatbelt":
+        raise SandboxSkip("sandbox_unsupported")
     if found.state == "ok" and found.path is not None:
         return Decision(mode, sandboxed=True, bwrap=found.path, mechanism=found.mechanism)
     reason = would_skip(mode, found)
