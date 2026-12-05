@@ -290,7 +290,7 @@ Run 2026-12-05 on the same host (bubblewrap 0.13.1, Linux 5.15.0-179, x86_64; th
 | the host's own name and every other name on the host's `/etc/hosts` lines | `EAI_NONAME`, not resolved; none appears in the file the sandbox reads |
 | `getaddrinfo("example.com")` (plain, with `AI_ADDRCONFIG`), `gethostbyname`, the C library | `EAI_NONAME` (-2) in under 1 ms each (the test bound is 1 s): no timeout loop |
 
-The seccomp filter is unchanged. The unit tests (`tests/test_sandbox.py`, the last block) pin the argv, the content, that no host `/etc` file for names is bound and that the descriptors are closed.
+The whole real-bubblewrap suite (`make live-bwrap`) on the final tree: 107 passed, 3 skipped (the same three as before: the heavy 2.4 GB test, the core-pattern test, the pytest-of-a-small-project test). The filter-less control of the nested-namespace test now passes the descriptors of the plan to `bwrap` (the synthetic files are bound by descriptor). The seccomp filter is unchanged. The unit tests (`tests/test_sandbox.py`, the last block) pin the argv, the content, that no host `/etc` file for names is bound and that the descriptors are closed.
 
 ## Round trip (issue #25)
 

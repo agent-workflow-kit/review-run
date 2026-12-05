@@ -282,8 +282,14 @@ def test_a_nested_user_namespace_is_also_refused_without_the_filter(lab: Lab) ->
         i = argv.index("--seccomp")
         del argv[i : i + 2]
         done = subprocess.run(  # noqa: S603
-            argv, capture_output=True, text=True, timeout=30, env=plan.env, check=False
-        )
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=plan.env,
+            check=False,
+            pass_fds=plan.pass_fds,
+        )  # the synthetic /etc files are bound by descriptor
     assert done.stdout.count("No space left on device") == 2, done.stdout + done.stderr
     assert "unshare -1 28" in done.stdout, done.stdout
 
