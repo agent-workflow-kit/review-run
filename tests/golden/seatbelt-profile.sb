@@ -1,0 +1,35 @@
+(version 1)
+(deny default)
+;; processes: fork and exec inside the trees, signal only the sandbox's own processes
+(allow process-fork)
+(allow process-exec*
+    (subpath "/usr/bin") (subpath "/usr/sbin") (subpath "/usr/lib") (subpath "/usr/libexec") (subpath "/usr/share") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library/Apple") (subpath "/Library/Developer/CommandLineTools") (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone") (subpath "/private/etc/ssl")
+    (subpath (param "WORKDIR"))
+    (subpath (param "RO0"))
+    (subpath (param "TOOLCHAIN")))
+(allow signal (target same-sandbox))
+;; files: read, map and execute the trees; write the throwaway; stat the parents
+(allow file-read*
+    (subpath "/usr/bin") (subpath "/usr/sbin") (subpath "/usr/lib") (subpath "/usr/libexec") (subpath "/usr/share") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library/Apple") (subpath "/Library/Developer/CommandLineTools") (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone") (subpath "/private/etc/ssl")
+    (subpath (param "WORKDIR"))
+    (subpath (param "RO0"))
+    (subpath (param "TOOLCHAIN"))
+    (literal "/") (literal "/private/var/select/sh") (literal "/private/var/select/developer_dir") (literal "/private/etc/passwd") (literal "/private/etc/group") (literal "/private/etc/localtime") (literal "/private/etc/gitconfig") (literal "/private/etc/shells") (literal "/private/etc/paths") (literal "/var/db/xcode_select_link") (literal "/Library/Preferences/com.apple.dt.Xcode.plist") (literal "/Library/Preferences/.GlobalPreferences.plist")
+    (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/zero") (literal "/dev/null") (literal "/dev/dtracehelper"))
+(allow file-map-executable
+    (subpath "/usr/bin") (subpath "/usr/sbin") (subpath "/usr/lib") (subpath "/usr/libexec") (subpath "/usr/share") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library/Apple") (subpath "/Library/Developer/CommandLineTools") (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone") (subpath "/private/etc/ssl")
+    (subpath (param "WORKDIR"))
+    (subpath (param "RO0"))
+    (subpath (param "TOOLCHAIN")))
+(allow file-read-metadata
+    (literal "/") (literal "/usr") (literal "/var") (literal "/etc") (literal "/tmp") (literal "/private") (literal "/private/etc") (literal "/private/var") (literal "/private/var/db") (literal "/private/var/select") (literal "/var/db") (literal "/Library") (literal "/Library/Developer") (literal "/dev") (literal "/Applications") (literal "/Volumes") (literal "/System/Volumes") (literal "/System/Volumes/Data") (literal (param "PARENT0")) (literal (param "PARENT1")))
+(allow file-write* (subpath (param "WORKDIR")))
+(allow file-write-data (literal "/dev/null") (literal "/dev/dtracehelper"))
+;; the kernel: sysctl reads except the process table; no network, no iokit, no ptrace
+(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))
+(allow ipc-posix-sem* (ipc-posix-name-prefix "/mp-"))
+(allow sysctl-read)
+(deny sysctl-read (sysctl-name-prefix "kern.proc") (sysctl-name-prefix "kern.procargs") (sysctl-name-prefix "kern.nisdomainname"))
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.bsd.dirhelper") (global-name "com.apple.logd") (global-name "com.apple.system.notification_center"))
+;; last: no process-info about other processes (later rules win)
+(deny process-info* (target others))

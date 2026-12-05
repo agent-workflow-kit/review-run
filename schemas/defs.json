@@ -488,7 +488,7 @@
             "supervisor_lost",
             "leaked"
           ],
-          "description": "Optional, present only when the command's end is not a clean result: its supervisor ended without a final status, or descendants could not be ended (an unsandboxed command only). Then status is failed with neither an exit code nor a signal. Absent otherwise."
+          "description": "Optional, present only when the command's end is not a clean result: its supervisor ended without a final status, or descendants could not be ended (a command run by review-run's own supervisor: unsandboxed or, on macOS, under Seatbelt). Then status is failed with neither an exit code nor a signal. Absent otherwise."
         }
       },
       "additionalProperties": false,
@@ -724,7 +724,7 @@
           }
         }
       ],
-      "description": "The code-run step's summary. status failed means a non-zero exit, a signal, a timeout or, with neither an exit code nor a signal, a supervisor that was lost or descendants that could not be ended (an unsandboxed command only); timed_out and truncated are independent booleans. The output itself is stored in the run directory, not here."
+      "description": "The code-run step's summary. status failed means a non-zero exit, a signal, a timeout or, with neither an exit code nor a signal, a supervisor that was lost or descendants that could not be ended (a command run by review-run's own supervisor: unsandboxed or, on macOS, under Seatbelt); timed_out and truncated are independent booleans. The output itself is stored in the run directory, not here."
     },
     "pr_facts": {
       "type": "object",

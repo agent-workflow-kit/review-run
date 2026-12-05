@@ -48,15 +48,16 @@ class Lab:
     work: Path
     run_dir: Path
     outside: Path
+    mode: str = "required"  # the sandbox mode ``run`` uses (macOS Seatbelt tests: ``preferred``)
 
     @classmethod
-    def make(cls, root: Path) -> Lab:
+    def make(cls, root: Path, mode: str = "required") -> Lab:
         work = root / "wt-aaaaaaaa"
         run_dir = root / "run"
         outside = root / "outside"
         for path in (work, run_dir, outside):
             path.mkdir(mode=0o700, parents=True)
-        return cls(root.resolve(), work.resolve(), run_dir.resolve(), outside.resolve())
+        return cls(root.resolve(), work.resolve(), run_dir.resolve(), outside.resolve(), mode)
 
     def run(
         self,
@@ -65,10 +66,11 @@ class Lab:
         host_env: dict[str, str] | None = None,
         limits: codeexec.Limits | None = None,
         between: Callable[[], None] | None = None,
-        sandbox_mode: str = "required",
+        sandbox_mode: str | None = None,
     ) -> Result:
         """Prepare the real profile and run ``command`` once. ``config`` holds the other
         ``run_pr_code`` keys (``timeout``, ``max_output_bytes``, ``ro_binds``, ``env_allow``)."""
+        sandbox_mode = self.mode if sandbox_mode is None else sandbox_mode
         cfg: dict[str, Any] = {"command": command, "sandbox": sandbox_mode, **(config or {})}
         env = {"PATH": os.environ.get("PATH", ""), **(host_env or {})}
         started: list[int] = []
@@ -82,7 +84,7 @@ class Lab:
             codeexec.limits_of = lambda _config: limits  # type: ignore[assignment]
         try:
             with sandbox.prepare(cfg, str(self.work), host_env=env) as plan:
-                assert (plan.argv is not None) == (sandbox_mode == "required"), plan.decision
+                assert (plan.argv is not None) == (sandbox_mode != "off"), plan.decision
                 if between is not None:
                     between()
                 ctx = RunContext(

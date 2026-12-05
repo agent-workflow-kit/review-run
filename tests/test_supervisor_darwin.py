@@ -640,3 +640,246 @@ def test_the_guardian_has_the_token_even_when_the_supervisor_dies_before_its_fir
             proc.wait(timeout=5)
         if daemon and alive(daemon):
             os.kill(daemon, signal.SIGKILL)  # the exact PID the copy wrote
+
+
+# -- the command in a session of its own (the Seatbelt run) --------------------------------------
+
+
+def test_a_second_group_is_tracked_when_one_is_added() -> None:
+    t = tracker()
+    t.groups.add(40)
+    t.update(
+        table(
+            "  10 1 10 Ss Thu Dec 4 10:00:00 2026\n"
+            "  40 1 40 Ss Thu Dec 4 10:00:09 2026\n"
+            "  41 1 40 S Thu Dec 4 10:00:10 2026\n"
+        )
+    )
+    assert sorted(t.known) == [40, 41]
+
+
+def test_the_flags_of_the_supervisor_are_limits_and_session_or_a_dash() -> None:
+    assert gateway._supervisor_flags(False, False) == "-"  # pyright: ignore[reportPrivateUsage]
+    assert gateway._supervisor_flags(True, False) == "limits"  # pyright: ignore[reportPrivateUsage]
+    assert gateway._supervisor_flags(True, True) == "limits,session"  # pyright: ignore[reportPrivateUsage]
+
+
+def _session_probe(env: Env, own_session: bool, portable: None) -> tuple[int, int, int, int]:
+    """Run a command that writes its pid, its session and its parent; the supervisor's session."""
+    out = env.tmp / "ids"
+    cmd = script(
+        env.tmp,
+        f"""
+        import os
+        open({str(out)!r}, "w").write(f"{{os.getpid()}} {{os.getsid(0)}} {{os.getppid()}} {{os.getsid(os.getppid())}}\\n")
+        """,
+    )
+    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
+    handle = gateway.start_command(
+        cmd,
+        env={"PATH": "/usr/bin"},
+        out_fd=out_fd,
+        cwd=str(env.work),
+        supervised=True,
+        own_session=own_session,
+    )
+    try:
+        done = None
+        end = time.monotonic() + 30
+        while done is None and time.monotonic() < end:
+            done = handle.poll()
+            time.sleep(0.05)
+        assert done is not None and done.code == 0, done
+        pid, sid, ppid, supervisor_sid = (int(x) for x in out.read_text().split())
+        return pid, sid, ppid, supervisor_sid
+    finally:
+        handle.stop(0.0)
+        os.close(out_fd)
+
+
+def test_the_command_leads_a_session_of_its_own_with_the_session_flag(
+    env: Env, portable: None
+) -> None:
+    pid, sid, ppid, supervisor_sid = _session_probe(env, True, portable)
+    assert sid == pid != supervisor_sid and supervisor_sid == ppid
+
+
+def test_the_command_stays_in_the_session_of_the_supervisor_without_it(
+    env: Env, portable: None
+) -> None:
+    pid, sid, ppid, supervisor_sid = _session_probe(env, False, portable)
+    assert sid == supervisor_sid == ppid and sid != pid
+
+
+def test_the_supervisor_ends_the_group_of_a_command_in_a_session_of_its_own(
+    env: Env, portable: None
+) -> None:
+    pids = env.tmp / "pids"
+    cmd = script(
+        env.tmp,
+        f"""
+        import os, time
+        if os.fork() == 0:
+            open({str(pids)!r}, "a").write(str(os.getpid()) + "\\n")
+            time.sleep(300)
+        open({str(pids)!r}, "a").write(str(os.getpid()) + "\\n")
+        time.sleep(300)
+        """,
+    )
+    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
+    handle = gateway.start_command(
+        cmd,
+        env={"PATH": "/usr/bin"},
+        out_fd=out_fd,
+        cwd=str(env.work),
+        supervised=True,
+        own_session=True,
+        grace=0.5,
+    )
+    members: list[int] = []
+    try:
+        members = wait_lines(pids, 2)
+        done = handle.stop(0.5)
+        assert done is not None
+        assert all(gone(m) for m in members), "the stop reaches the command's own group"
+    finally:
+        os.close(out_fd)
+        for m in lines(pids) if pids.exists() else members:
+            if alive(m):
+                os.kill(m, signal.SIGKILL)  # the exact PIDs this test's command wrote
+
+
+def test_the_guardian_ends_a_command_in_a_session_of_its_own_when_the_supervisor_is_killed(
+    env: Env, portable: None
+) -> None:
+    pids = env.tmp / "pids"
+    cmd = script(
+        env.tmp,
+        f"""
+        import os, time
+        if os.fork() == 0:
+            open({str(pids)!r}, "a").write(str(os.getpid()) + "\\n")
+            time.sleep(300)
+        open({str(pids)!r}, "a").write(str(os.getpid()) + "\\n")
+        time.sleep(300)
+        """,
+    )
+    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
+    handle = gateway.start_command(
+        cmd,
+        env={"PATH": "/usr/bin"},
+        out_fd=out_fd,
+        cwd=str(env.work),
+        supervised=True,
+        own_session=True,
+    )
+    members: list[int] = []
+    try:
+        members = wait_lines(pids, 2)
+        os.kill(handle.pid, signal.SIGKILL)  # the exact PID this test started
+        assert all(gone(m) for m in members), "the guardian ends the command's own group"
+    finally:
+        handle.stop(0.0)
+        os.close(out_fd)
+        for m in lines(pids) if pids.exists() else members:
+            if alive(m):
+                os.kill(m, signal.SIGKILL)  # the exact PIDs this test's command wrote
+
+
+def test_the_guardian_ends_an_unrecorded_unmarked_member_of_the_commands_own_group(
+    env: Env,
+) -> None:
+    """Sampling switched off and the supervisor killed: a forked, non-setsid member of the command
+    that cleared its environment, re-parented to init, is known neither by the table nor by the marker; only the group of
+    the command, sent to the guardian, reaches it."""
+    source = Path(sd.__file__).read_text(encoding="utf-8")
+    assert "SAMPLE = 0.1" in source
+    source = source.replace("SAMPLE = 0.1", "SAMPLE = 100000.0")
+    program = env.tmp / "supervisor_copy.py"
+    program.write_text(source, encoding="utf-8")
+    pids = env.tmp / "pids"
+    cmd = script(
+        env.tmp,
+        f"""
+        import os, time
+        if os.fork() == 0:
+            if os.fork() == 0:
+                open({str(pids)!r}, "a").write(str(os.getpid()) + "\\n")
+                os.execve("/bin/sleep", ["sleep", "300"], {{}})
+            os._exit(0)
+        open({str(pids)!r}, "a").write(str(os.getpid()) + "\\n")
+        time.sleep(300)
+        """,
+    )
+    r, w = os.pipe()
+    proc = subprocess.Popen(
+        [sys.executable, "-I", str(program), str(w), "1", str(os.getpid()), "session", *cmd],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        pass_fds=(w,),
+        start_new_session=True,
+        cwd=str(env.work),
+    )
+    os.close(w)
+    members: list[int] = []
+    try:
+        members = wait_lines(pids, 2)
+        proc.kill()  # the exact process this test started (the supervisor)
+        proc.wait(timeout=5)
+        assert all(gone(m, 15.0) for m in members), "the guardian ends the command's own group"
+    finally:
+        os.close(r)
+        if proc.poll() is None:
+            proc.kill()  # the exact process this test started
+            proc.wait(timeout=5)
+        for m in lines(pids) if pids.exists() else members:
+            if alive(m):
+                os.kill(m, signal.SIGKILL)  # the exact PIDs this test's command wrote
+
+
+def test_the_record_names_the_commands_group_only_when_there_is_one() -> None:
+    assert json.loads(sd.record("t", {}, [])) == {"token": "t", "known": {}}
+    assert json.loads(sd.record("t", {5: "x"}, [77])) == {
+        "token": "t",
+        "known": {"5": "x"},
+        "groups": [77],
+    }
+
+
+def test_only_real_foreign_group_ids_are_accepted_from_a_record() -> None:
+    assert sd.valid_groups([77, 1, 0, -3, "9", True, 10, 11, None], {10, 11}) == [77]
+    assert sd.valid_groups("nope", set()) == []
+
+
+def test_the_linux_supervisor_never_gets_the_session_flag(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[str]] = []
+
+    class Fake:
+        pid = 1
+        returncode = 0
+
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, *_a: Any, **_k: Any) -> int:
+            return 0
+
+    def spy(args: Any, *_a: Any, **_kw: Any) -> Any:
+        seen.append(list(args))
+        return Fake()
+
+    monkeypatch.setattr(gateway.subprocess, "Popen", spy)
+    monkeypatch.setattr(gateway, "_PLATFORM", "linux")  # the Linux supervisor, on any host
+    out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        gateway.start_command(
+            ["/bin/true"], env={"PATH": "/usr/bin"}, out_fd=out_fd, supervised=True,
+            limits=True, own_session=True,
+        )  # fmt: skip
+    finally:
+        os.close(out_fd)
+    assert any("limits" in a for a in seen)
+    assert not any("session" in a or "limits,session" in a for a in seen)

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from review_run import config_semantic
 from review_run.config import load_config, read_guidelines_file
 from review_run.config_semantic import env_name_refusal
 from review_run.errors import ReviewRunError
@@ -427,3 +428,59 @@ def test_ro_binds_errors_name_only_the_index() -> None:
     with pytest.raises(ReviewRunError) as info:
         load_config(None, base_env())
     assert "private-thing" not in json.dumps(info.value.envelope())
+
+
+@pytest.mark.parametrize(
+    "sub",
+    [
+        "Library",
+        "Library/Keychains",
+        "Library/Application Support",
+        "Library/Cookies",
+        "Library/Preferences",
+        "Library/Mail",
+        "Library/Messages",
+        "Library/Safari",
+        "Library/Containers",
+        "Library/Group Containers",
+        "Library/Accounts",
+    ],
+)
+def test_ro_binds_of_the_macos_library_are_refused(sub: str) -> None:
+    path = Path.home() / sub
+    path.mkdir(parents=True)
+    assert keys_of(binds(path)) == [ro_key()]
+    (path / "child").mkdir()
+    assert keys_of(binds(path / "child")) == [ro_key()]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/Users",
+        "/Users/Shared",
+        "/Users/someone-else/projects",
+        "/private/var/folders",
+        "/private/var",
+        "/private",
+    ],
+)
+def test_ro_binds_of_other_macos_homes_and_per_user_temp_roots_are_refused(path: str) -> None:
+    assert config_semantic.ro_bind_refusal(path, path, {"HOME": "/Users/me"}) is not None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/Users/me/hostedtoolcache/Python/3.12.1/x64",
+        "/private/var/folders/xx/yyy/T/work",
+    ],
+)
+def test_ro_binds_below_the_own_macos_home_or_inside_the_per_user_temp_root_are_allowed(
+    path: str,
+) -> None:
+    assert config_semantic.ro_bind_refusal(path, path, {"HOME": "/Users/me"}) is None
+
+
+def test_a_toolchain_directory_is_still_allowed() -> None:
+    assert config_semantic.ro_bind_refusal("/opt/homebrew", "/opt/homebrew") is None

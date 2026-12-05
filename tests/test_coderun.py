@@ -1018,7 +1018,7 @@ def test_a_platform_that_is_not_linux_skips_as_unsupported_unless_lowered(
 
     world = code_world
     real = sandbox.probe
-    monkeypatch.setattr(sandbox, "probe", lambda **kw: real("darwin", **kw))
+    monkeypatch.setattr(sandbox, "probe", lambda **kw: real("freebsd14", **kw))
     seen: list[RunContext] = []
     run = world.run(code_runner=capture(seen))
     assert (
@@ -1056,6 +1056,47 @@ def test_a_missing_filter_skips_with_a_plain_warning_and_never_runs_unsandboxed(
     assert len(lines) == 1
     message = str(lines[0].get("message", ""))
     assert "seccomp filter" in message and "not running unsandboxed" in message
+
+
+def test_required_on_macos_skips_with_sandbox_unsupported_and_never_runs(
+    code_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_run import sandbox
+
+    world = code_world
+    with_sandbox(world, "required")
+    monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "darwin"}))
+    found = sandbox.Probe("ok", "/usr/bin/sandbox-exec", mechanism="seatbelt")
+    monkeypatch.setattr(sandbox, "probe", lambda **kw: found)
+    seen: list[RunContext] = []
+    run = world.run(code_runner=capture(seen))
+    assert seen == []
+    assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_unsupported"
+    assert "sandbox_lowered" not in run.warnings
+    assert wt_calls(world, "create") == [] and wt_calls(world, "remove") == []  # no throwaway made
+
+
+def test_preferred_on_macos_with_a_failed_probe_lowers_and_names_sandbox_exec(
+    code_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_run import sandbox
+
+    world = code_world
+    with_sandbox(world, "preferred")
+    monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "darwin"}))
+    found = sandbox.Probe("unavailable", "/usr/bin/sandbox-exec", mechanism="seatbelt")
+    monkeypatch.setattr(sandbox, "probe", lambda **kw: found)
+    seen: list[RunContext] = []
+
+    def runner(ctx: RunContext) -> CodeRunInput:
+        seen.append(ctx)
+        return ran_with_files(ctx, "ok")
+
+    run = world.run(code_runner=runner)
+    assert seen[0].sandbox is not None and seen[0].sandbox.decision.lowered
+    assert "sandbox_lowered" in run.warnings
+    lines = [r for r in log_lines(world) if r.get("code") == "sandbox_lowered"]
+    assert lines and "sandbox-exec" in str(lines[0].get("message", ""))
 
 
 def test_the_probe_looks_for_bwrap_in_the_environment_given_to_the_step(

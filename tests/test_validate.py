@@ -47,6 +47,9 @@ def cli(world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFix
         return Probe("ok", "/usr/bin/bwrap", "0.10.0")
 
     monkeypatch.setattr(sandbox, "probe", fake_probe)
+    # the platform seam: these tests describe Linux (bwrap) on any host; the macOS tests below
+    # set their own seam after this fixture ran
+    monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "linux"}))
 
     def call(*argv: str, config: str | None = None) -> Result:
         path = world.tmp / "config.yaml"
@@ -376,3 +379,40 @@ def test_the_sandbox_default_comes_from_the_config_module(
     )
     res = cli("--json", "validate", config=CODE)
     assert res.envelope()["warnings"] == ["sandbox_lowered"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "state", "expected"),
+    [
+        (
+            "required",
+            "ok",
+            ["sandbox_unsupported"],
+        ),  # Seatbelt is weaker than bwrap: never `required`
+        ("required", "unavailable", ["sandbox_unsupported"]),
+        ("preferred", "ok", []),  # the code run is sandboxed by Seatbelt
+        ("preferred", "unavailable", ["sandbox_lowered"]),
+        ("preferred", "unsupported", ["sandbox_lowered"]),
+        ("off", "ok", []),
+    ],
+)
+def test_macos_sandbox_warnings(  # type: ignore[no-untyped-def]
+    cli, monkeypatch: pytest.MonkeyPatch, mode: str, state: str, expected: list[str]
+) -> None:
+    monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "darwin"}))
+    probed: list[int] = []
+
+    def fake_probe(*a: object, **k: object) -> Probe:
+        probed.append(1)
+        return Probe(state, mechanism="seatbelt")
+
+    monkeypatch.setattr(sandbox, "probe", fake_probe)
+    res = cli("--json", "validate", config=f"{CODE}      sandbox: {mode}\n")
+    assert res.code == 0
+    doc = res.envelope()
+    validate_against("cli/validate.json", doc)
+    assert doc["warnings"] == expected
+    if mode in ("required", "off"):  # `required` always skips on macOS and `off` never probes
+        assert probed == [] and doc["sandbox_probe"] == "not_applicable"
+    else:
+        assert probed == [1] and doc["sandbox_probe"] == state

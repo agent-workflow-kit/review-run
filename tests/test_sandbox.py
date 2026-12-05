@@ -700,7 +700,7 @@ def test_an_unparsable_version_is_unavailable(fb_on_path: FakeBin, version: str)
     assert sandbox.probe("linux").state == "unavailable"
 
 
-@pytest.mark.parametrize("platform", ["darwin", "win32", "freebsd14"])
+@pytest.mark.parametrize("platform", ["win32", "freebsd14"])
 def test_a_platform_that_is_not_linux_is_unsupported_without_a_call(
     fb_on_path: FakeBin, platform: str
 ) -> None:
