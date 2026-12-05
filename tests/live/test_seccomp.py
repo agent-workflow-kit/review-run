@@ -372,17 +372,14 @@ def test_the_control_without_a_filter_shows_the_families_were_reachable(lab: Lab
     done = raw_run(lab, [PY, path, json.dumps(socket_calls())], None)
     assert done.returncode == 0, done.stderr
     got = calls_of(done.stdout)
+    # the filter did not answer any of them (EPERM may still be the kernel's own capability check)
+    assert all(got[n][1] != MARK for n in got)
     created = sorted(n for n in DENIED_SOCKETS if got[n][0] >= 0)
+    # raw netlink protocols are built into every kernel; the others depend on the host's modules
     if not {"AF_NETLINK_audit", "AF_NETLINK_generic"} <= set(created):
-        # keep the one thing that holds on every host: the filter did not answer
-        assert all(got[n][1] != MARK for n in got)
         pytest.skip(
             f"this kernel cannot create the audit/generic netlink sockets unfiltered: {got}"
         )
-    # raw netlink protocols are built into every kernel; the others depend on the host's modules
-    assert {"AF_NETLINK_audit", "AF_NETLINK_generic"} <= set(created), got
-    # none of them were answered by the filter (EPERM may still be the kernel's own capability check)
-    assert all(got[n][1] != MARK for n in got)
 
 
 def test_python_sees_the_denial_as_permission_error_and_loopback_still_works(lab: Lab) -> None:

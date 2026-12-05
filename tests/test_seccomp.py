@@ -383,11 +383,22 @@ def test_the_program_fits_one_atomic_pipe_write() -> None:
 
 
 def _highest_header_number(path: str) -> int | None:
-    """The highest ``__NR_*`` value of a header, x32 (bit 30) numbers left out."""
+    """The highest ``__NR_*`` value of a header, x32 (bit 30) numbers and the
+    ``__NR_syscalls`` count left out."""
     found = _header_numbers(path)
     if not found:
         return None
-    return max((n for n in found.values() if not n & 0x40000000), default=None)
+    return max(
+        (n for k, n in found.items() if k != "syscalls" and not n & 0x40000000), default=None
+    )
+
+
+def test_the_highest_header_number_ignores_the_syscalls_count_and_x32_numbers(tmp_path) -> None:
+    header = tmp_path / "unistd.h"
+    header.write_text(
+        "#define __NR_foo 5\n#define __NR_syscalls 449\n#define __NR_x32bar 1073741831\n"
+    )
+    assert _highest_header_number(str(header)) == 5
 
 
 def test_the_highest_known_number_is_the_highest_of_the_headers_the_tables_come_from() -> None:
