@@ -485,6 +485,7 @@ def test_deep_skill_has_the_passes_in_order_before_the_evidence_rules() -> None:
     text = DEEP.read_text(encoding="utf-8")
     order = [text.index(f"Pass {n}, ") for n in (1, 2, 3, 4)]
     assert order == sorted(order)
+    assert order[-1] < text.index("5. When the prompt has a code-run block")
     assert order[-1] < text.index("## Output discipline")
 
 
@@ -498,21 +499,51 @@ def test_deep_skill_adds_no_capability_or_widening_word() -> None:
         assert word not in low, word
 
 
+def _deep_extra_names(text: str) -> tuple[set[str], list[str]]:
+    """The file names the skill text uses that the default skill does not, and the tool names
+    its method (the part before the shared tail, which names Bash for the report) holds."""
+    default = (PLUGIN / "skills" / "review-pr" / "SKILL.md").read_text(encoding="utf-8")
+    pattern = r"[A-Za-z0-9_./-]+\.(?:json|md|txt|py|sh)\b"
+    extra = set(re.findall(pattern, text)) - set(re.findall(pattern, default))
+    method = text.split("## Output discipline")[0]
+    return extra, [t for t in ("Bash", "WebFetch", "Agent", "Task", "Glob", "Grep") if t in method]
+
+
 def test_deep_skill_names_no_new_file_or_tool() -> None:
     """Notes stay in the conversation: the only files the skill names are review.json and the
     summary under artifacts/, as in the default skill."""
-    text = DEEP.read_text(encoding="utf-8")
-    default = (PLUGIN / "skills" / "review-pr" / "SKILL.md").read_text(encoding="utf-8")
-    file_words = set(re.findall(r"[A-Za-z0-9_./-]+\.(?:json|md|txt|py|sh)\b", text))
-    assert file_words <= set(re.findall(r"[A-Za-z0-9_./-]+\.(?:json|md|txt|py|sh)\b", default))
-    method = text.split("## Output discipline")[0]  # the shared tail names Bash for the report
-    for tool in ("Bash", "WebFetch", "Agent", "Task", "Glob", "Grep"):
-        assert tool not in method, tool
+    extra, tools = _deep_extra_names(DEEP.read_text(encoding="utf-8"))
+    assert extra == set()
+    assert tools == []
+
+
+@pytest.mark.parametrize(
+    ("injected", "file_name", "tool"),
+    [
+        ("Write your notes to notes.txt.", "notes.txt", None),
+        ("Keep a list in passes.md.", "passes.md", None),
+        ("Use Glob to find the files.", None, "Glob"),
+        ("Run Bash to list them.", None, "Bash"),
+        ("Hand a pass to the Agent.", None, "Agent"),
+    ],
+)
+def test_the_new_file_or_tool_check_catches_an_injected_name(
+    injected: str, file_name: str | None, tool: str | None
+) -> None:
+    text = DEEP.read_text(encoding="utf-8").replace(
+        "## Output discipline", injected + "\n\n## Output discipline", 1
+    )
+    extra, tools = _deep_extra_names(text)
+    if file_name:
+        assert file_name in extra
+    if tool:
+        assert tool in tools
 
 
 def test_deep_skill_has_no_markup_or_at_sign_outside_its_code_spans() -> None:
     """Prose rules the header gives for findings are kept in the skill's own text too."""
     method = DEEP.read_text(encoding="utf-8").split("## Output discipline")[0]
+    assert method.count("`") % 2 == 0  # an unbalanced backtick would hide prose from the check
     prose = re.sub(r"`[^`]*`", "", method)
     assert "<" not in prose
     assert "@" not in prose

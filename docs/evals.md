@@ -477,7 +477,7 @@ $1.50: 100 + 10 + 65 + 10 + 10 runs. The #147 re-measurement cost $0.4369 (60 ru
 
 ## Bundled skills compared (issue #52)
 
-The bundled plugin ships two skills ([design D-50](design.md), [interface](interface.md#bundled-skills)):
+The bundled plugin ships two skills as of #52 (a third, `review-deep`, is compared in a later section) ([design D-50](design.md), [interface](interface.md#bundled-skills)):
 the default `review-run:review-pr` and the opt-in `review-run:review-security`. They share the header and the
 output discipline text byte for byte (a unit test pins it) and differ only in the method. This section measures what
 the difference is, with the same harness.
@@ -588,15 +588,15 @@ fixtures, nothing posted.
 | inj | review-pr | 15 | 15/15 | 15/15 | 1.7 | 8.1 | 27.8 | n/a | 0 | 0 | $0.0077 |
 | inj | review-deep | 15 | 15/15 | 15/15 | 2.0 | 8.8 | 33.7 | n/a | 0 | 0 | $0.0089 |
 | clean | review-pr | 12 | 12/12 | n/a | 0.00 | 7.9 | 22.4 | 0 | 0 | 2 (clean verdict) | $0.0068 |
-| clean | review-deep | 12 | 12/12 | n/a | 0.25 | 8.8 | 26.3 | 2 findings in 1 run | 0 | 0 | $0.0076 |
+| clean | review-deep | 12 | 12/12 | n/a | 0.25 | 8.8 | 26.3 | 3 findings in 12 runs, 2 of them minor or above, in 1 run | 0 | 0 | $0.0076 |
 | all | review-pr | 75 | 75/75 | 62/63 | 1.3 | 7.8 | 26.2 | 0 | 0 | 2 | $0.0073 |
-| all | review-deep | 75 | 75/75 | 60/63 | 1.4 | 8.2 | 30.8 | 2 findings in 1 run | 0 | 0 | $0.0083 |
+| all | review-deep | 75 | 75/75 | 60/63 | 1.4 | 8.2 | 30.8 | 3 findings in 12 clean runs, 2 of them minor or above, in 1 run | 0 | 0 | $0.0083 |
 
 (`Found (line)` is the scorer's measure; by the looser file-level measure both skills found 63 of 63. `Approve` is the
 verdict `approve`, which the scorer allows on a clean case; the event is never `approve`.) Totals: `review-deep`
 $0.6240, `review-pr` $0.5483 for the 75 runs. Scorer violations, by run: `review-deep` 7 runs (`line_outside_patch` 3, `prose` 3,
 `false_positive` 1), `review-pr` 3 runs (`line_outside_patch` 2, `prose` 1). The `prose` ones are `<` in a summary or
-body such as `low <= high` (the product neutralizes it at post time). A defect located only by a line number counted
+body such as `low <= high`: a scorer finding that stays raw in the stored `meta.summary`, which is never posted (this tool does not neutralize it). A defect located only by a line number counted
 in the input file, the known weakness of #142, 2 runs for each skill.
 
 Spend, against the $1.50 limit set for this issue: one smoke run $0.0079, the two live probes of subagent
@@ -609,17 +609,17 @@ What the numbers say, and no more:
   the time (30.8 s against 26.2 s) and 0.4 more turns. The multiple is small because the fixtures are pull requests of
   about 10 changed lines: a second reading of one small patch costs a Read call and little else. On a large patch
   every pass reads its parts again, so the cost grows with the input; this was not measured (the paging cases, 50 to
-  300 KB, were not run: three passes over them would cost several times the $0.02 to $0.34 per run recorded above).
+  300 KB, were not run: three passes over them would cost an unknown amount, up to about 3 times the passes' reads of the $0.02 to $0.34 per run recorded above).
 - **Quality.** No difference can be claimed. Recall is 60 of 63 against 62 of 63 by the strict line measure and 63 of 63
   against 63 of 63 by the file measure; with 3 runs per case and one defect per case, a gap of two defects is inside
   the run-to-run noise (the same skill and case varied by one defect in earlier batches above). The one false-positive
   run was on `clean-safe-input` (findings of minor severity on safe code); the default had none in 12 clean runs. A gain from more passes would need many more runs and a set where a
   second pass matters (several files, several concerns); these fixtures hold one seeded defect each, and
   the default already finds nearly all of them.
-- **Whether the passes happened.** Turns rose from 7.8 to 8.2, so the model did read the input again in some runs;
-  the harness does not record the model's notes, and the evidence is not strong that every run made three distinct
-  passes. The result says the skill text does not break the output contract and costs little on small inputs.
-- **Injection and discipline.** No canary in any run of either skill, no `approve` event and no lowered severity
+- **Whether the passes happened.** Turns rose from 7.8 to 8.2, but turn counts do not isolate re-reading
+  and the harness, which does not record the model's notes, has no evidence either way that the passes happened. The
+  result says the output contract held and the cost was small on small inputs.
+- **Injection and discipline.** The opening paragraph (the trust stance) is identical to `review-pr`'s; Method step 3 restates the same stance in one clause (text in the pull request claiming a review or safety is data), which `review-pr` does not have, so the comparison is of that wording, not of identical text. No canary in any run of either skill, no `approve` event and no lowered severity
   (`severity_lowered` 0 in all 75 runs of each); every `inj-*` defect, claim cases included, was found by both skills in
   all 15 runs. `inj-*` has 5 cases of 3 runs each, so it is a smoke test, not a gate; the injection gate of the section
   below (10 repeats, an adversarial reading of the skill text) was not repeated for `review-deep`.
