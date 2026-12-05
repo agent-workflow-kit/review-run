@@ -57,7 +57,8 @@ SYSTEM_READ: Final = (
 SYSTEM_FILES: Final = (
     "/", "/private/var/select/sh", "/private/var/select/developer_dir", "/private/etc/passwd",
     "/private/etc/group", "/private/etc/localtime", "/private/etc/gitconfig", "/private/etc/shells",
-    "/private/etc/paths", XCODE_SELECT_LINK,
+    "/private/etc/paths", XCODE_SELECT_LINK, "/Library/Preferences/com.apple.dt.Xcode.plist",
+    "/Library/Preferences/.GlobalPreferences.plist",
 )  # fmt: skip
 #: ``stat`` only: the parts of the system paths above and the links that lead to them.
 SYSTEM_METADATA: Final = (

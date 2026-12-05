@@ -14,7 +14,7 @@
     (subpath (param "WORKDIR"))
     (subpath (param "RO0"))
     (subpath (param "TOOLCHAIN"))
-    (literal "/") (literal "/private/var/select/sh") (literal "/private/var/select/developer_dir") (literal "/private/etc/passwd") (literal "/private/etc/group") (literal "/private/etc/localtime") (literal "/private/etc/gitconfig") (literal "/private/etc/shells") (literal "/private/etc/paths") (literal "/var/db/xcode_select_link")
+    (literal "/") (literal "/private/var/select/sh") (literal "/private/var/select/developer_dir") (literal "/private/etc/passwd") (literal "/private/etc/group") (literal "/private/etc/localtime") (literal "/private/etc/gitconfig") (literal "/private/etc/shells") (literal "/private/etc/paths") (literal "/var/db/xcode_select_link") (literal "/Library/Preferences/com.apple.dt.Xcode.plist") (literal "/Library/Preferences/.GlobalPreferences.plist")
     (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/zero") (literal "/dev/null") (literal "/dev/dtracehelper"))
 (allow file-map-executable
     (subpath "/usr/bin") (subpath "/usr/sbin") (subpath "/usr/lib") (subpath "/usr/libexec") (subpath "/usr/share") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library/Apple") (subpath "/Library/Developer/CommandLineTools") (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone") (subpath "/private/etc/ssl")

@@ -348,7 +348,10 @@ def test_limits_and_descriptors_are_as_documented(slab: Lab) -> None:
 
 def test_a_backgrounded_descendant_does_not_outlive_the_run(slab: Lab) -> None:
     marker = "review-run-desc-" + secrets.token_hex(6)
-    result = slab.sh(f"(/bin/sleep 300 {marker} &) ; /bin/sleep 0.3; echo done")
+    # the marker sits in the command line of a shell that holds a long sleep
+    result = slab.sh(
+        f"(/bin/sh -c 'sleep 300; : {marker}' >/dev/null 2>&1 &) ; /bin/sleep 0.5; echo done"
+    )
     observed("descendant", result.out)
     time.sleep(1.0)
     left = subprocess.run(
@@ -421,11 +424,16 @@ def test_node_runs_a_script_when_it_is_installed(slab: Lab) -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
-    root = os.path.dirname(os.path.dirname(os.path.realpath(node)))
+    real = os.path.realpath(node)
+    root = (
+        "/opt/homebrew"
+        if real.startswith("/opt/homebrew/")
+        else os.path.dirname(os.path.dirname(real))
+    )
     (slab.work / "t.js").write_text(
         "console.log('node-ran', require('fs').readdirSync('.').length)\n"
     )
-    result = slab.run([os.path.realpath(node), "t.js"], config={"ro_binds": [root]})
+    result = slab.run([real, "t.js"], config={"ro_binds": [root]})
     observed("workload node", result.out)
     assert result.doc["status"] == "ok" and "node-ran" in result.out, why(result)
 
@@ -480,7 +488,8 @@ def bounded(lab: Lab, command: list[str], seconds: float = 20.0) -> tuple[str, i
 
 
 def test_ptrace_of_a_sibling_fails(slab: Lab) -> None:
-    sibling = subprocess.Popen(["/bin/sleep", "300"])  # noqa: S603
+    # a plain (not platform-signed) target, so the unsandboxed control can attach
+    sibling = subprocess.Popen([PY, "-I", "-c", "import time; time.sleep(300)"])  # noqa: S603
     try:
         code = f"""
 import ctypes, ctypes.util
@@ -488,9 +497,15 @@ libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
 ctypes.set_errno(0)
 r = libc.ptrace(10, {sibling.pid}, None, 0)  # PT_ATTACH
 print("ptrace_attach", r, ctypes.get_errno())
+if r == 0:
+    libc.ptrace(11, {sibling.pid}, None, 0)  # PT_DETACH
 """
+        control = subprocess.run(  # noqa: S603
+            [PY, "-I", "-c", code], capture_output=True, text=True, timeout=20, check=False
+        )
+        observed("ptrace attach (unsandboxed control)", control.stdout + control.stderr)
         out, rc = bounded(slab, [PY, "-I", "-c", code])
-        observed("ptrace attach to a sibling", f"rc={rc} {out}")
+        observed("ptrace attach to a sibling (sandboxed)", f"rc={rc} {out}")
         assert "ptrace_attach 0 " not in out, out
         assert sibling.poll() is None
     finally:
