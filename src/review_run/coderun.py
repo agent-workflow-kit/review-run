@@ -20,13 +20,14 @@ Nothing inside the throwaway is read, listed, executed or followed here.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from . import sandbox, signals
 from .audit import FINALIZER_ACTOR, AuditWriter, Caller, LogWriter
@@ -46,6 +47,9 @@ from .throwaway import (
     remove_all_ours,
 )
 
+if TYPE_CHECKING:  # installrun imports codeexec, which imports this module
+    from .installrun import InstallOutcome
+
 
 @dataclass(frozen=True)
 class RunContext:
@@ -64,6 +68,13 @@ class RunContext:
 
 class CodeRunner(Protocol):
     def __call__(self, ctx: RunContext) -> CodeRunInput: ...
+
+
+class InstallRunner(Protocol):
+    """The install phase (``installrun.run_install``): a result, or a skip that skips the whole
+    code run with its closed reason."""
+
+    def __call__(self, ctx: RunContext) -> InstallOutcome: ...
 
 
 def skipped_doc(reason: str) -> dict[str, Any]:
@@ -136,6 +147,7 @@ class StepDeps:
     caller: Caller
     run_dir: Path
     runner: CodeRunner | None = None  # None: ``codeexec.run_in_throwaway`` (imported when used)
+    install_runner: InstallRunner | None = None  # None: ``installrun.run_install`` (D-55)
     probe: Callable[[], sandbox.Probe] | None = None  # None: ``sandbox.probe`` (looked up per call)
     host_env: Mapping[str, str] | None = None  # review-run's environment (None: os.environ)
     sleep: Callable[[float], None] = time.sleep
@@ -232,6 +244,89 @@ def _audit(
             run.run_id,
             "warning",
             "the code_run audit record was not written",
+            level="warn",
+            code="audit_failed",
+        )
+
+
+def _default_install_runner() -> InstallRunner:
+    from .installrun import run_install
+
+    return run_install
+
+
+def _install_phase(
+    deps: StepDeps, run: Run, config: Mapping[str, Any], ctx: RunContext, throwaway_id: str
+) -> bool:
+    """Step 3a: the install phase, when ``install_command`` is configured. Returns whether the
+    command ran and failed (the prompt says so); a start that fails raises ``SandboxSkip`` (the
+    whole code run is skipped with the reason). An audit ``install_run`` record and a log line
+    follow either way."""
+    runner = deps.install_runner or _default_install_runner()
+    hosts = tuple(h for h in config.get("install_allow_hosts") or [] if isinstance(h, str))
+    status, reason = "failed", "internal"  # what an exception out of the runner records
+    outcome: InstallOutcome | None = None
+    try:
+        outcome = runner(ctx)
+        if outcome.kind == "skipped":
+            status, reason = "skipped", outcome.reason or "sandbox_unavailable"
+        else:
+            status, reason = ("ok" if outcome.ok else "failed"), None
+    except signals.SignalExit:
+        reason = "canceled"
+        raise
+    finally:
+        _audit_install(deps, run, config, throwaway_id, hosts, status, reason)
+    assert outcome is not None
+    if outcome.kind == "skipped":
+        raise sandbox.SandboxSkip(outcome.reason or "sandbox_unavailable")
+    if not outcome.ok:
+        _note(
+            deps,
+            run.run_id,
+            "warning",
+            "the install phase did not end cleanly",
+            level="warn",
+            code="install_failed",
+        )
+    return not outcome.ok
+
+
+def _hosts_sha256(hosts: tuple[str, ...]) -> str:
+    """The audit hash of the install allow list: sorted, one per line."""
+    return hashlib.sha256("\n".join(sorted(hosts)).encode("ascii")).hexdigest()
+
+
+def _audit_install(
+    deps: StepDeps,
+    run: Run,
+    config: Mapping[str, Any],
+    throwaway_id: str,
+    hosts: tuple[str, ...],
+    status: str,
+    reason: str | None,
+) -> None:
+    try:
+        with signals.deferred(raise_on_exit=False):
+            deps.audit.record(
+                "install_run",
+                caller=deps.caller,
+                run_id=run.run_id,
+                pr=run.pr,
+                inputs={
+                    "throwaway_id": throwaway_id,
+                    "argv_sha256": argv_sha256(config.get("install_command")),
+                    "network": "proxy" if hosts else "none",
+                    "hosts_sha256": _hosts_sha256(hosts) if hosts else None,
+                },
+                result={"status": status, "reason": reason},
+            )
+    except (OSError, ReviewRunError, ValueError):
+        _note(
+            deps,
+            run.run_id,
+            "warning",
+            "the install_run audit record was not written",
             level="warn",
             code="audit_failed",
         )
@@ -340,7 +435,14 @@ def run_step(deps: StepDeps, run: Run, config: Mapping[str, Any]) -> CodeRunInpu
                 ctx = RunContext(
                     made, config, deps.run_dir, run.run_id, plan, deps.host_env, started, note
                 )
+                install_failed = (
+                    _install_phase(deps, run, config, ctx, made.id)
+                    if config.get("install_command") is not None
+                    else False
+                )
                 result = runner(ctx)
+                if install_failed and result.kind == "ran":
+                    result = dataclasses.replace(result, install_failed=True)
                 if result.kind == "ran":
                     audit_sandbox = plan.decision.audit_sandbox
                     started()  # a runner that never reported the start (a test double)

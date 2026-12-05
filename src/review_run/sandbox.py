@@ -574,11 +574,13 @@ def build_argv(
     seccomp_fd: int,
     wsl_dir: bool = False,
     readlink: Callable[[str], str] | None = None,
+    extra_flags: Sequence[str] = (),
 ) -> list[str]:
-    """The complete bubblewrap argv (pure). ``ro_bind_fds`` are ``(fd, destination)``; the
-    throwaway is bound read-write at its own path and is the working directory. ``seccomp_fd`` (a
-    number from 3, required: an argv without the filter cannot be built) holds the program
-    (``seccomp.open_fd``) and is loaded with ``--seccomp``."""
+    """The complete bubblewrap argv (pure). ``extra_flags`` (the install phase, D-55: its two
+    files) go after the ``ro_binds`` and before the throwaway. ``ro_bind_fds`` are
+    ``(fd, destination)``; the throwaway is bound read-write at its own path and is the working
+    directory. ``seccomp_fd`` (a number from 3, required: an argv without the filter cannot be
+    built) holds the program (``seccomp.open_fd``) and is loaded with ``--seccomp``."""
     check_workdir(workdir)
     if isinstance(seccomp_fd, bool) or not isinstance(seccomp_fd, int) or seccomp_fd < 3:  # pyright: ignore[reportUnnecessaryIsInstance]
         raise ValueError("the seccomp descriptor is a number from 3")
@@ -594,6 +596,9 @@ def build_argv(
         if not dest.startswith("/") or has_control_char(dest):
             raise ValueError("unusable ro_binds destination")
         argv += ["--ro-bind-fd", str(fd), dest]
+    if not all(isinstance(f, str) and "\0" not in f for f in extra_flags):
+        raise ValueError("unusable extra flag")
+    argv += [*extra_flags]
     argv += ["--bind", workdir, workdir, *ROOT_REMOUNT, "--chdir", workdir]
     argv += ["--seccomp", str(seccomp_fd), "--", *command]
     return argv
@@ -659,6 +664,8 @@ def prepare(
     *,
     probe_fn: Callable[[], Probe] = probe,
     host_env: Mapping[str, str] | None = None,
+    extra_flags: Sequence[str] = (),
+    extra_fds: Sequence[int] = (),
 ) -> Iterator[SandboxPlan]:
     """Steps 2 and 3 up to the start of the command: decide, check the throwaway path (a bad one
     is ``throwaway_failed``), open ``ro_binds`` (``ro_bind_refused``), build env and argv. The
@@ -706,6 +713,7 @@ def prepare(
             opened.binds,
             seccomp_fd=filter_fd,
             wsl_dir=os.path.isdir(WSL_DIR),
+            extra_flags=extra_flags,
         )
         yield SandboxPlan(
             decision,
@@ -713,7 +721,7 @@ def prepare(
             tuple(command),
             argv,
             env,
-            (*(fd for fd, _ in opened.binds), filter_fd),
+            (*(fd for fd, _ in opened.binds), filter_fd, *extra_fds),
         )
     finally:
         opened.close()
