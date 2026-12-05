@@ -487,30 +487,42 @@ def bounded(lab: Lab, command: list[str], seconds: float = 20.0) -> tuple[str, i
             return "HUNG", None
 
 
-def test_ptrace_of_a_sibling_fails(slab: Lab) -> None:
-    # a plain (not platform-signed) target, so the unsandboxed control can attach
-    sibling = subprocess.Popen([PY, "-I", "-c", "import time; time.sleep(300)"])  # noqa: S603
-    try:
-        code = f"""
+def _plain_sibling() -> subprocess.Popen[bytes]:
+    # not platform-signed (unlike /bin/sleep), so an unsandboxed control can attach to it
+    return subprocess.Popen([PY, "-I", "-c", "import time; time.sleep(300)"])  # noqa: S603
+
+
+PTRACE = """
 import ctypes, ctypes.util
 libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
 ctypes.set_errno(0)
-r = libc.ptrace(10, {sibling.pid}, None, 0)  # PT_ATTACH
+r = libc.ptrace(10, {pid}, None, 0)  # PT_ATTACH
 print("ptrace_attach", r, ctypes.get_errno())
 if r == 0:
-    libc.ptrace(11, {sibling.pid}, None, 0)  # PT_DETACH
+    libc.ptrace(11, {pid}, None, 0)  # PT_DETACH
 """
+
+
+def test_ptrace_of_a_sibling_fails_where_an_unsandboxed_process_succeeds(slab: Lab) -> None:
+    control_target = _plain_sibling()
+    target = _plain_sibling()
+    try:
         control = subprocess.run(  # noqa: S603
-            [PY, "-I", "-c", code], capture_output=True, text=True, timeout=20, check=False
-        )
+            [PY, "-I", "-c", PTRACE.format(pid=control_target.pid)],
+            capture_output=True, text=True, timeout=20, check=False,
+        )  # fmt: skip
         observed("ptrace attach (unsandboxed control)", control.stdout + control.stderr)
-        out, rc = bounded(slab, [PY, "-I", "-c", code])
+        out, rc = bounded(slab, [PY, "-I", "-c", PTRACE.format(pid=target.pid)])
         observed("ptrace attach to a sibling (sandboxed)", f"rc={rc} {out}")
-        assert "ptrace_attach 0 " not in out, out
-        assert sibling.poll() is None
+        assert "ptrace_attach 0 " in control.stdout, (
+            "the control could not attach: " + control.stdout
+        )
+        assert "ptrace_attach -1 1" in out, out  # EPERM, with the target alive
+        assert target.poll() is None
     finally:
-        sibling.kill()
-        sibling.wait()
+        for proc in (control_target, target):
+            proc.kill()
+            proc.wait()
 
 
 def test_task_for_pid_of_a_sibling_fails(slab: Lab) -> None:

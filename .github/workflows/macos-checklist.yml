@@ -169,13 +169,6 @@ jobs:
           print("trial rc", done.returncode, repr(done.stdout), repr(done.stderr))
           PY
 
-      - name: Learn the allows a workload needs (diagnostic)
-        continue-on-error: true
-        timeout-minutes: 12
-        run: |
-          set -uo pipefail
-          uv run python -m tests.live.seatbelt_learn
-
       - name: Attack table and workloads
         timeout-minutes: 12
         run: |

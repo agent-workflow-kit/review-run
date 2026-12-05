@@ -208,6 +208,9 @@ def no_real_bwrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         return found if found is not None and found.startswith(str(tmp_path) + os.sep) else None
 
     monkeypatch.setattr(sandbox, "_which", only_fakes)
+    # a Mac's real /usr/bin/sandbox-exec is never found either (the macOS probe answers
+    # ``unsupported`` as before D-52); tests of it pass their own ``exists`` and gateway
+    monkeypatch.setattr(sandbox, "_exists", lambda _path: False)
 
 
 @pytest.fixture(autouse=True)

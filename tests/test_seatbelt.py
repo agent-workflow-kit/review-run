@@ -292,9 +292,9 @@ def test_the_probe_leaves_nothing_behind(tmp_path: Path, monkeypatch: pytest.Mon
 def test_probe_on_darwin_goes_to_seatbelt_and_elsewhere_to_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(seatbelt, "probe", lambda: ("ok", SBX))
+    monkeypatch.setattr(seatbelt, "probe", lambda **_kw: ("ok", SBX))
     assert sandbox.probe("darwin") == Probe("ok", SBX, mechanism="seatbelt")
-    monkeypatch.setattr(seatbelt, "probe", lambda: ("unsupported", None))
+    monkeypatch.setattr(seatbelt, "probe", lambda **_kw: ("unsupported", None))
     assert sandbox.probe("darwin") == Probe("unsupported", None, mechanism="seatbelt")
     assert sandbox.probe("win32") == Probe("unsupported")
 

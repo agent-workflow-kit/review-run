@@ -149,6 +149,10 @@ class Probe:
     )
 
 
+def _exists(path: str) -> bool:
+    return os.path.exists(path)
+
+
 def _host_readlink(path: str) -> str:
     return os.readlink(path)
 
@@ -225,7 +229,7 @@ def probe(
     for one trial."""
     where = sys.platform if platform is None else platform
     if where.startswith("darwin"):
-        state, found_path = seatbelt.probe()
+        state, found_path = seatbelt.probe(exists=_exists)
         return Probe(state, found_path, mechanism="seatbelt")
     if not where.startswith("linux"):
         return Probe("unsupported")
