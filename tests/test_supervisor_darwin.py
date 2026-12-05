@@ -786,25 +786,99 @@ def test_the_guardian_ends_a_command_in_a_session_of_its_own_when_the_supervisor
                 os.kill(m, signal.SIGKILL)  # the exact PIDs this test's command wrote
 
 
+def test_the_guardian_ends_an_unrecorded_unmarked_member_of_the_commands_own_group(
+    env: Env,
+) -> None:
+    """Sampling switched off and the supervisor killed: a forked, non-setsid member of the command
+    that cleared its environment, re-parented to init, is known neither by the table nor by the marker; only the group of
+    the command, sent to the guardian, reaches it."""
+    source = Path(sd.__file__).read_text(encoding="utf-8")
+    assert "SAMPLE = 0.1" in source
+    source = source.replace("SAMPLE = 0.1", "SAMPLE = 100000.0")
+    program = env.tmp / "supervisor_copy.py"
+    program.write_text(source, encoding="utf-8")
+    pids = env.tmp / "pids"
+    cmd = script(
+        env.tmp,
+        f"""
+        import os, time
+        if os.fork() == 0:
+            if os.fork() == 0:
+                open({str(pids)!r}, "a").write(str(os.getpid()) + "\\n")
+                os.execve("/bin/sleep", ["sleep", "300"], {{}})
+            os._exit(0)
+        open({str(pids)!r}, "a").write(str(os.getpid()) + "\\n")
+        time.sleep(300)
+        """,
+    )
+    r, w = os.pipe()
+    proc = subprocess.Popen(
+        [sys.executable, "-I", str(program), str(w), "1", str(os.getpid()), "session", *cmd],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        pass_fds=(w,),
+        start_new_session=True,
+        cwd=str(env.work),
+    )
+    os.close(w)
+    members: list[int] = []
+    try:
+        members = wait_lines(pids, 2)
+        proc.kill()  # the exact process this test started (the supervisor)
+        proc.wait(timeout=5)
+        assert all(gone(m, 15.0) for m in members), "the guardian ends the command's own group"
+    finally:
+        os.close(r)
+        if proc.poll() is None:
+            proc.kill()  # the exact process this test started
+            proc.wait(timeout=5)
+        for m in lines(pids) if pids.exists() else members:
+            if alive(m):
+                os.kill(m, signal.SIGKILL)  # the exact PIDs this test's command wrote
+
+
+def test_the_record_names_the_commands_group_only_when_there_is_one() -> None:
+    assert json.loads(sd.record("t", {}, [])) == {"token": "t", "known": {}}
+    assert json.loads(sd.record("t", {5: "x"}, [77])) == {
+        "token": "t",
+        "known": {"5": "x"},
+        "groups": [77],
+    }
+
+
+def test_only_real_foreign_group_ids_are_accepted_from_a_record() -> None:
+    assert sd.valid_groups([77, 1, 0, -3, "9", True, 10, 11, None], {10, 11}) == [77]
+    assert sd.valid_groups("nope", set()) == []
+
+
 def test_the_linux_supervisor_never_gets_the_session_flag(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[list[str]] = []
-    real = subprocess.Popen
 
-    def spy(args: Any, *a: Any, **kw: Any) -> Any:
+    class Fake:
+        pid = 1
+        returncode = 0
+
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, *_a: Any, **_k: Any) -> int:
+            return 0
+
+    def spy(args: Any, *_a: Any, **_kw: Any) -> Any:
         seen.append(list(args))
-        return real(args, *a, **kw)
+        return Fake()
 
     monkeypatch.setattr(gateway.subprocess, "Popen", spy)
     monkeypatch.setattr(gateway, "_PLATFORM", "linux")  # the Linux supervisor, on any host
     out_fd = os.open(env.tmp / "out", os.O_RDWR | os.O_CREAT, 0o600)
-    handle = gateway.start_command(
-        ["/bin/true"], env={"PATH": "/usr/bin"}, out_fd=out_fd, supervised=True,
-        limits=True, own_session=True,
-    )  # fmt: skip
     try:
-        handle.stop(0.0)
+        gateway.start_command(
+            ["/bin/true"], env={"PATH": "/usr/bin"}, out_fd=out_fd, supervised=True,
+            limits=True, own_session=True,
+        )  # fmt: skip
     finally:
         os.close(out_fd)
     assert any("limits" in a for a in seen)
