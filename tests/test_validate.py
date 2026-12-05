@@ -397,9 +397,19 @@ def test_macos_sandbox_warnings(  # type: ignore[no-untyped-def]
     cli, monkeypatch: pytest.MonkeyPatch, mode: str, state: str, expected: list[str]
 ) -> None:
     monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "darwin"}))
-    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: Probe(state, mechanism="seatbelt"))
+    probed: list[int] = []
+
+    def fake_probe(*a: object, **k: object) -> Probe:
+        probed.append(1)
+        return Probe(state, mechanism="seatbelt")
+
+    monkeypatch.setattr(sandbox, "probe", fake_probe)
     res = cli("--json", "validate", config=f"{CODE}      sandbox: {mode}\n")
     assert res.code == 0
     doc = res.envelope()
     validate_against("cli/validate.json", doc)
     assert doc["warnings"] == expected
+    if mode in ("required", "off"):  # `required` always skips on macOS and `off` never probes
+        assert probed == [] and doc["sandbox_probe"] == "not_applicable"
+    else:
+        assert probed == [1] and doc["sandbox_probe"] == state

@@ -534,12 +534,14 @@ def stand_in(tmp_path: Path, body: str) -> list[str]:
     return [sys.executable, str(path)]
 
 
-def seatbelt_ctx(tmp_path: Path, argv: list[str]) -> tuple[RunContext, list[int]]:
+def seatbelt_ctx(
+    tmp_path: Path, argv: list[str], logged: list[str] | None = None
+) -> tuple[RunContext, list[int]]:
     work = tmp_path / "wt"
     work.mkdir()
     run_dir = tmp_path / "run"
     run_dir.mkdir(mode=0o700)
-    decision = sandbox.Decision("required", sandboxed=True, bwrap=SBX, mechanism="seatbelt")
+    decision = sandbox.Decision("preferred", sandboxed=True, bwrap=SBX, mechanism="seatbelt")
     plan = sandbox.SandboxPlan(decision, str(work), ("true",), argv, {"PATH": "/usr/bin:/bin"})
     started: list[int] = []
     ctx = RunContext(
@@ -550,7 +552,7 @@ def seatbelt_ctx(tmp_path: Path, argv: list[str]) -> tuple[RunContext, list[int]
         plan,
         {},
         lambda: started.append(1),
-        lambda _c, _m: None,
+        (lambda c, _m: logged.append(c)) if logged is not None else (lambda _c, _m: None),
     )
     return ctx, started
 
@@ -581,3 +583,41 @@ def test_a_profile_that_could_not_be_applied_is_sandbox_failed(tmp_path: Path) -
 def test_a_command_that_exits_71_on_its_own_is_a_result(tmp_path: Path, body: str) -> None:
     ctx, _ = seatbelt_ctx(tmp_path, stand_in(tmp_path, body))
     assert codeexec.run_in_throwaway(ctx).kind == "ran"
+
+
+def test_a_forged_71_with_a_leaked_descendant_keeps_the_incomplete_reporting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = 'import sys; sys.stderr.write("sandbox-exec: forged\\n"); sys.exit(71)'
+    real = codeexec.monitor
+
+    def leaking(*args: Any, **kwargs: Any) -> codeexec.Outcome:
+        outcome = real(*args, **kwargs)
+        assert outcome.exit is not None and outcome.exit.code == 71
+        outcome.exit = gateway.CommandExit(code=71, incomplete="leaked")
+        return outcome
+
+    monkeypatch.setattr(codeexec, "monitor", leaking)
+    logged: list[str] = []
+    ctx, _ = seatbelt_ctx(tmp_path, stand_in(tmp_path, body), logged)
+    result = codeexec.run_in_throwaway(ctx)
+    assert result != CodeRunInput.skipped("sandbox_failed")
+    assert result.kind == "ran" and result.incomplete == "leaked"
+    assert logged == ["leaked"]
+
+
+@pytest.mark.parametrize("name", ["TMPDIR", "tmpdir", "HOME", "GH_CONFIG_DIR", "GLAB_CONFIG_DIR"])
+def test_env_allow_never_overwrites_the_private_directories(name: str) -> None:
+    env = sandbox.build_env({name: "/host/value"}, [name], private="/private/x")
+    assert env["TMPDIR"] == "/private/x/tmp" and env["HOME"] == "/private/x/home"
+    assert env["GH_CONFIG_DIR"] == "/private/x/gh-empty"
+    assert env["GLAB_CONFIG_DIR"] == "/private/x/glab-empty"
+    assert "/host/value" not in env.values()
+
+
+def test_the_audit_word_for_a_seatbelt_run_is_required_though_the_mode_is_preferred() -> None:
+    """Pinned limitation (D-52): the audit does not record the mechanism; `required` there means
+    "ran sandboxed by the mechanism in use", which on macOS is the weaker Seatbelt."""
+    decision = sandbox.decide("preferred", lambda: OK)
+    assert decision.mode == "preferred" and decision.mechanism == "seatbelt"
+    assert decision.audit_sandbox == "required"

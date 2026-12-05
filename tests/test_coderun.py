@@ -1073,6 +1073,7 @@ def test_required_on_macos_skips_with_sandbox_unsupported_and_never_runs(
     assert seen == []
     assert run_dir_file(world, run.run_id, "code-run.json")["reason"] == "sandbox_unsupported"
     assert "sandbox_lowered" not in run.warnings
+    assert wt_calls(world, "create") == [] and wt_calls(world, "remove") == []  # no throwaway made
 
 
 def test_preferred_on_macos_with_a_failed_probe_lowers_and_names_sandbox_exec(

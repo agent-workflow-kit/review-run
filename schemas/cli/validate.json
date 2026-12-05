@@ -63,7 +63,7 @@
     },
     "sandbox_probe": {
       "enum": ["ok", "unavailable", "unsupported", "not_applicable"],
-      "description": "not_applicable: no code run is configured, or every one has sandbox off; nothing was probed."
+      "description": "not_applicable: no code run is configured, or every one has sandbox off, or (macOS) every one that is not off is required, which always skips there; nothing was probed."
     },
     "warnings": {
       "type": "array",

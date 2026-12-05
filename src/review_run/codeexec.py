@@ -471,15 +471,16 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
             # the child was made but bwrap never reached the exec (a mount, chdir or exec failure)
             return CodeRunInput.skipped("sandbox_failed")
         raw = _read_output(out_fd, outcome.size, limits.max_output_bytes + _slack(values))
+        kept = outcome.exit.incomplete is not None
         if (
             seatbelt
+            and not kept  # an incomplete end is reported as such, whatever the command printed
             and outcome.exit.code == SANDBOX_EXEC_FAILED
             and raw.startswith(b"sandbox-exec:")
         ):
             # the profile was not applied (exit 71, its own message): the command never ran. A
             # command can forge this, which only turns its own result into a skip.
             return CodeRunInput.skipped("sandbox_failed")
-        kept = outcome.exit.incomplete is not None
         return _finish(ctx, plan, limits, outcome, raw, values)
     finally:
         for fd in (out_fd, status_r, status_w):

@@ -175,7 +175,11 @@ def validate(
     if _wtctl(modes):
         warnings.add("wtctl_missing")
     probe_state = "not_applicable"
-    if any(mode != "off" for mode in modes):
+    # `off` never probes, and `required` on macOS always skips (D-52), whatever a probe says
+    if any(
+        mode == "preferred" or (mode != "off" and not sandbox.required_unsupported())
+        for mode in modes
+    ):
         found = sandbox.probe()
         probe_state = found.state
         if probe_state != "ok":

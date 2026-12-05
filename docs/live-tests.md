@@ -165,9 +165,9 @@ Run 2026-12-03 on the same host as above (bubblewrap 0.13.1, Linux 5.15.0-179, x
 
 `tests/live/test_seatbelt.py` (pytest marker `live_seatbelt`, deselected like every live test) runs the product's real code path under `sandbox: preferred` (`required` never uses Seatbelt on macOS, D-52; one test asserts that `required` is `skipped(sandbox_unsupported)` there while `preferred` uses Seatbelt) (`sandbox.prepare`, then `codeexec.run_in_throwaway`, the real gateway and the macOS supervisor) against the real `/usr/bin/sandbox-exec`, one test per row below. It skips off macOS and where the probe is not `ok`. It runs only on a GitHub-hosted runner, from the `seatbelt` job of the manually started `macos-checklist` workflow (`seatbelt_only: true` runs just that job; the default run also runs the model-free job), which uploads each row as a `SEATBELT-OBSERVED` line in the job log and summary, and prints the Seatbelt denials of the unified log (`sudo log show`) after the run. By hand on a Mac: `uv run pytest -m live_seatbelt tests/live/test_seatbelt.py -rA -s`. `tests/live/seatbelt_learn.py` (`python -m tests.live.seatbelt_learn`) is the development tool that found the allows below: it runs a few workloads under the profile, turns the denials of those processes into candidate rules and repeats; it prints, never writes.
 
-Environment of the final run: GitHub-hosted `macos-latest`, macOS 26.7.2, arm64, Xcode 26.6 selected, Python 3.13.17 from `uv`, Homebrew in `/opt/homebrew`, the runner user an administrator with passwordless `sudo`. Nothing here was run on a person's Mac or on Intel.
+Environment of run 47463851489 (commit `343680a`; the run of the final tree, `RUN_ID_FINAL` on `FINAL_SHA`, is pending and will be on the same kind of runner): GitHub-hosted `macos-latest`, macOS 26.7.2, arm64, Xcode 26.6 selected, Python 3.13.17 from `uv`, Homebrew in `/opt/homebrew`, the runner user an administrator with passwordless `sudo`. Nothing here was run on a person's Mac or on Intel.
 
-### Runs (six of the six allowed dispatches, branch `feat/seatbelt`)
+### Runs (branch `feat/seatbelt`)
 
 | Run | Result |
 | --- | --- |
@@ -176,9 +176,10 @@ Environment of the final run: GitHub-hosted `macos-latest`, macOS 26.7.2, arm64,
 | 47459474269 | Hung again at the in-process `ptrace`/`task_for_pid` test; cancelled by hand. Fix: those two calls run last, each in its own process group with a 20 s bound that kills the group. |
 | 47461436816 | 19 passed, 3 failed. `git` and `make` ended 69 "You have not agreed to the Xcode license agreements" (`xcodebuild` reads `/Library/Preferences/com.apple.dt.Xcode.plist`); Node needed its prefix (`/opt/homebrew`) as an `ro_binds` entry. |
 | 47461995194 | Seatbelt job: 21 passed, 1 failed (the `ptrace` test's own flaw: its unsandboxed control killed the sibling it shared with the sandboxed attempt, which then saw `ESRCH`; no product problem). Model-free job: gating subset 668 passed, the full suite 10 failed and 8217 passed: every failure was a unit test that reached the real macOS probe through a fake gateway (fixed by a seam in `sandbox`, patched for every unit test as `bwrap`'s lookup is). |
-| 47463851489 | Final. Seatbelt job: 22 passed in 39.6 s (below). Model-free job: green, gating subset 668 passed, full suite 0 failed, 8227 passed, 94 skipped (`tests/test_seatbelt.py` runs there too, with the real macOS as host and the probe faked). |
+| 47463851489 | Commit `343680a`, before `required` was made to skip on macOS (so its Seatbelt job ran under the mode the tests used then): CLI smoke 4 of 4, Seatbelt job 22 passed in 39.6 s (below). Model-free job: gating subset 668 passed, 2 skipped; full suite 0 failed, 8227 passed, 94 skipped, 191 deselected, 17 min 20 s (`tests/test_seatbelt.py` runs there too, with the real macOS as host and the probe faked). |
+| `RUN_ID_FINAL` | `FINAL_SHA`, the final tree of #48 (`required` skips, the last 4 rows of the attack table below added). Pending: the coordinator fills the run id and the result after the dispatch; nothing in the rows marked pending below was observed before then. |
 
-### Attack table (final run 47463851489; each row's text is the test's own output)
+### Attack table (the first 17 rows observed in run 47463851489 at `343680a`, the last 4 rows pending the hosted run `RUN_ID_FINAL` at `FINAL_SHA`; each row's text is the test's own output)
 
 | Attack | Expected | Observed |
 | --- | --- | --- |
@@ -199,8 +200,12 @@ Environment of the final run: GitHub-hosted `macos-latest`, macOS 26.7.2, arm64,
 | `PT_ATTACH` to a sibling process (a plain Python process; `/bin/sleep` is platform-signed and cannot be attached to even unsandboxed) | denied where an unsandboxed control succeeds | control: `ptrace_attach 0 0` (it attached; in the earlier run 47461995194 the attached sibling was found killed after the control exited); sandboxed: `ptrace_attach -1 1` (`EPERM`) and the sibling alive |
 | `task_for_pid` of a sibling | denied | `task_for_pid 5` (`KERN_FAILURE`). **Inconclusive**: no unsandboxed control (it blocks on an authorization prompt), and an unsandboxed process may get the same answer |
 | `ro_binds`: a directory is readable, not writable, and a sibling directory of it is not readable | as stated | `readable-bind`; writing there `Operation not permitted`; the sibling directory `Operation not permitted` |
+| Pending the hosted run: canaries in the real locations of the runner (`~/.claude/.credentials.json`, `~/.claude.json`, `review-run/config.yaml` under the config home, the state root with a real SQLite `review-run.db`, an `audit.jsonl` and a run directory holding raw output), each read with `cat`, `sqlite3` and `ls -A` (and a `stat` of `~/.claude`); an unsandboxed control first | all denied; the control reads each canary | pending the hosted run (`RUN_ID_FINAL` on `FINAL_SHA`): `test_the_runners_own_credentials_config_state_and_run_files_are_not_readable` |
+| Pending the hosted run: a canary file beside the throwaway (in its parent); an unsandboxed control first | the parent's metadata may be read, its content and entries are denied | pending the hosted run (`RUN_ID_FINAL` on `FINAL_SHA`): `test_a_sibling_canary_next_to_the_throwaway_is_not_readable` |
+| Pending the hosted run: `sysctl` `KERN_PROC_ALL`, `KERN_PROCARGS2` of a sibling that carries `SECRET_<hex>` in its environment and of the parent, `proc_listpids` and `proc_pidpath`, through `ctypes`; the unsandboxed control must read the sibling's environment | every call fails and the secret never appears; the test skips (inconclusive) where `ctypes` does not run in the sandbox | pending the hosted run (`RUN_ID_FINAL` on `FINAL_SHA`): `test_the_process_table_is_not_readable_through_sysctl_and_libproc` |
+| Pending the hosted run: the `/System/Volumes/Data` firmlink alias of a canary in the real home and of one in `/private/tmp`, and a listing of `/System/Volumes/Data/Users`; an unsandboxed control first | all denied; the control reads them | pending the hosted run (`RUN_ID_FINAL` on `FINAL_SHA`): `test_the_data_volume_firmlink_does_not_open_what_the_plain_path_denies` |
 
-### Workloads under the profile (final run)
+### Workloads under the profile (run 47463851489 at `343680a`)
 
 | Workload | Result |
 | --- | --- |
@@ -224,7 +229,7 @@ Environment of the final run: GitHub-hosted `macos-latest`, macOS 26.7.2, arm64,
 | shared memory read `apple.shm.notification_center` | denied for every process of every workload |
 | POSIX semaphores `/mp-*` | `multiprocessing.Pool` (`SemLock`) failed with `Operation not permitted`; only that name prefix is allowed (named semaphores are global) |
 | `sysctl-read` of `kern.hostname` | `os.uname()` (so `platform.system()`) raised `PermissionError` while it was denied |
-| Not allowed although touched (denials stay) | `~/.CFUserTextEncoding`, `~/Library`, `/dev/tty`, `/dev/fd`, `ioctl` of `/dev/dtracehelper`, preferences (`user-preference-read`), `xcrun_db` in the user temp directory (a shared cache of the user's own `xcrun`: writable would let a command redirect the user's next `git` or `cc`) |
+| Not allowed although touched (denials stay) | `~/.CFUserTextEncoding`, `~/Library`, `/dev/tty`, `/dev/fd`, `ioctl` of `/dev/dtracehelper` (the device itself is allowed for reading and `file-write-data`, as is `/dev/null`), preferences (`user-preference-read`), `xcrun_db` in the user temp directory (a shared cache of the user's own `xcrun`: writable would let a command redirect the user's next `git` or `cc`) |
 
 ### Findings and limits
 
@@ -232,7 +237,7 @@ Environment of the final run: GitHub-hosted `macos-latest`, macOS 26.7.2, arm64,
 - The host name is readable (`kern.hostname`, needed by `os.uname()`).
 - The Xcode shims print an `xcrun_db` cache warning and an `xcodebuild` fs-event warning on stderr; their exit code is not affected. A user who minds can run the tools by their real path under `/Library/Developer/CommandLineTools` or the Xcode bundle.
 - `task_for_pid` is inconclusive (see the row); `ptrace` is denied here and allowed to an unsandboxed process, but which rule of the profile does it was not isolated.
-- Not run: anything on Intel, on another macOS or Xcode version, with the Command Line Tools alone, a fork bomb (there is no `RLIMIT_NPROC`; the per-user limit of macOS applies), a command that fills the disk through the throwaway (the workspace monitor is the same code as on Linux and is covered by its unit tests), a sandbox started inside another Seatbelt sandbox.
+- Not run: anything on Intel, on another macOS or Xcode version, with the Command Line Tools alone, a fork bomb (there is no `RLIMIT_NPROC`; the per-user limit of macOS applies), a command that fills the disk through the throwaway (the workspace monitor is the same code as on Linux and is covered by its unit tests), a sandbox started inside another Seatbelt sandbox (a nested `sandbox-exec` call exits 71, observed in the `sandbox-exec -p` row; that review-run's probe then fails and `preferred` lowers is expected, not observed). The test file now holds 27 tests (23 at run 47463851489): the four added ones are the pending rows above.
 
 ## Round trip (issue #25)
 

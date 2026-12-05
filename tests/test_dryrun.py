@@ -525,15 +525,20 @@ def test_required_on_macos_would_skip_with_sandbox_unsupported(
     world.config_text += CODE
     world.config()
     monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "darwin"}))
-    monkeypatch.setattr(
-        sandbox,
-        "probe",
-        lambda **kw: sandbox.Probe("ok", "/usr/bin/sandbox-exec", mechanism="seatbelt"),
-    )
+    probed: list[int] = []
+
+    def probe(**kw: object) -> sandbox.Probe:
+        probed.append(1)
+        return sandbox.Probe("ok", "/usr/bin/sandbox-exec", mechanism="seatbelt")
+
+    monkeypatch.setattr(sandbox, "probe", probe)
     doc = cli("--json", "run", PR_URL, "--dry-run").envelope()
     validate_against("cli/run-dry-run.json", doc)
     assert doc["code_run_plan"]["sandbox"] == "required"
     assert doc["code_run_plan"]["would_skip"] == "sandbox_unsupported"
+    assert doc["code_run_plan"]["sandbox_probe"] == "not_applicable"
+    assert probed == []  # the answer does not depend on a probe
+    assert "sandbox-exec" not in [t["name"] for t in doc["tools"]]
     assert doc["would_exit"] == 0
 
 

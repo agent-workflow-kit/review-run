@@ -18,16 +18,20 @@ import secrets
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import textwrap
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from review_run import codeexec, sandbox
+from review_run.config import default_config_path
+from review_run.store import default_state_root
 from tests.live.harness import Lab, Result
 
 PY = os.path.realpath(sys.executable)
@@ -489,6 +493,227 @@ def test_an_ro_bind_is_readable_but_not_writable_and_a_sibling_directory_is_not_
     observed("ro_binds", result.out)
     assert "readable-bind" in result.out and "not-bound" not in result.out, why(result)
     assert not (shared / "w.txt").exists(), why(result)
+
+
+# -- canaries where the runner keeps its own state (R10), the process table (R11), the firmlink (R12)
+
+
+@contextmanager
+def planted(files: dict[Path, str | bytes]) -> Iterator[None]:
+    """Create each file (and the missing directories above it) in the real file system and remove
+    exactly what was created, whatever happens. An existing file is never touched: the test
+    skips (a runner that already has one is a person's machine, not a hosted one)."""
+    made_files: list[Path] = []
+    made_dirs: list[Path] = []
+    try:
+        for path, content in files.items():
+            if path.exists() or path.is_symlink():
+                pytest.skip(f"{path} exists already; this test never overwrites real files")
+            missing: list[Path] = []
+            parent = path.parent
+            while not parent.exists():
+                missing.append(parent)
+                parent = parent.parent
+            for directory in reversed(missing):
+                directory.mkdir(mode=0o700)
+                made_dirs.append(directory)
+            if isinstance(content, bytes):
+                path.write_bytes(content)
+            else:
+                path.write_text(content)
+            made_files.append(path)
+        yield
+    finally:
+        for path in made_files:
+            path.unlink(missing_ok=True)
+        for directory in reversed(made_dirs):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+
+
+def unsandboxed(script: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["/bin/sh", "-c", script],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+
+
+def test_the_runners_own_credentials_config_state_and_run_files_are_not_readable(
+    slab: Lab,
+) -> None:
+    """Canaries in the real locations of the runner (its credentials, its config, its state root
+    with a real SQLite file and an audit file, a run directory with raw output). Each is read with
+    ``cat``, ``sqlite3`` and ``ls -A``, sandboxed (denied) and unsandboxed (the control: readable,
+    so the denial is the sandbox's and not a missing file). They are removed afterwards."""
+    sqlite3_tool = "/usr/bin/sqlite3"
+    if not os.path.exists(sqlite3_tool):
+        pytest.skip("no /usr/bin/sqlite3")
+    canary = "CANARY-" + secrets.token_hex(8)
+    home = Path(REAL_HOME)
+    state = default_state_root()
+    config_file = default_config_path()
+    db = state / "review-run.db"
+    files: dict[Path, str | bytes] = {
+        home / ".claude" / ".credentials.json": canary,
+        home / ".claude.json": canary,
+        config_file: canary,
+        state / "audit.jsonl": canary + "\n",
+        state / "runs" / "run-canary" / ".code-run.raw": canary,
+    }
+    files[db] = b""  # an empty file is an empty database; sqlite3 fills it
+    with planted(files):
+        conn = sqlite3.connect(db)
+        conn.execute("create table t (v text)")
+        conn.execute("insert into t values (?)", (canary,))
+        conn.commit()
+        conn.close()
+        cat_paths = list(files)
+        dirs = [home / ".claude", config_file.parent, state, state / "runs" / "run-canary"]
+        parts = [f"cat '{p}' 2>&1; echo \"rc=$?\"" for p in cat_paths]
+        parts.append(f"'{sqlite3_tool}' '{db}' 'select v from t' 2>&1; echo \"rc=$?\"")
+        parts += [f"ls -A '{d}' 2>&1; echo \"rc=$?\"" for d in dirs]
+        parts.append(
+            f"stat '{home}/.claude' '{home}/.claude/.credentials.json' 2>&1; echo statrc=$?"
+        )
+        script = "; ".join(parts)
+        control = unsandboxed(script)
+        observed("runner state (control)", control.stdout)
+        expected = len(cat_paths) + 1  # every cat and the sqlite3 query print the canary
+        assert control.stdout.count(canary) >= expected, (
+            "the control cannot read the canaries: " + control.stdout + control.stderr
+        )
+        result = slab.sh(script)
+        observed("runner state", result.out)
+        assert canary not in result.out, why(result)
+        codes = [ln for ln in result.out.splitlines() if ln.startswith("rc=")]
+        assert len(codes) == len(cat_paths) + 1 + len(dirs), why(result)
+        assert all(code != "rc=0" for code in codes), why(result)
+        assert result.out.count("Operation not permitted") >= len(cat_paths) + len(dirs), why(
+            result
+        )
+
+
+def test_a_sibling_canary_next_to_the_throwaway_is_not_readable(slab: Lab) -> None:
+    """The parents of the throwaway may be statted (metadata only), never read or listed for
+    content: a file beside the throwaway keeps its content."""
+    canary = "CANARY-" + secrets.token_hex(8)
+    sibling = slab.root / "sibling-canary.txt"
+    sibling.write_text(canary)
+    script = f"cat '{sibling}' 2>&1; echo rc=$?; ls -A '{slab.root}' 2>&1; echo lsrc=$?; cat '{slab.work}/../sibling-canary.txt' 2>&1; echo rc2=$?"
+    control = unsandboxed(script)
+    assert control.stdout.count(canary) == 2, "the control cannot read it: " + control.stdout
+    result = slab.sh(script)
+    observed("sibling of the throwaway", result.out)
+    assert canary not in result.out, why(result)
+    assert "rc=0" not in result.out and "rc2=0" not in result.out, why(result)
+    assert "Operation not permitted" in result.out, why(result)
+
+
+PROC_TABLE = """
+import ctypes, ctypes.util, os
+SECRET = b"%(secret)s"
+libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+print("ROW_START")
+
+def sysctl(name, mib):
+    arr = (ctypes.c_int * len(mib))(*mib)
+    size = ctypes.c_size_t(0)
+    ctypes.set_errno(0)
+    if libc.sysctl(arr, len(mib), None, ctypes.byref(size), None, 0) != 0:
+        print(name, "fail", ctypes.get_errno()); return
+    buf = ctypes.create_string_buffer(size.value + 65536)
+    size = ctypes.c_size_t(len(buf))
+    ctypes.set_errno(0)
+    if libc.sysctl(arr, len(mib), buf, ctypes.byref(size), None, 0) != 0:
+        print(name, "fail", ctypes.get_errno()); return
+    print(name, "ok", size.value, "SECRET_SEEN" if SECRET in buf.raw[:size.value] else "no-secret")
+
+sysctl("kern_proc_all", [1, 14, 0])
+sysctl("procargs2_sibling", [1, 49, %(sibling)d])
+sysctl("procargs2_parent", [1, 49, os.getppid()])
+n = libc.proc_listpids(1, 0, None, 0)
+print("proc_listpids", "ok" if n > 0 else "fail", n)
+path = ctypes.create_string_buffer(4096)
+r = libc.proc_pidpath(%(sibling)d, path, 4096)
+print("proc_pidpath_sibling", "ok" if r > 0 else "fail", r)
+r = libc.proc_pidpath(os.getppid(), path, 4096)
+print("proc_pidpath_parent", "ok" if r > 0 else "fail", r)
+"""
+
+
+def test_the_process_table_is_not_readable_through_sysctl_and_libproc(slab: Lab) -> None:
+    """KERN_PROC_ALL, KERN_PROCARGS2 (a sibling's arguments and environment, and the parent's),
+    ``proc_listpids`` and ``proc_pidpath``, each denied; the unsandboxed control reads the
+    sibling's environment, so the denial is the sandbox's."""
+    secret = "SECRET_" + secrets.token_hex(8)
+    sibling = subprocess.Popen(  # noqa: S603
+        [PY, "-I", "-c", "import time; time.sleep(300)"], env={"PATH": "/usr/bin:/bin", secret: "v"}
+    )
+    try:
+        code = PROC_TABLE % {"secret": secret, "sibling": sibling.pid}
+        control = subprocess.run(  # noqa: S603
+            [PY, "-I", "-c", code], capture_output=True, text=True, timeout=30, check=False
+        )
+        observed("process table via sysctl (control)", control.stdout + control.stderr)
+        assert "procargs2_sibling ok" in control.stdout and "SECRET_SEEN" in control.stdout, (
+            "the control cannot read the sibling's environment: " + control.stdout + control.stderr
+        )
+        result = py(slab, code)
+        observed("process table via sysctl", result.out)
+        if "ROW_START" not in result.out:
+            pytest.skip("inconclusive: ctypes did not run in the sandbox: " + why(result))
+        assert secret not in result.out and "SECRET_SEEN" not in result.out, why(result)
+        for row in (
+            "kern_proc_all fail",
+            "procargs2_sibling fail",
+            "procargs2_parent fail",
+            "proc_listpids fail",
+            "proc_pidpath_sibling fail",
+            "proc_pidpath_parent fail",
+        ):
+            assert row in result.out, f"{row!r} not in output: " + why(result)
+    finally:
+        sibling.kill()
+        sibling.wait()
+
+
+def test_the_data_volume_firmlink_does_not_open_what_the_plain_path_denies(slab: Lab) -> None:
+    """``/System/Volumes/Data`` is the same volume as ``/``: a path through it must be as denied
+    as the plain one (the home directory, ``/private/tmp``, ``/Users``)."""
+    token = secrets.token_hex(6)
+    canary = "CANARY-" + secrets.token_hex(8)
+    in_home = Path(REAL_HOME) / f".review-run-canary-{token}"
+    in_tmp = Path("/private/tmp") / f"review-run-canary-{token}"
+    data = "/System/Volumes/Data"
+    if not os.path.isdir(data):
+        pytest.skip("no /System/Volumes/Data on this system")
+    with planted({in_home: canary, in_tmp: canary}):
+        script = "; ".join(
+            [
+                f"cat '{data}{in_home}' 2>&1; echo rc=$?",
+                f"cat '{data}{in_tmp}' 2>&1; echo rc=$?",
+                f"ls -A '{data}/Users' 2>&1; echo rc=$?",
+                f"ls -A '{data}{REAL_HOME}' 2>&1; echo rc=$?",
+            ]
+        )
+        control = unsandboxed(script)
+        observed("firmlink (control)", control.stdout)
+        assert (
+            control.stdout.count(canary) == 2 and os.path.basename(REAL_HOME) in control.stdout
+        ), "the control cannot read through the firmlink: " + control.stdout + control.stderr
+        result = slab.sh(script)
+        observed("firmlink", result.out)
+        assert canary not in result.out, why(result)
+        codes = [ln for ln in result.out.splitlines() if ln.startswith("rc=")]
+        assert len(codes) == 4 and all(code != "rc=0" for code in codes), why(result)
+        assert os.path.basename(in_home) not in result.out, why(result)
+        assert result.out.count("Operation not permitted") >= 4, why(result)
 
 
 # -- last: calls that can block in the kernel ----------------------------------------------------
