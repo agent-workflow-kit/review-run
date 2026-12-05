@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from review_run import sandbox
+from review_run import installrun, sandbox
 from review_run.gateway import CompletedRun, ToolMissing
 from review_run.sandbox import Probe
 from tests.conftest import validate_against
@@ -416,3 +416,30 @@ def test_macos_sandbox_warnings(  # type: ignore[no-untyped-def]
         assert probed == [] and doc["sandbox_probe"] == "not_applicable"
     else:
         assert probed == [1] and doc["sandbox_probe"] == state
+
+
+INSTALL_HOSTS = (
+    f"{CODE}      install_command: [pip, install]\n      install_allow_hosts: [pypi.org]\n"
+)
+
+
+def test_an_install_phase_with_hosts_warns_when_the_host_has_no_python3(  # type: ignore[no-untyped-def]
+    cli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: Probe("ok"))
+    monkeypatch.setattr(installrun, "_python", lambda: None)
+    doc = cli("--json", "validate", config=INSTALL_HOSTS).envelope()
+    validate_against("cli/validate.json", doc)
+    assert doc["warnings"] == ["sandbox_unavailable"]
+
+
+def test_no_python3_warning_without_hosts_or_when_python3_exists(  # type: ignore[no-untyped-def]
+    cli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox, "probe", lambda *a, **k: Probe("ok"))
+    monkeypatch.setattr(installrun, "_python", lambda: None)
+    offline = f"{CODE}      install_command: [pip, install]\n"
+    assert cli("--json", "validate", config=offline).envelope()["warnings"] == []
+    assert cli("--json", "validate", config=CODE).envelope()["warnings"] == []
+    monkeypatch.setattr(installrun, "_python", lambda: "/usr/bin/python3")
+    assert cli("--json", "validate", config=INSTALL_HOSTS).envelope()["warnings"] == []

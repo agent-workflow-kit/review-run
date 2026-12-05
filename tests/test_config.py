@@ -518,6 +518,11 @@ def test_run_pr_code_is_per_repo_with_defaults_filled() -> None:
         "max_workspace_bytes": 2147483648,
         "env_allow": [],
         "ro_binds": [],
+        "install_allow_hosts": [],
+        "install_timeout": "120s",
+        "install_max_output_bytes": 262144,
+        "install_max_download_bytes": 268435456,
+        "install_max_upload_bytes": 4194304,
     }
     assert cfg.resolve(REPO).origins["run_pr_code"] == "repo"
 

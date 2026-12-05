@@ -51,6 +51,7 @@ from .audit import AuditWriter, Caller, LogWriter
 from .cancel import stop_agent
 from .coderun import (
     CodeRunner,
+    InstallRunner,
     StepDeps,
     not_configured_doc,
     run_step,
@@ -139,6 +140,7 @@ class Options:
     finalize: FinalizeFn = default_finalize
     seams: Seams = field(default_factory=production_seams)
     code_runner: CodeRunner | None = None  # None: the real runner (``codeexec``)
+    install_runner: InstallRunner | None = None  # None: the real install phase (``installrun``)
     shell: Sequence[str] = hooks.SHELL
     sleep: Callable[[float], None] = time.sleep
     lease_interval: float = float(LEASE_RENEW_SECONDS)
@@ -481,6 +483,7 @@ class _Flow(SessionFlow):
             self.opts.caller,
             self.run_dir,
             runner=self.opts.code_runner,
+            install_runner=self.opts.install_runner,
             sleep=self.opts.sleep,
         )
         result = run_step(deps, self.row(), config)

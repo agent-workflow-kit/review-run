@@ -52,6 +52,7 @@
         "cancel",
         "finalize",
         "code_run",
+        "install_run",
         "teardown",
         "prune",
         "label"
@@ -748,6 +749,198 @@
             ]
           }
         }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "install_run"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "target": {
+            "type": "object",
+            "properties": {
+              "run_id": {
+                "$ref": "defs.json#/$defs/run_id"
+              },
+              "pr": {
+                "$ref": "defs.json#/$defs/pr"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "run_id",
+              "pr"
+            ]
+          },
+          "inputs": {
+            "type": "object",
+            "properties": {
+              "throwaway_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "argv_sha256": {
+                "$ref": "defs.json#/$defs/sha256"
+              },
+              "network": {
+                "enum": [
+                  "none",
+                  "proxy"
+                ],
+                "description": "proxy when install_allow_hosts is not empty."
+              },
+              "hosts_sha256": {
+                "oneOf": [
+                  {
+                    "$ref": "defs.json#/$defs/sha256"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "SHA-256 over the sorted allow-listed host names joined by newlines; null with network none."
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "throwaway_id",
+              "argv_sha256",
+              "network",
+              "hosts_sha256"
+            ]
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "enum": [
+                  "ok",
+                  "failed",
+                  "skipped"
+                ]
+              },
+              "reason": {
+                "enum": [
+                  "sandbox_unavailable",
+                  "sandbox_unsupported",
+                  "sandbox_failed",
+                  "throwaway_failed",
+                  "canceled",
+                  "internal",
+                  null
+                ],
+                "description": "A skip reason for skipped (the code run is then skipped with it); canceled or internal for a step ended before it finished; null for ok and for a command that ran and failed."
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "reason"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "inputs": {
+                  "properties": {
+                    "network": {
+                      "const": "proxy"
+                    }
+                  },
+                  "required": [
+                    "network"
+                  ]
+                }
+              },
+              "required": [
+                "inputs"
+              ]
+            },
+            "then": {
+              "properties": {
+                "inputs": {
+                  "properties": {
+                    "hosts_sha256": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "inputs": {
+                  "properties": {
+                    "hosts_sha256": {
+                      "type": "null"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "result": {
+                  "properties": {
+                    "status": {
+                      "const": "skipped"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                }
+              },
+              "required": [
+                "result"
+              ]
+            },
+            "then": {
+              "properties": {
+                "result": {
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "sandbox_unavailable",
+                        "sandbox_unsupported",
+                        "sandbox_failed",
+                        "throwaway_failed"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "result": {
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        null,
+                        "canceled",
+                        "internal"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     },
     {

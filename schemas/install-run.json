@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "review-run/install-run.json",
+  "title": "review-run install-run.json",
+  "description": "The record of the install phase (install_command, design D-55) in the run directory: closed words, integers, booleans, the configured host names and the proxy's counters. Never any text of the install command or of a request. Written only for a run whose repo configures install_command; not part of meta.review_run.",
+  "type": "object",
+  "properties": {
+    "status": {
+      "enum": [
+        "ok",
+        "failed",
+        "skipped"
+      ]
+    },
+    "reason": {
+      "enum": [
+        "sandbox_unavailable",
+        "sandbox_unsupported",
+        "sandbox_failed",
+        "throwaway_failed",
+        null
+      ],
+      "description": "Set exactly when status is skipped; the code run is then skipped with the same reason."
+    },
+    "exit_code": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "signal": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^SIG[A-Z0-9]+$"
+    },
+    "timed_out": {
+      "type": "boolean"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "bytes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "duration_ms": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "output_sha256": {
+      "oneOf": [
+        {
+          "$ref": "defs.json#/$defs/sha256"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "network": {
+      "enum": [
+        "none",
+        "proxy"
+      ],
+      "description": "proxy only when install_allow_hosts is not empty."
+    },
+    "allow_hosts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9.-]{1,253}$"
+      },
+      "maxItems": 32,
+      "description": "The configured install_allow_hosts, normalized."
+    },
+    "proxy": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/proxy"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "reason",
+    "exit_code",
+    "signal",
+    "timed_out",
+    "truncated",
+    "bytes",
+    "duration_ms",
+    "output_sha256",
+    "network",
+    "allow_hosts",
+    "proxy"
+  ],
+  "$defs": {
+    "proxy": {
+      "type": "object",
+      "properties": {
+        "connections": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "denied": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_up": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_down": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit_hit": {
+          "enum": [
+            "connections",
+            "upload",
+            "download",
+            null
+          ]
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        },
+        "events_dropped": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "connections",
+        "denied",
+        "bytes_up",
+        "bytes_down",
+        "limit_hit",
+        "events",
+        "events_dropped"
+      ]
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "pattern": "^(invalid|[a-z0-9.-]{1,253})$",
+          "description": "A well-formed host name as the request wrote it, else invalid; an allowed event is always one of allow_hosts."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "verdict": {
+          "enum": [
+            "allowed",
+            "denied"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "malformed",
+            "method",
+            "userinfo",
+            "ip_literal",
+            "bad_host",
+            "bad_port",
+            "host_not_allowed",
+            "smuggling",
+            "header_too_large",
+            "timeout",
+            "resolve_failed",
+            "address_refused",
+            "connect_failed",
+            "cap_connections",
+            "busy",
+            null
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "bytes_up": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_down": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "port",
+        "verdict",
+        "reason",
+        "count",
+        "bytes_up",
+        "bytes_down"
+      ]
+    }
+  }
+}

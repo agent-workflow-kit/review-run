@@ -306,6 +306,7 @@ class CodeRunInput:
     truncated: bool = False
     duration_ms: int | None = None
     incomplete: str | None = None  # "supervisor_lost" | "leaked": the end is not a clean result
+    install_failed: bool = False  # install_command ran and did not end cleanly (D-55)
 
     def __post_init__(self) -> None:
         if self.kind not in ("not_configured", "skipped", "ran", "not_run"):
@@ -337,6 +338,7 @@ class CodeRunInput:
             or self.duration_ms is not None
             or self.timed_out
             or self.truncated
+            or self.install_failed
         ):
             raise ValueError("only a code run that ran has output or results")
 
@@ -406,6 +408,11 @@ def code_run_descriptor(code_run: CodeRunInput) -> str:
     lines.append(f"truncated: {_flag(code_run.truncated)}")
     if code_run.duration_ms is not None:
         lines.append(f"duration_ms: {int(code_run.duration_ms)}")
+    if code_run.install_failed:
+        lines.append(
+            "install: failed (the install phase before this command did not end cleanly;"
+            " dependencies may be missing, so failures below may come from that)"
+        )
     if code_run.incomplete is not None:
         lines.append(
             f"incomplete: {code_run.incomplete} "
