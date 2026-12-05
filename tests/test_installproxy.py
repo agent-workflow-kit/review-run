@@ -568,7 +568,7 @@ class ScriptedListener:
 
 
 def serve_scripted(
-    script: list[object], handled: list[int]
+    script: list[object], handled: list[int], *, start: bool = True
 ) -> tuple[netgateway.Server, ScriptedListener]:
     listener = ScriptedListener(script)
     server = netgateway.Server(
@@ -577,7 +577,8 @@ def serve_scripted(
         lambda conn: None,
         max_active=4,
     )
-    server.start()
+    if start:
+        server.start()
     return server, listener
 
 
@@ -632,7 +633,10 @@ def test_a_thread_that_cannot_start_closes_its_connection_and_the_loop_goes_on(
     a, a_peer = socket.socketpair(socket.AF_UNIX)
     b, b_peer = socket.socketpair(socket.AF_UNIX)
     handled: list[int] = []
-    server, _ = serve_scripted([a, b], handled)
+    # Built before the shim, so the accept loop itself is a real thread; started only after it,
+    # so the loop never accepts a connection with the real Thread (a slow runner once let it
+    # hand both connections real threads before the shim landed: handled == [1, 1]).
+    server, _ = serve_scripted([a, b], handled, start=False)
     shim = types.SimpleNamespace(
         Thread=Flaky,
         Lock=threading.Lock,
@@ -640,8 +644,10 @@ def test_a_thread_that_cannot_start_closes_its_connection_and_the_loop_goes_on(
         BoundedSemaphore=threading.Semaphore,
     )
     monkeypatch.setattr(netgateway, "threading", shim)
+    server.start()
     try:
         assert wait_for(lambda: handled == [1])
+        assert starts == [1, 1]  # both connections went through the shim
         a_peer.settimeout(2)
         assert a_peer.recv(1) == b""  # the first connection was closed
         assert wait_for(lambda: server.active() == 0)
