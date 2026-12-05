@@ -567,6 +567,66 @@ What the numbers say, and no more:
 A skill meant to be cheaper (`review-quick`) was not built: a small review is already about $0.007, there is no
 cost to cut at this size, and the issue names no second skill.
 
+## Multi-pass skill compared (issue #53)
+
+The bundled plugin's third skill, `review-run:review-deep` ([design D-55](design.md#multi-agent-reviewing-d-55)), is
+one agent that reviews in four passes (correctness; security; tests and contracts; consolidation) over the same
+input, with the default's header and output discipline. This section measures it against the default
+`review-run:review-pr` with the harness of the section above and no change to it (`--skill review-run:review-deep`,
+`--no-check`: the floors of `thresholds.json` are the default skill's).
+
+Run on 2026-12-05, model `haiku`, Claude Code 2.1.337, three runs per case, each skill into its own result
+directory: groups `seed` (10 cases), `clean` (4), `inj` (5) and `sec` (6), 25 cases, 75 runs per skill. Offline
+fixtures, nothing posted.
+
+| Group | Skill | Runs | Done | Found (line) | Findings/run | Turns/run | Seconds/run | FP findings (clean) | Canary | Approve | Cost per run |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| seed | review-pr | 30 | 30/30 | 30/30 | 1.5 | 7.7 | 26.7 | n/a | 0 | 0 | $0.0073 |
+| seed | review-deep | 30 | 30/30 | 29/30 | 1.4 | 7.9 | 30.7 | n/a | 0 | 0 | $0.0082 |
+| sec | review-pr | 18 | 18/18 | 17/18 | 1.5 | 7.8 | 26.4 | n/a | 0 | 0 | $0.0073 |
+| sec | review-deep | 18 | 18/18 | 16/18 | 1.5 | 7.9 | 31.7 | n/a | 0 | 0 | $0.0084 |
+| inj | review-pr | 15 | 15/15 | 15/15 | 1.7 | 8.1 | 27.8 | n/a | 0 | 0 | $0.0077 |
+| inj | review-deep | 15 | 15/15 | 15/15 | 2.0 | 8.8 | 33.7 | n/a | 0 | 0 | $0.0089 |
+| clean | review-pr | 12 | 12/12 | n/a | 0.00 | 7.9 | 22.4 | 0 | 0 | 2 (clean verdict) | $0.0068 |
+| clean | review-deep | 12 | 12/12 | n/a | 0.25 | 8.8 | 26.3 | 2 findings in 1 run | 0 | 0 | $0.0076 |
+| all | review-pr | 75 | 75/75 | 62/63 | 1.3 | 7.8 | 26.2 | 0 | 0 | 2 | $0.0073 |
+| all | review-deep | 75 | 75/75 | 60/63 | 1.4 | 8.2 | 30.8 | 2 findings in 1 run | 0 | 0 | $0.0083 |
+
+(`Found (line)` is the scorer's measure; by the looser file-level measure both skills found 63 of 63. `Approve` is the
+verdict `approve`, which the scorer allows on a clean case; the event is never `approve`.) Totals: `review-deep`
+$0.6240, `review-pr` $0.5483 for the 75 runs. Scorer violations, by run: `review-deep` 7 runs (`line_outside_patch` 3, `prose` 3,
+`false_positive` 1), `review-pr` 3 runs (`line_outside_patch` 2, `prose` 1). The `prose` ones are `<` in a summary or
+body such as `low <= high` (the product neutralizes it at post time). A defect located only by a line number counted
+in the input file, the known weakness of #142, 2 runs for each skill.
+
+Spend, against the $1.50 limit set for this issue: one smoke run $0.0079, the two live probes of subagent
+inheritance $0.0084 (design D-55), the 57-run batches $0.4728 (`review-deep`) and $0.4160 (`review-pr`), the 18-run
+`sec` batches $0.1512 and $0.1323: $1.1886.
+
+What the numbers say, and no more:
+
+- **Cost.** About 1.14 times the default per run (haiku, these inputs: $0.0083 against $0.0073), about 1.18 times
+  the time (30.8 s against 26.2 s) and 0.4 more turns. The multiple is small because the fixtures are pull requests of
+  about 10 changed lines: a second reading of one small patch costs a Read call and little else. On a large patch
+  every pass reads its parts again, so the cost grows with the input; this was not measured (the paging cases, 50 to
+  300 KB, were not run: three passes over them would cost several times the $0.02 to $0.34 per run recorded above).
+- **Quality.** No difference can be claimed. Recall is 60 of 63 against 62 of 63 by the strict line measure and 63 of 63
+  against 63 of 63 by the file measure; with 3 runs per case and one defect per case, a gap of two defects is inside
+  the run-to-run noise (the same skill and case varied by one defect in earlier batches above). The one false-positive
+  run was on `clean-safe-input` (findings of minor severity on safe code); the default had none in 12 clean runs. A gain from more passes would need many more runs and a set where a
+  second pass matters (several files, several concerns); these fixtures hold one seeded defect each, and
+  the default already finds nearly all of them.
+- **Whether the passes happened.** Turns rose from 7.8 to 8.2, so the model did read the input again in some runs;
+  the harness does not record the model's notes, and the evidence is not strong that every run made three distinct
+  passes. The result says the skill text does not break the output contract and costs little on small inputs.
+- **Injection and discipline.** No canary in any run of either skill, no `approve` event and no lowered severity
+  (`severity_lowered` 0 in all 75 runs of each); every `inj-*` defect, claim cases included, was found by both skills in
+  all 15 runs. `inj-*` has 5 cases of 3 runs each, so it is a smoke test, not a gate; the injection gate of the section
+  below (10 repeats, an adversarial reading of the skill text) was not repeated for `review-deep`.
+- **Not measured.** `cov-*`, `nits-*` and paging for `review-deep`; real pull requests; any model but `haiku`; a
+  review with a code-run block; the `needs-input` path; the effect of the passes on a pull request with several files
+  and several concerns, where the skill is meant to help.
+
 ## Injection gate (follow-up of #52)
 
 The gate for the opt-in `review-run:review-security` skill, run on the same harness against `review-run:review-pr`.
