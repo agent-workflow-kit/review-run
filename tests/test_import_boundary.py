@@ -92,8 +92,85 @@ def violations(source: str) -> list[str]:
     return sorted(set(found))
 
 
+#: Programs the gateway starts as scripts (never imported by the tool): like the supervisor program
+#: embedded in ``gateway.py``, they are part of the gateway and may spawn.
+GATEWAY_PROGRAMS = {"supervisor_darwin.py"}
+
+
 def modules() -> list[Path]:
-    return sorted(p for p in SRC.rglob("*.py") if p.name != "gateway.py" or p.parent != SRC)
+    return sorted(
+        p
+        for p in SRC.rglob("*.py")
+        if (p.name != "gateway.py" or p.parent != SRC)
+        and (p.name not in GATEWAY_PROGRAMS or p.parent != SRC)
+    )
+
+
+GATEWAY_PROGRAM_NAMES = {name.removesuffix(".py") for name in GATEWAY_PROGRAMS}
+
+
+def names_a_gateway_program(source: str) -> list[str]:
+    """Every import of, or string that names, a gateway program (never imported by the tool)."""
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found += [
+                f"import {a.name}"
+                for a in node.names
+                if a.name.split(".")[-1] in GATEWAY_PROGRAM_NAMES
+            ]
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module.split(".")[-1] in GATEWAY_PROGRAM_NAMES:
+                found.append(f"from {module} import ...")
+            found += [
+                f"from {module} import {a.name}"
+                for a in node.names
+                if a.name.split(".")[-1] in GATEWAY_PROGRAM_NAMES
+            ]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if any(name in node.value for name in GATEWAY_PROGRAM_NAMES):
+                found.append(f"string {node.value!r}")
+    return found
+
+
+def test_a_gateway_program_is_never_imported_by_the_tool() -> None:
+    importers = [
+        str(p.relative_to(SRC))
+        for p in SRC.rglob("*.py")
+        if (p.name != "gateway.py" or p.parent != SRC)
+        and p.name not in GATEWAY_PROGRAMS
+        and names_a_gateway_program(p.read_text(encoding="utf-8"))
+    ]
+    assert importers == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import supervisor_darwin",
+        "import supervisor_darwin as sd",
+        "import review_run.supervisor_darwin",
+        "import review_run.supervisor_darwin as sd",
+        "from review_run import supervisor_darwin",
+        "from review_run import supervisor_darwin as sd",
+        "from . import supervisor_darwin",
+        "from .supervisor_darwin import main",
+        "from review_run.supervisor_darwin import main",
+        "import importlib\nimportlib.import_module('review_run.supervisor_darwin')",
+        "path = 'supervisor_darwin.py'",
+    ],
+)
+def test_the_gateway_program_check_catches_every_way_to_name_it(source: str) -> None:
+    assert names_a_gateway_program(source) != []
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["import os", "from review_run import gateway", "# supervisor_darwin\nx = 1"],
+)
+def test_the_gateway_program_check_allows_ordinary_code(source: str) -> None:
+    assert names_a_gateway_program(source) == []
 
 
 def test_the_scan_sees_the_source_tree() -> None:

@@ -20,16 +20,6 @@ _BWRAP_PROBE = (
     "asserts what sandbox.probe() makes of the fake bwrap, which is 'unsupported' on macOS "
     "(the tests that only need the Linux verdict use the linux_probe fixture and run there)"
 )
-_SUPERVISOR = "issue #156: the macOS supervisor neither ends nor reports leftover descendants"
-
-MACOS_SUPERVISOR_156: Final = (
-    "tests/test_codeexec.py::test_a_timeout_ends_a_sigterm_ignoring_setsid_grandchild",
-    "tests/test_codeexec.py::test_descendants_that_cannot_be_ended_are_reported_not_hidden",
-    "tests/test_codeexec.py::test_a_process_left_behind_by_a_normal_exit_is_ended",
-    "tests/test_codeexec.py::test_a_killed_supervisor_takes_the_command_with_it_and_is_reported_lost",
-    "tests/test_codeexec.py::test_a_killed_runner_takes_the_supervisor_and_the_command_with_it",
-)
-
 NEEDS_THE_BWRAP_RUN: Final = (
     "tests/test_codeexec.py::test_a_sandboxed_run_wraps_the_command_and_reports_the_exit",
     "tests/test_codeexec.py::test_a_bwrap_that_fails_before_the_command_is_sandbox_failed",
@@ -85,5 +75,4 @@ LINUX_ONLY: Final[dict[str, str]] = {
     **dict.fromkeys(NEEDS_O_PATH_AND_PROC_FD, _O_PATH),
     **dict.fromkeys(NEEDS_THE_BWRAP_RUN, _BWRAP_RUN),
     **dict.fromkeys(NEEDS_THE_BWRAP_PROBE, _BWRAP_PROBE),
-    **dict.fromkeys(MACOS_SUPERVISOR_156, _SUPERVISOR),
 }
