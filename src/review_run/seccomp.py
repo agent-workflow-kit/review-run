@@ -14,7 +14,9 @@ Layout (``struct sock_filter`` records, little endian)::
     each denied number                         -> ERRNO(EPERM)
     clone / unshare with a CLONE_NEW* bit      -> ERRNO(EPERM)
     socket: domain not AF_UNIX/INET/INET6, nor  -> ERRNO(EPERM)  (D-53)
-            AF_NETLINK with NETLINK_ROUTE
+            AF_NETLINK with NETLINK_ROUTE;
+            AF_INET/AF_INET6: type (masked with 0xf) not STREAM/DGRAM, or
+            protocol not 0, 6 (TCP) or 17 (UDP)  -> ERRNO(EPERM)
     socketpair: domain not AF_UNIX             -> ERRNO(EPERM)
     personality other than the safe values     -> ERRNO(EPERM)
     everything else                            -> ALLOW
@@ -56,6 +58,7 @@ ENOSYS: Final = 38
 
 # classic BPF opcodes (linux/bpf_common.h)
 _LD_W_ABS: Final = 0x20
+_ALU_AND_K: Final = 0x54
 _JEQ_K: Final = 0x15
 _JGT_K: Final = 0x25
 _JSET_K: Final = 0x45
@@ -65,6 +68,7 @@ _RET_K: Final = 0x06
 _OFF_NR: Final = 0
 _OFF_ARCH: Final = 4
 _OFF_ARG0: Final = 16  # low 32 bits (little endian)
+_OFF_ARG1: Final = 24
 _OFF_ARG2: Final = 32
 _X32_BIT: Final = 0x40000000
 
@@ -78,8 +82,9 @@ NS_FLAGS: Final = (
 #: it) and the ``0xffffffff`` query; they are the values container runtimes allow.
 PERSONALITY_ALLOWED: Final = (0x0, 0x8, 0x20000, 0x20008, 0xFFFFFFFF)
 
-#: The highest syscall number the tables below were made from (``process_mrelease``, Linux 5.15,
-#: the same on both architectures). Every number above it is newer than this file knows and gets
+#: The highest syscall number of the kernel headers the tables below were made from
+#: (``process_mrelease``, Linux 5.15, the same on both architectures; the tables' own highest
+#: entry is ``quotactl_fd``, 443). Every number above it is newer than this file knows and gets
 #: ``ENOSYS`` (D-53): the program never allows a call it has not been told about. Raising it is a
 #: deliberate act: add the new numbers to the review first (a syscall that is safe to allow, or a
 #: new entry in ``DENIED``).
@@ -91,6 +96,12 @@ AF_INET: Final = 2
 AF_INET6: Final = 10
 AF_NETLINK: Final = 16
 NETLINK_ROUTE: Final = 0
+#: ``SOCK_TYPE_MASK`` (linux/net.h): the type without ``SOCK_CLOEXEC`` and ``SOCK_NONBLOCK``.
+SOCK_TYPE_MASK: Final = 0xF
+SOCK_STREAM: Final = 1
+SOCK_DGRAM: Final = 2
+#: The only protocols of an ``AF_INET``/``AF_INET6`` socket: 0 (the type's default), TCP and UDP.
+IP_PROTOCOLS_ALLOWED: Final = (0, 6, 17)
 
 #: Denied with ``EPERM``, in program order. A name an architecture does not have is left out.
 DENIED: Final = (
@@ -227,12 +238,24 @@ def build(machine: str | None = None) -> bytes:
     p.op(_LD_W_ABS, _OFF_NR)
     p.op(_JEQ_K, table["socket"], 0, "end_socket")
     p.op(_LD_W_ABS, _OFF_ARG0)
-    for domain in (AF_UNIX, AF_INET, AF_INET6):
-        p.op(_JEQ_K, domain, "allow", 0)
+    p.op(_JEQ_K, AF_UNIX, "allow", 0)  # AF_UNIX: every type and protocol
+    p.op(_JEQ_K, AF_INET, "ip_socket", 0)
+    p.op(_JEQ_K, AF_INET6, "ip_socket", 0)
     p.op(_JEQ_K, AF_NETLINK, 0, "deny_socket")
     p.op(_LD_W_ABS, _OFF_ARG2)  # the netlink protocol
     p.op(_JEQ_K, NETLINK_ROUTE, "allow", 0)
     p.label("deny_socket")
+    p.op(_RET_K, _errno(EPERM))
+    p.label("ip_socket")  # IP: TCP and UDP only (D-53)
+    p.op(_LD_W_ABS, _OFF_ARG1)  # the type with SOCK_CLOEXEC and SOCK_NONBLOCK masked off
+    p.op(_ALU_AND_K, SOCK_TYPE_MASK)
+    p.op(_JEQ_K, SOCK_STREAM, "ip_type_ok", 0)
+    p.op(_JEQ_K, SOCK_DGRAM, "ip_type_ok", "deny_ip_socket")
+    p.label("ip_type_ok")
+    p.op(_LD_W_ABS, _OFF_ARG2)
+    for protocol in IP_PROTOCOLS_ALLOWED:
+        p.op(_JEQ_K, protocol, "allow", 0)
+    p.label("deny_ip_socket")
     p.op(_RET_K, _errno(EPERM))
     p.label("end_socket")
     p.op(_LD_W_ABS, _OFF_NR)

@@ -66,10 +66,18 @@ def marked_program(machine: str | None = None, *, enosys: bool = False) -> bytes
     """The product's program with ``ERRNO(EPERM)`` (and, with ``enosys``, ``ERRNO(ENOSYS)``)
     replaced by ``ERRNO(MARK)``."""
     program = seccomp.build(machine)
+    arch = seccomp.arch_of(machine)
+    assert arch is not None
+    clone3 = seccomp.NUMBERS[arch]["clone3"]
     replaced = {0x00050000 | EPERM} | ({0x00050000 | ENOSYS} if enosys else set())
     out = bytearray()
+    previous = (0, 0, 0, 0)
     for code, jt, jf, k in struct.iter_unpack("<HBBI", program):
-        if code == 0x06 and k in replaced:
+        # clone3's own ENOSYS (the line after its number test) is part of the product's behavior,
+        # not the number ceiling: it stays as it is
+        is_clone3_answer = code == 0x06 and previous[0] == 0x15 and previous[3] == clone3
+        previous = (code, jt, jf, k)
+        if code == 0x06 and k in replaced and not is_clone3_answer:
             k = 0x00050000 | MARK
         out += struct.pack("<HBBI", code, jt, jf, k)
     return bytes(out)
@@ -251,7 +259,7 @@ for name, nr, a0, a1, a2 in json.loads(sys.argv[1]):
 print(json.dumps(out))
 """
 
-SOCK_STREAM, SOCK_DGRAM, SOCK_RAW, SOCK_SEQPACKET = 1, 2, 3, 5
+SOCK_STREAM, SOCK_DGRAM, SOCK_RAW, SOCK_SEQPACKET, SOCK_DCCP = 1, 2, 3, 5, 6
 #: name -> (domain, type, protocol): the families the sandbox must not reach. Harmless even
 #: without the filter (a socket that is created is closed at once and never used).
 DENIED_SOCKETS = {
@@ -275,6 +283,21 @@ DENIED_SOCKETS = {
     "AF_UNSPEC": (0, SOCK_STREAM, 0),
     "AF_MAX_plus": (46, SOCK_STREAM, 0),
     "huge": (0xFFFFFFFF, SOCK_STREAM, 0),
+    # IP sockets other than TCP and UDP (D-53): protocols the kernel would autoload modules for
+    "AF_INET_stream_sctp": (2, SOCK_STREAM, 132),
+    "AF_INET_seqpacket_0": (2, SOCK_SEQPACKET, 0),
+    "AF_INET_seqpacket_sctp": (2, SOCK_SEQPACKET, 132),
+    "AF_INET_dgram_udplite": (2, SOCK_DGRAM, 136),
+    "AF_INET_dccp": (2, SOCK_DCCP, 0),
+    "AF_INET_raw": (2, SOCK_RAW, 0),
+    "AF_INET_raw_tcp": (2, SOCK_RAW, 6),
+    "AF_INET_stream_mptcp": (2, SOCK_STREAM, 262),
+    "AF_INET6_stream_sctp": (10, SOCK_STREAM, 132),
+    "AF_INET6_seqpacket_0": (10, SOCK_SEQPACKET, 0),
+    "AF_INET6_seqpacket_sctp": (10, SOCK_SEQPACKET, 132),
+    "AF_INET6_dgram_udplite": (10, SOCK_DGRAM, 136),
+    "AF_INET6_dccp": (10, SOCK_DCCP, 0),
+    "AF_INET6_raw": (10, SOCK_RAW, 0),
 }
 ALLOWED_SOCKETS = {
     "AF_UNIX_stream": (1, SOCK_STREAM, 0),
@@ -283,6 +306,16 @@ ALLOWED_SOCKETS = {
     "AF_INET_stream": (2, SOCK_STREAM, 0),
     "AF_INET_dgram": (2, SOCK_DGRAM, 0),
     "AF_NETLINK_route": (16, SOCK_RAW, 0),
+    "AF_INET_stream_tcp": (2, SOCK_STREAM, 6),
+    "AF_INET_dgram_udp": (2, SOCK_DGRAM, 17),
+    "AF_INET_stream_flags": (2, SOCK_STREAM | 0x80000 | 0x800, 0),
+}
+#: IPv6 may be disabled on a host: the kernel's EAFNOSUPPORT is fine, the filter's EPERM is not.
+IPV6_SOCKETS = {
+    "AF_INET6_stream": (10, SOCK_STREAM, 0),
+    "AF_INET6_stream_tcp": (10, SOCK_STREAM, 6),
+    "AF_INET6_dgram": (10, SOCK_DGRAM, 0),
+    "AF_INET6_dgram_udp": (10, SOCK_DGRAM, 17),
 }
 
 
@@ -291,7 +324,7 @@ def socket_calls() -> list[list[object]]:
     calls: list[list[object]] = [
         [n, nums["socket"], *args] for n, args in {**DENIED_SOCKETS, **ALLOWED_SOCKETS}.items()
     ]
-    calls.append(["AF_INET6_stream", nums["socket"], 10, SOCK_STREAM, 0])
+    calls += [[n, nums["socket"], *args] for n, args in IPV6_SOCKETS.items()]
     calls += [
         ["pair_AF_UNIX", nums["socketpair"], 1, SOCK_STREAM, 0],
         ["pair_AF_INET", nums["socketpair"], 2, SOCK_STREAM, 0],
@@ -318,7 +351,7 @@ def test_the_denied_socket_families_are_answered_by_the_filter_not_by_the_kernel
     wanted = [*DENIED_SOCKETS, "pair_AF_INET", "pair_AF_NETLINK", "pair_AF_ALG"]
     assert {n: got[n] for n in wanted if got[n] != [-1, MARK]} == {}
     # and nothing the sandbox needs was answered by the filter
-    allowed = [*ALLOWED_SOCKETS, "AF_INET6_stream", "pair_AF_UNIX"]
+    allowed = [*ALLOWED_SOCKETS, *IPV6_SOCKETS, "pair_AF_UNIX"]
     assert {n: got[n] for n in allowed if got[n][1] == MARK} == {}
 
 
@@ -327,9 +360,9 @@ def test_the_allowed_socket_families_still_work(lab: Lab) -> None:
     result = lab.run([PY, path, json.dumps(socket_calls())])
     got = calls_of(result.out)
     for name in (*ALLOWED_SOCKETS, "pair_AF_UNIX"):
-        assert got[name][0] >= 0 or name == "pair_AF_UNIX" and got[name][0] == 0, (name, got[name])
+        assert got[name][0] >= 0, (name, got[name])
     # IPv6 is the kernel's to say (a host may have it disabled), never the filter's
-    assert got["AF_INET6_stream"][1] != EPERM, got["AF_INET6_stream"]
+    assert {n: got[n] for n in IPV6_SOCKETS if got[n][1] == EPERM} == {}
 
 
 def test_the_control_without_a_filter_shows_the_families_were_reachable(lab: Lab) -> None:
@@ -340,6 +373,12 @@ def test_the_control_without_a_filter_shows_the_families_were_reachable(lab: Lab
     assert done.returncode == 0, done.stderr
     got = calls_of(done.stdout)
     created = sorted(n for n in DENIED_SOCKETS if got[n][0] >= 0)
+    if not {"AF_NETLINK_audit", "AF_NETLINK_generic"} <= set(created):
+        # keep the one thing that holds on every host: the filter did not answer
+        assert all(got[n][1] != MARK for n in got)
+        pytest.skip(
+            f"this kernel cannot create the audit/generic netlink sockets unfiltered: {got}"
+        )
     # raw netlink protocols are built into every kernel; the others depend on the host's modules
     assert {"AF_NETLINK_audit", "AF_NETLINK_generic"} <= set(created), got
     # none of them were answered by the filter (EPERM may still be the kernel's own capability check)
