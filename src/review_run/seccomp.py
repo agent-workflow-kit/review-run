@@ -9,9 +9,13 @@ Layout (``struct sock_filter`` records, little endian)::
 
     load arch;  arch != this machine           -> KILL_PROCESS
     load nr;    x86_64 only: nr has bit 30 set -> KILL_PROCESS   (the x32 ABI)
+    nr > MAX_KNOWN_SYSCALL                     -> ERRNO(ENOSYS)  (newer than the tables, D-53)
     clone3                                     -> ERRNO(ENOSYS)  (flags live in a struct)
     each denied number                         -> ERRNO(EPERM)
     clone / unshare with a CLONE_NEW* bit      -> ERRNO(EPERM)
+    socket: domain not AF_UNIX/INET/INET6, nor  -> ERRNO(EPERM)  (D-53)
+            AF_NETLINK with NETLINK_ROUTE
+    socketpair: domain not AF_UNIX             -> ERRNO(EPERM)
     personality other than the safe values     -> ERRNO(EPERM)
     everything else                            -> ALLOW
 
@@ -30,7 +34,7 @@ import os
 import struct
 from typing import Final
 
-__all__ = ["DENIED", "NUMBERS", "UnsupportedArch", "arch_of", "build", "open_fd"]
+__all__ = ["DENIED", "MAX_KNOWN_SYSCALL", "NUMBERS", "UnsupportedArch", "arch_of", "build", "open_fd"]
 
 # EM_* | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE (linux/audit.h)
 AUDIT_ARCH: Final = {
@@ -51,6 +55,7 @@ ENOSYS: Final = 38
 # classic BPF opcodes (linux/bpf_common.h)
 _LD_W_ABS: Final = 0x20
 _JEQ_K: Final = 0x15
+_JGT_K: Final = 0x25
 _JSET_K: Final = 0x45
 _RET_K: Final = 0x06
 
@@ -58,6 +63,7 @@ _RET_K: Final = 0x06
 _OFF_NR: Final = 0
 _OFF_ARCH: Final = 4
 _OFF_ARG0: Final = 16  # low 32 bits (little endian)
+_OFF_ARG2: Final = 32
 _X32_BIT: Final = 0x40000000
 
 #: CLONE_NEWTIME, NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET: the eight low-word
@@ -70,10 +76,20 @@ NS_FLAGS: Final = (
 #: it) and the ``0xffffffff`` query; they are the values container runtimes allow.
 PERSONALITY_ALLOWED: Final = (0x0, 0x8, 0x20000, 0x20008, 0xFFFFFFFF)
 
-# todo(#150): default allow leaves two gaps open on purpose for now: socket families (AF_ALG,
-# AF_VSOCK, raw AF_NETLINK, AF_PPPOX, AF_SMC, AF_QIPCRTR are reachable in the sandbox's own
-# network namespace; an allow-list on ``socket``'s domain would close them) and syscalls newer
-# than the generated tables (the headers used end at 448; e.g. open_tree_attr 467 stays allowed).
+#: The highest syscall number the tables below were made from (``process_mrelease``, Linux 5.15,
+#: the same on both architectures). Every number above it is newer than this file knows and gets
+#: ``ENOSYS`` (D-53): the program never allows a call it has not been told about. Raising it is a
+#: deliberate act: add the new numbers to the review first (a syscall that is safe to allow, or a
+#: new entry in ``DENIED``).
+MAX_KNOWN_SYSCALL: Final = 448
+
+# socket address families (linux/socket.h) and the one netlink protocol (linux/netlink.h)
+AF_UNIX: Final = 1
+AF_INET: Final = 2
+AF_INET6: Final = 10
+AF_NETLINK: Final = 16
+NETLINK_ROUTE: Final = 0
+
 #: Denied with ``EPERM``, in program order. A name an architecture does not have is left out.
 DENIED: Final = (
     # rings, tracing, race-widening
@@ -98,7 +114,7 @@ DENIED: Final = (
 #: Syscall numbers of every name the filter mentions, per architecture, from the kernel headers.
 NUMBERS: Final = {
     "x86_64": {
-        "clone": 56, "ptrace": 101, "syslog": 103, "uselib": 134, "personality": 135,
+        "socket": 41, "socketpair": 53, "clone": 56, "ptrace": 101, "syslog": 103, "uselib": 134, "personality": 135,
         "modify_ldt": 154, "pivot_root": 155, "_sysctl": 156, "chroot": 161, "acct": 163,
         "mount": 165, "umount2": 166, "swapon": 167, "swapoff": 168, "reboot": 169, "iopl": 172,
         "ioperm": 173, "create_module": 174, "init_module": 175, "delete_module": 176,
@@ -113,7 +129,7 @@ NUMBERS: Final = {
         "pidfd_getfd": 438, "process_madvise": 440, "mount_setattr": 442, "quotactl_fd": 443,
     },
     "aarch64": {
-        "lookup_dcookie": 18, "umount2": 39, "mount": 40, "pivot_root": 41, "nfsservctl": 42,
+        "lookup_dcookie": 18, "socket": 198, "socketpair": 199, "umount2": 39, "mount": 40, "pivot_root": 41, "nfsservctl": 42,
         "chroot": 51, "quotactl": 60, "acct": 89, "personality": 92, "unshare": 97,
         "kexec_load": 104, "init_module": 105, "delete_module": 106, "syslog": 116,
         "ptrace": 117, "reboot": 142, "add_key": 217, "request_key": 218, "keyctl": 219,
@@ -188,6 +204,8 @@ def build(machine: str | None = None) -> bytes:
     if arch == "x86_64":
         p.op(_JSET_K, _X32_BIT, 0, 1)  # the x32 ABI shares the arch value: refuse its numbers
         p.op(_RET_K, RET_KILL_PROCESS)
+    p.op(_JGT_K, MAX_KNOWN_SYSCALL, 0, 1)  # unsigned: a negative number is far above it
+    p.op(_RET_K, _errno(ENOSYS))
     p.op(_JEQ_K, table["clone3"], 0, 1)
     p.op(_RET_K, _errno(ENOSYS))
     for name in DENIED:
@@ -201,6 +219,24 @@ def build(machine: str | None = None) -> bytes:
         p.op(_JSET_K, NS_FLAGS, 0, 1)
         p.op(_RET_K, _errno(EPERM))
         p.label(f"end_{name}")
+    # the domain, type and protocol are 32-bit ints to the kernel: only the low word counts
+    p.op(_LD_W_ABS, _OFF_NR)
+    p.op(_JEQ_K, table["socket"], 0, "end_socket")
+    p.op(_LD_W_ABS, _OFF_ARG0)
+    for domain in (AF_UNIX, AF_INET, AF_INET6):
+        p.op(_JEQ_K, domain, "allow", 0)
+    p.op(_JEQ_K, AF_NETLINK, 0, "deny_socket")
+    p.op(_LD_W_ABS, _OFF_ARG2)  # the netlink protocol
+    p.op(_JEQ_K, NETLINK_ROUTE, "allow", 0)
+    p.label("deny_socket")
+    p.op(_RET_K, _errno(EPERM))
+    p.label("end_socket")
+    p.op(_LD_W_ABS, _OFF_NR)
+    p.op(_JEQ_K, table["socketpair"], 0, "end_socketpair")
+    p.op(_LD_W_ABS, _OFF_ARG0)
+    p.op(_JEQ_K, AF_UNIX, "allow", 0)
+    p.op(_RET_K, _errno(EPERM))
+    p.label("end_socketpair")
     p.op(_LD_W_ABS, _OFF_NR)
     p.op(_JEQ_K, table["personality"], 0, "end_personality")
     p.op(_LD_W_ABS, _OFF_ARG0)
