@@ -214,6 +214,16 @@ def no_real_bwrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def linux_sandbox_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sandbox's platform seam says Linux by default, on any host: the unit tests describe the
+    ``bwrap`` paths (a code run under the default ``sandbox: required`` is skipped on macOS, D-52),
+    so they must not depend on the machine they run on. A test of the macOS behavior sets its own
+    seam (``monkeypatch.setattr(sandbox, "sys", ...)``) after this fixture ran. On Linux this sets
+    what the platform already is."""
+    monkeypatch.setattr(sandbox, "sys", type("S", (), {"platform": "linux"}))
+
+
+@pytest.fixture(autouse=True)
 def temp_roots_not_reserved(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every test's directories live in ``/tmp``, which ``ro_binds`` refuses (it holds host
     sockets): the refusal of the temporary roots is switched off, and ``strict_temp_roots`` (the

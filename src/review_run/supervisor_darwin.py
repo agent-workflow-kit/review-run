@@ -30,7 +30,9 @@ daemon that double-forks and calls ``setsid`` between two samples and clears its
 one that cannot be signaled, is not found; one that is found and cannot be ended is reported as
 ``leaked``, and so is a final clean-up whose environment scan never succeeded.
 
-Arguments: status fd, SIGTERM grace, the parent's pid, ``limits`` or ``-``, then the command.
+Arguments: status fd, SIGTERM grace, the parent's pid, the flags (``limits`` and ``session``,
+comma-separated, or ``-``; ``session`` starts the command in a session of its own and has this
+process signal and track its group), then the command.
 SIGTERM: SIGTERM to the group, SIGKILL for every recorded process after the grace; SIGUSR1: SIGKILL
 at once. The status is ``{"code": n}`` or ``{"signal": n}``, plus ``"leaked": true`` when processes
 remained after the bound. No dependencies beyond the standard library.
@@ -199,7 +201,7 @@ class Tracker:
 
     def __init__(self, me: int, group: int, exclude: Iterable[int] = ()) -> None:
         self.me = me
-        self.group = group
+        self.groups = {group}
         self.exclude = set(exclude) | {me}
         self.known: dict[int, str] = {}
 
@@ -232,7 +234,7 @@ class Tracker:
                     continue
             add(pid)
         for pid, p in live.items():
-            if p.pgid == self.group:
+            if p.pgid in self.groups:
                 add(pid)
         while todo:
             for child in kids.get(todo.pop(), ()):
@@ -348,7 +350,8 @@ def main(argv: list[str]) -> None:
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     if os.getppid() != parent:
         os._exit(1)
-    if lim == "limits":
+    flags = set(lim.split(","))
+    if "limits" in flags:
         for res, want in (
             (resource.RLIMIT_FSIZE, 256 << 20),
             (resource.RLIMIT_CORE, 0),
@@ -375,12 +378,23 @@ def main(argv: list[str]) -> None:
     try:
         # The command stays in this process's group: a group signal reaches it and its descendants
         # that did not leave the group, even from the runner after this process was killed.
-        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, close_fds=True, env=env)
+        # With the ``session`` flag (the Seatbelt run) it leads a session of its own instead, so
+        # that this process and the runner are "other" processes for its profile; this process
+        # then signals that group itself, and the tracker follows it.
+        proc = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            close_fds=True,
+            env=env,
+            start_new_session="session" in flags,
+        )
     except OSError:
         os.write(fd, b'{"code": 127}')
         _tell(lifeline_w, "done")
         os._exit(0)
     tracker = Tracker(me, me, exclude={guardian})
+    if "session" in flags:
+        tracker.groups.add(proc.pid)
     sent: dict[int, str] = {}
 
     def refresh(*, marked: bool) -> None:
@@ -406,6 +420,11 @@ def main(argv: list[str]) -> None:
                 os.killpg(me, signal.SIGTERM)  # this process handles it (on_term)
             except OSError:
                 pass
+            if "session" in flags:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)  # the command's own group
+                except OSError:
+                    pass
             term_at = time.monotonic()  # the grace starts when the signal was sent
             now = term_at
             refresh(marked=True)

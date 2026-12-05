@@ -25,6 +25,7 @@ import textwrap
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -629,10 +630,11 @@ def test_a_sibling_canary_next_to_the_throwaway_is_not_readable(slab: Lab) -> No
 PROC_TABLE = """
 import ctypes, ctypes.util, os
 SECRET = b"%(secret)s"
+PLANT = b"RRPLANT_" + b"%(plant)s"
 libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
 print("ROW_START")
 
-def sysctl(name, mib):
+def sysctl(name, mib, needle):
     arr = (ctypes.c_int * len(mib))(*mib)
     size = ctypes.c_size_t(0)
     ctypes.set_errno(0)
@@ -643,11 +645,11 @@ def sysctl(name, mib):
     ctypes.set_errno(0)
     if libc.sysctl(arr, len(mib), buf, ctypes.byref(size), None, 0) != 0:
         print(name, "fail", ctypes.get_errno()); return
-    print(name, "ok", size.value, "SECRET_SEEN" if SECRET in buf.raw[:size.value] else "no-secret")
+    print(name, "ok", size.value, "SECRET_SEEN" if needle in buf.raw[:size.value] else "no-secret")
 
-sysctl("kern_proc_all", [1, 14, 0])
-sysctl("procargs2_sibling", [1, 49, %(sibling)d])
-sysctl("procargs2_parent", [1, 49, os.getppid()])
+sysctl("kern_proc_all", [1, 14, 0], SECRET)
+sysctl("procargs2_sibling", [1, 49, %(sibling)d], SECRET)
+sysctl("procargs2_parent", [1, 49, os.getppid()], PLANT)
 n = libc.proc_listpids(1, 0, None, 0)
 print("proc_listpids", "ok" if n > 0 else "fail", n)
 path = ctypes.create_string_buffer(4096)
@@ -657,55 +659,12 @@ r = libc.proc_pidpath(os.getppid(), path, 4096)
 print("proc_pidpath_parent", "ok" if r > 0 else "fail", r)
 """
 
+#: A process that starts its argument vector as a child in a session of its own. It stands for the
+#: parent of the probe: the plant sits in its environment, never in the probe's argument vector
+#: (the probe code splits the name, so the joined name is not in any argv).
+LAUNCH = "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], start_new_session=True).returncode)"
 
-def test_the_process_table_is_not_readable_through_sysctl_and_libproc(slab: Lab) -> None:
-    """KERN_PROC_ALL, KERN_PROCARGS2 (a sibling's arguments and environment, and the parent's),
-    ``proc_listpids`` and ``proc_pidpath``, each denied; the unsandboxed control reads the
-    sibling's environment, so the denial is the sandbox's."""
-    secret = "SECRET_" + secrets.token_hex(8)
-    sibling = subprocess.Popen(  # noqa: S603
-        [PY, "-I", "-c", "import time; time.sleep(300)"], env={"PATH": "/usr/bin:/bin", secret: "v"}
-    )
-    try:
-        code = PROC_TABLE % {"secret": secret, "sibling": sibling.pid}
-        control = subprocess.run(  # noqa: S603
-            [PY, "-I", "-c", code], capture_output=True, text=True, timeout=30, check=False
-        )
-        observed("process table via sysctl (control)", control.stdout + control.stderr)
-        assert "procargs2_sibling ok" in control.stdout and "SECRET_SEEN" in control.stdout, (
-            "the control cannot read the sibling's environment: " + control.stdout + control.stderr
-        )
-        expected_fail = (
-            "kern_proc_all",
-            "procargs2_sibling",
-            "procargs2_parent",
-            "proc_listpids",
-            "proc_pidpath_sibling",
-            "proc_pidpath_parent",
-        )
-        for name in expected_fail:
-            if f"{name} ok" not in control.stdout:
-                pytest.skip(f"inconclusive: the unsandboxed control row {name!r} is not ok")
-        result = py(slab, code)
-        observed("process table via sysctl", result.out)
-        if "ROW_START" not in result.out:
-            pytest.skip("inconclusive: ctypes did not run in the sandbox: " + why(result))
-        assert secret not in result.out and "SECRET_SEEN" not in result.out, why(result)
-        for row in (
-            "kern_proc_all fail",
-            "procargs2_sibling fail",
-            "procargs2_parent fail",
-            "proc_listpids fail",
-            "proc_pidpath_sibling fail",
-            "proc_pidpath_parent fail",
-        ):
-            assert row in result.out, f"{row!r} not in output: " + why(result)
-    finally:
-        sibling.kill()
-        sibling.wait()
-
-
-#: The rows of ``PROC_TABLE``, in print order.
+#: Rows of ``PROC_TABLE``, in print order.
 VARIANT_ROWS = (
     "kern_proc_all",
     "procargs2_sibling",
@@ -714,6 +673,108 @@ VARIANT_ROWS = (
     "proc_pidpath_sibling",
     "proc_pidpath_parent",
 )
+ARGS_ROWS = ("procargs2_sibling", "procargs2_parent")
+LIBPROC_ROWS = ("kern_proc_all", "proc_listpids", "proc_pidpath_sibling", "proc_pidpath_parent")
+
+
+@dataclass
+class ProcWorld:
+    """What the process-table probes need: a sibling holding a secret in its environment (a child
+    of pytest, in pytest's session), the name of a variable planted in the environment of the
+    probe's parent, and the probe's code."""
+
+    secret: str
+    plant: str
+    sibling: int
+    code: str
+
+    @property
+    def plant_name(self) -> str:
+        return "RRPLANT_" + self.plant
+
+
+@contextmanager
+def proc_world() -> Iterator[ProcWorld]:
+    secret = "SECRET_" + secrets.token_hex(8)
+    plant = secrets.token_hex(8)
+    sibling = subprocess.Popen(  # noqa: S603
+        [PY, "-I", "-c", "import time; time.sleep(300)"], env={"PATH": "/usr/bin:/bin", secret: "v"}
+    )
+    try:
+        code = PROC_TABLE % {"secret": secret, "plant": plant, "sibling": sibling.pid}
+        yield ProcWorld(secret, plant, sibling.pid, code)
+    finally:
+        sibling.kill()
+        sibling.wait()
+
+
+def control_rows(world: ProcWorld) -> str:
+    """The probe run unsandboxed, below a parent (in a session of its own) that holds the plant."""
+    done = subprocess.run(  # noqa: S603
+        [PY, "-I", "-c", LAUNCH, PY, "-I", "-c", world.code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        env={"PATH": "/usr/bin:/bin", world.plant_name: "1"},
+        start_new_session=True,
+    )
+    return done.stdout + done.stderr
+
+
+def require_control(world: ProcWorld, names: tuple[str, ...], secret_rows: tuple[str, ...]) -> str:
+    """The unsandboxed control: every row in ``names`` is ok and the rows in ``secret_rows`` show
+    the secret, else the test is inconclusive (skipped), so a denial is the sandbox's."""
+    control = control_rows(world)
+    observed("process table via sysctl (control)", control)
+    for name in names:
+        if f"{name} ok" not in control:
+            pytest.skip(f"inconclusive: the unsandboxed control row {name!r} is not ok: {control}")
+    for name in secret_rows:
+        line = next((ln for ln in control.splitlines() if ln.startswith(name + " ")), "")
+        if "SECRET_SEEN" not in line:
+            pytest.skip(f"inconclusive: the control cannot read the secret of {name!r}: {control}")
+    return control
+
+
+def product_rows(slab: Lab, world: ProcWorld) -> str:
+    """The probe in the real product path (supervisor, ``sandbox-exec``, the real profile); the
+    plant is in the environment of the code run's parent, the supervisor."""
+    result = slab.run(
+        [PY, "-I", "-c", world.code],
+        config={**CONFIG, "env_allow": [world.plant_name]},
+        host_env={world.plant_name: "1"},
+    )
+    if "ROW_START" not in result.out:
+        pytest.skip("inconclusive: ctypes did not run in the sandbox: " + why(result))
+    assert world.secret not in result.out and world.plant not in result.out, why(result)
+    return result.out
+
+
+def test_arguments_and_environment_of_other_processes_are_not_readable(slab: Lab) -> None:
+    """KERN_PROCARGS2 of a sibling and of the parent (the supervisor, whose environment holds a
+    planted variable) is denied in the product path; the unsandboxed controls read both."""
+    with proc_world() as world:
+        require_control(world, ARGS_ROWS, ARGS_ROWS)
+        out = product_rows(slab, world)
+        observed("procargs2 of other processes", out)
+        assert "SECRET_SEEN" not in out, "a secret of another process was read: " + out
+        for row in ARGS_ROWS:
+            assert f"{row} fail" in out, f"{row!r} is not denied: " + out
+
+
+def test_libproc_metadata_of_other_processes_is_observed(slab: Lab) -> None:
+    """The process list and the executable paths of a sibling and of the parent, in the product
+    path. Not asserted denied: ``docs/interface.md`` records what is observed as a residual (the
+    pid list and executable paths are readable). The controls must be ok, so a row means something."""
+    with proc_world() as world:
+        require_control(world, LIBPROC_ROWS, ())
+        out = product_rows(slab, world)
+        for row in LIBPROC_ROWS:
+            line = next((ln for ln in out.splitlines() if ln.startswith(row + " ")), "?")
+            observed(f"libproc metadata {row}", line)
+
+
 _PROCESS_INFO_OPS = (
     "process-info-listpids",
     "process-info-pidinfo",
@@ -753,7 +814,7 @@ _MINIMAL_SYSCTL = (
 
 def profile_variants(base: str) -> dict[str, str]:
     """The product profile ``base`` and what each candidate changes: V0 is the profile without the
-    two candidate denies (the state of run 47475773925), V1..V6 add to it."""
+    two candidate denies (the state of run 47475773925), V1..V6 add to it, V7 is ``base`` itself."""
     v0 = base.replace(
         f"{seatbelt.PROCESS_INFO_COMMENT}\n{seatbelt.PROCESS_INFO_DENY}\n", ""
     ).replace(' (sysctl-name-prefix "kern.procargs")', "")
@@ -766,24 +827,34 @@ def profile_variants(base: str) -> dict[str, str]:
     per_op = "".join(f"(deny {op} (target others))\n" for op in _PROCESS_INFO_OPS)
     v5 = f"{v0}{deny_args}\n{per_op}"
     v6 = f"{v0}{deny_args}\n(deny process-info*)\n"
-    return {"V0": v0, "V1": v1, "V2": v2, "V3": v3, "V4": v4, "V5": v5, "V6": v6}
+    return {"V0": v0, "V1": v1, "V2": v2, "V3": v3, "V4": v4, "V5": v5, "V6": v6, "V7": base}
+
+
+def variant_cells(out: str, err: str, rc: int | None, world: ProcWorld) -> str:
+    if "ROW_START" not in out:
+        return f"profile rejected or did not run: rc={rc} err={err.strip()[:150]!r}"
+    seen: dict[str, str] = {}
+    for ln in out.splitlines():
+        parts = ln.split()
+        if len(parts) > 1 and parts[0] in VARIANT_ROWS:
+            seen[parts[0]] = parts[1] + ("+secret" if "SECRET_SEEN" in parts else "")
+    cells = " ".join(f"{n}={seen.get(n, '?')}" for n in VARIANT_ROWS)
+    if world.secret in out or world.plant in out or "SECRET_SEEN" in out:
+        cells += " SECRET_LEAKED"
+    return cells
 
 
 def test_process_table_profile_variants(slab: Lab, tmp_path: Path) -> None:
     """Diagnostic, never a verdict on a variant: runs the process-table probe directly under
-    ``sandbox-exec`` with each candidate profile and prints one ``SEATBELT-VARIANTS`` row per
-    variant (a profile the kernel rejects is a row, not a failure)."""
-    secret = "SECRET_" + secrets.token_hex(8)
-    sibling = subprocess.Popen(  # noqa: S603
-        [PY, "-I", "-c", "import time; time.sleep(300)"], env={"PATH": "/usr/bin:/bin", secret: "v"}
-    )
-    try:
-        code = PROC_TABLE % {"secret": secret, "sibling": sibling.pid}
-        control = subprocess.run(  # noqa: S603
-            [PY, "-I", "-c", code], capture_output=True, text=True, timeout=30, check=False
-        )
+    ``sandbox-exec`` with each candidate profile, in the same session as the sibling (``same-session``)
+    and in a session of its own (``new-session``), and prints one ``SEATBELT-VARIANTS`` row per
+    variant and mode (a profile the kernel rejects is a row, not a failure). V7 is the product
+    profile with the probe in a new session below a parent, in another session, that holds a
+    planted variable."""
+    with proc_world() as world:
+        control = control_rows(world)
         for name in VARIANT_ROWS:
-            if f"{name} ok" not in control.stdout:
+            if f"{name} ok" not in control:
                 pytest.skip(f"inconclusive: the unsandboxed control row {name!r} is not ok")
         work = tmp_path / "variant-work"
         work.mkdir()
@@ -792,40 +863,36 @@ def test_process_table_profile_variants(slab: Lab, tmp_path: Path) -> None:
         base = seatbelt.build_profile(1, len(seatbelt.parent_dirs(workdir, [PY_ROOT])), False)
         rows = 0
         for variant, profile in profile_variants(base).items():
-            argv = [seatbelt.SANDBOX_EXEC]
-            for key, value in params:
-                argv += ["-D", f"{key}={value}"]
-            argv += ["-p", profile, PY, "-I", "-c", code]
-            try:
-                done = subprocess.run(  # noqa: S603
-                    argv,
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
-                    timeout=60,
-                    check=False,
-                    env={"PATH": seatbelt.SANDBOX_PATH, "LANG": "C"},
+            for mode in ("same-session", "new-session"):
+                argv = [seatbelt.SANDBOX_EXEC]
+                for key, value in params:
+                    argv += ["-D", f"{key}={value}"]
+                argv += ["-p", profile, PY, "-I", "-c", world.code]
+                env = {"PATH": seatbelt.SANDBOX_PATH, "LANG": "C"}
+                new = mode == "new-session"
+                if variant == "V7":  # a parent in another session that holds the plant
+                    argv = [PY, "-I", "-c", LAUNCH, *argv]
+                    env = {**env, world.plant_name: "1"}
+                    new = True
+                try:
+                    done = subprocess.run(  # noqa: S603
+                        argv,
+                        capture_output=True,
+                        text=True,
+                        errors="replace",
+                        timeout=60,
+                        check=False,
+                        env=env,
+                        start_new_session=new,
+                    )
+                    out, err, rc = done.stdout, done.stderr, done.returncode
+                except subprocess.TimeoutExpired:
+                    out, err, rc = "", "timeout", -1
+                print(
+                    f"SEATBELT-VARIANTS | {variant} | {mode} | {variant_cells(out, err, rc, world)}"
                 )
-                out, err, rc = done.stdout, done.stderr, done.returncode
-            except subprocess.TimeoutExpired:
-                out, err, rc = "", "timeout", -1
-            if "ROW_START" not in out:
-                cells = f"profile rejected or did not run: rc={rc} err={err.strip()[:150]!r}"
-            else:
-                seen = {
-                    ln.split()[0]: ln.split()[1]
-                    for ln in out.splitlines()
-                    if ln.split() and ln.split()[0] in VARIANT_ROWS and len(ln.split()) > 1
-                }
-                cells = " ".join(f"{n}={seen.get(n, '?')}" for n in VARIANT_ROWS)
-                if secret in out:
-                    cells += " SECRET_LEAKED"
-            print(f"SEATBELT-VARIANTS | {variant} | {cells}")
-            rows += 1
-        assert rows == 7
-    finally:
-        sibling.kill()
-        sibling.wait()
+                rows += 1
+        assert rows == 16
 
 
 def test_the_data_volume_firmlink_does_not_open_what_the_plain_path_denies(slab: Lab) -> None:

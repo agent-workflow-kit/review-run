@@ -420,6 +420,10 @@ def run_in_throwaway(ctx: RunContext) -> CodeRunInput:
                         supervised=True,
                         limits=True,
                         grace=limits.grace,
+                        # a session of its own: for the profile's ``(target others)`` the
+                        # supervisor and the runner are then other processes (a process of the
+                        # command's own session or group is not)
+                        own_session=True,
                     )
                 if plan.argv is not None:
                     assert wrapper is not None

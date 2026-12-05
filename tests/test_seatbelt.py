@@ -11,6 +11,7 @@ observed only on a GitHub-hosted macOS runner: ``tests/live/test_seatbelt.py`` (
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import sys
@@ -635,3 +636,40 @@ def test_the_audit_word_for_a_seatbelt_run_is_required_though_the_mode_is_prefer
     decision = sandbox.decide("preferred", lambda: OK)
     assert decision.mode == "preferred" and decision.mechanism == "seatbelt"
     assert decision.audit_sandbox == "required"
+
+
+def _recorded_start(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+    real = gateway.start_command
+
+    def spy(argv: Any, **kw: Any) -> Any:
+        calls.append(kw)
+        return real(argv, **kw)
+
+    monkeypatch.setattr(gateway, "start_command", spy)
+    return calls
+
+
+def test_the_seatbelt_command_starts_in_a_session_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _recorded_start(monkeypatch)
+    ctx, _ = seatbelt_ctx(tmp_path, stand_in(tmp_path, 'print("x")'))
+    assert codeexec.run_in_throwaway(ctx).kind == "ran"
+    assert [c.get("own_session") for c in calls] == [True]
+
+
+def test_an_unsandboxed_command_does_not_start_in_a_session_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _recorded_start(monkeypatch)
+    ctx, _ = seatbelt_ctx(tmp_path, stand_in(tmp_path, 'print("x")'))
+    assert ctx.sandbox is not None
+    decision = sandbox.Decision("off", sandboxed=False)
+    command = tuple(stand_in(tmp_path, 'print("y")'))
+    plan = sandbox.SandboxPlan(
+        decision, ctx.sandbox.workdir, command, None, sandbox.build_env({}, [])
+    )
+    ctx = dataclasses.replace(ctx, sandbox=plan)
+    assert codeexec.run_in_throwaway(ctx).kind == "ran"
+    assert [c.get("own_session", False) for c in calls] == [False]
