@@ -94,14 +94,17 @@ def violations(source: str) -> list[str]:
 
 #: Programs the gateway starts as scripts (never imported by the tool): like the supervisor program
 #: embedded in ``gateway.py``, they are part of the gateway and may spawn.
-GATEWAY_PROGRAMS = {"supervisor_darwin.py"}
+GATEWAY_PROGRAMS = {"supervisor_darwin.py", "forward_program.py"}
+#: The gateway proper: ``gateway.py`` starts processes, ``netgateway.py`` (design D-55, the install
+#: phase's proxy) is the only module that opens sockets, and reads ``forward_program.py``.
+GATEWAY_MODULES = {"gateway.py", "netgateway.py"}
 
 
 def modules() -> list[Path]:
     return sorted(
         p
         for p in SRC.rglob("*.py")
-        if (p.name != "gateway.py" or p.parent != SRC)
+        if (p.name not in GATEWAY_MODULES or p.parent != SRC)
         and (p.name not in GATEWAY_PROGRAMS or p.parent != SRC)
     )
 
@@ -138,7 +141,7 @@ def test_a_gateway_program_is_never_imported_by_the_tool() -> None:
     importers = [
         str(p.relative_to(SRC))
         for p in SRC.rglob("*.py")
-        if (p.name != "gateway.py" or p.parent != SRC)
+        if (p.name not in GATEWAY_MODULES or p.parent != SRC)
         and p.name not in GATEWAY_PROGRAMS
         and names_a_gateway_program(p.read_text(encoding="utf-8"))
     ]
