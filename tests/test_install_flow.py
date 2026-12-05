@@ -143,12 +143,10 @@ def test_a_failed_install_lets_the_command_run_and_the_prompt_says_so(code_world
 def test_a_clean_install_leaves_the_prompt_unchanged() -> None:
     plain = CodeRunInput.ran(output="x", exit_code=0, duration_ms=1)
     assert "install" not in code_run_descriptor(plain)
-    flagged = (
-        CodeRunInput.ran(output="x", exit_code=0, duration_ms=1, install_failed=True)
-        if False
-        else None
-    )
-    assert flagged is None
+    flagged = dataclasses.replace(plain, install_failed=True)
+    assert "install: failed" in code_run_descriptor(flagged)
+    with pytest.raises(ValueError):  # only a code run that ran can carry it
+        CodeRunInput("skipped", reason="sandbox_failed", install_failed=True)
 
 
 def test_a_signal_during_the_install_removes_the_throwaway_and_audits_it(
