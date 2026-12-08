@@ -1,6 +1,6 @@
 # review-run: design
 
-Status: designed 2026-11-10 (architecture v1.16, interface 0.1.0-design). The rules are in [interface.md](interface.md), which is the single normative source; this document records the decisions, the live verification behind them and the internal design. It links to interface headings and restates none of its tables.
+Status: designed 2026-11-10 (architecture v1.16, interface 1.0.0, declared stable 2026-12-07). The rules are in [interface.md](interface.md), which is the single normative source; this document records the decisions, the live verification behind them and the internal design. It links to interface headings and restates none of its tables.
 
 Section references (architecture N) point to `../awkit-docs/architecture.md`; "design guide N" points to `../awkit-docs/design-guide.md` (both published in the [awkit-docs repository](https://github.com/agent-workflow-kit/awkit-docs)).
 
