@@ -378,7 +378,7 @@ wheels = [
 
 [[package]]
 name = "review-run"
-version = "0.41.0"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
