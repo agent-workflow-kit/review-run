@@ -1,6 +1,6 @@
 # review-run: interface
 
-Status: 0.1.0-design, 2026-11-10. This file is the single normative source for review-run's rules; `design.md`, the README and the architecture link to its headings and never restate its tables. Written before implementation (architecture section 18.1). Section references (architecture N) point to `../awkit-docs/architecture.md`; "design guide N" points to `../awkit-docs/design-guide.md` (both [published](https://github.com/agent-workflow-kit/awkit-docs)).
+Status: 1.0.0 (stable), 2026-12-07 (drafted as 0.1.0-design on 2026-11-10). This file is the single normative source for review-run's rules; `design.md`, the README and the architecture link to its headings and never restate its tables. Written before implementation (architecture section 18.1). Section references (architecture N) point to `../awkit-docs/architecture.md`; "design guide N" points to `../awkit-docs/design-guide.md` (both [published](https://github.com/agent-workflow-kit/awkit-docs)).
 
 review-run runs one review skill on one pull request and stores the resulting review draft. It is a skill-wrapper (design guide section 11): it gathers the pull request's content deterministically, launches a headless Claude session through agent-spawn, validates and stores the artifact the session reports, and tears the agent down. It never posts anything; posting is pr-comment's job, and the decision to post belongs to the caller.
 
