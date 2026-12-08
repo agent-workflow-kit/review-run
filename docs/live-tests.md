@@ -376,6 +376,18 @@ Change: the header now states that `meta.coverage` is required, that it is an ob
 
 Recommendation: no run of 30 failed, but the 95% upper bound (about 10%) does not exclude 5%, so no retry is added on this evidence; the option is recorded here. If a later live run shows the field missing again, add one bounded repair turn: on `artifact_invalid` with only `meta_missing` or `type` errors, send the session a continuation prompt naming the pointers (closed codes only, never values) and re-check once; the run still ends `artifact_invalid` when the second artifact is invalid.
 
+### More samples of the missing `meta.coverage` (issue #123, 2026-12-08)
+
+The question left open above was whether the rate is low enough to leave alone. 30 more runs of the default skill (`review-run:review-pr`) on the same fixture pull request, with `review-run run --json --model haiku` against the real siblings and Claude Code 2.1.339, bundled plugin 1.0.0 (the skill and header wording of the "After" row, unchanged), the default profile, one private `HOME` and state root for the batch, nothing posted. The driver was a throwaway script over `tests/live/rt_harness.py` (one run, then the other 29 as a batch; it is not committed). Per run: end state, reason, exit code, `summary.coverage_status` and `total_cost_usd`.
+
+| Measurement | Runs | `done` | `artifact_invalid` (missing `meta.coverage`) | Other failure | Cost |
+|---|---|---|---|---|---|
+| 2026-12-08, plugin 1.0.0 | 30 | 30 | 0 | 0 | $0.2457 |
+
+All 30 ended `done`, reason `null`, exit 0, with `coverage_status` `full` (33 to 55 s per run, $0.0078 to $0.0102 per run). No run needed a retry and none left an artifact with a missing field.
+
+What this shows, and no more. Pooled with the 0 of 130 runs of the current wording counted in the issue (115 evaluation runs and the 15 "after" runs above, all haiku on Claude Code 2.1.333 and 2.1.334; the 7 development runs are not counted) the count is 0 of 160 runs, so the 95 percent upper bound of the true rate is about 1.9 percent (rule of three), below the 5 percent of the third acceptance criterion. The failure of #119 was one run in one sample and has not been seen again in 160 runs of the wording that followed; the cause stays a model-output omission that the present wording makes rare, and the fixture is one small pull request. Not covered: other models, other Claude Code versions than the three listed, large inputs (the 15 paging runs of the evaluation are the only ones). The pooled rate is not above 5 percent, so no follow-up issue with a repair turn is opened; the option recorded above stays recorded (one bounded repair turn on `artifact_invalid` with only `meta_missing` or `type` errors) in case the field is missing again.
+
 ### Denied command and `claude-session report` (issue #125)
 
 Measured 2026-12-01 with Claude Code 2.1.333, model `claude-haiku-5-5`, the fixture pull request, a private `HOME` for the whole batch, the default profile, 15 sequential `review-run run --json` runs with the new wording. Nothing was posted to any pull request.
